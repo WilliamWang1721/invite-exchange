@@ -331,7 +331,7 @@ export function MinePage({ user, version, onChanged }: Props) {
                           来自 {c.sharer_username} · {timeAgo(c.claimed_at)}
                         </span>
                         <ReportBadge claim={c} />
-                        {c.redeem_by && !c.void_at && c.redeem_by > Date.now() - 24 * 60 * 60 * 1000 ? (
+                        {c.redeem_by && !c.void_at ? (
                           <RedeemCountdown by={c.redeem_by} />
                         ) : null}
                       </div>

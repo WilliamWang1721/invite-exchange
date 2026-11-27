@@ -14,21 +14,27 @@ function left(ms: number) {
   return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`
 }
 
-function useNow(active: boolean) {
+// 每秒刷新一次当前时间；过了截止时间就停。
+function useNow(by: number | null) {
   const [t, setT] = useState(() => Date.now())
   useEffect(() => {
-    if (!active) return
-    const id = setInterval(() => setT(Date.now()), 1000)
+    if (by === null) return
+    const id = setInterval(() => {
+      const n = Date.now()
+      setT(n)
+      if (n >= by) clearInterval(id)
+    }, 1000)
     return () => clearInterval(id)
-  }, [active])
+  }, [by])
   return t
 }
 
 // 领到码后的兑换时限提醒。只是提醒，到点不会收回码。
-// variant="alert" 用在领码弹窗里（醒目），"inline" 用在列表里（一行小字）。
+// variant="alert" 用在领码弹窗里（醒目），"inline" 用在列表里（一行小字，过时一天后不再显示）。
 export function RedeemCountdown({ by, variant = 'inline' }: { by: number | null; variant?: 'alert' | 'inline' }) {
-  const now = useNow(by !== null && by > Date.now())
+  const now = useNow(by)
   if (by === null) return null
+  if (variant === 'inline' && now - by > 24 * 60 * 60 * 1000) return null
   const rest = by - now
   const over = rest <= 0
   const at = new Date(by).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
