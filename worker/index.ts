@@ -22,6 +22,7 @@ import {
 import { relayLanes, queueTurn, type Lanes } from './relay-queue'
 import { pageOf, paged } from './paging'
 import { auditTokenCall, authenticateToken, bearerOf, mountApiTokens, pruneTokenLogs, rewriteV1, type TokenInfo } from './api-tokens'
+import { deliverQueueTurnNotices, mountMapp, mountMappEntry, mountMappRoutes } from './mapp'
 
 export interface Env {
   DB: D1Database
@@ -223,6 +224,9 @@ function rawEnvOf(c: Context<AppEnv>): Env {
   return c.get('rawEnv') ?? c.env
 }
 
+// LINUX DO 微应用入口（跨域 + 平台 JWT），要在会话和同源检查之前
+mountMappEntry(app)
+
 // ---------- 会话 ----------
 
 app.use('*', async (c, next) => {
@@ -252,6 +256,9 @@ app.use('*', async (c, next) => {
   }
   await next()
 })
+
+// 微应用转发来的请求用平台 JWT 对应的用户
+mountMapp(app)
 
 // 写操作只接受同源请求（Cookie 是 SameSite=Lax，这里再加一道）。
 // 用 API 令牌的请求不需要：浏览器不会自动带 Authorization 头，跨站伪造不了。
@@ -4026,6 +4033,7 @@ mountCommunity(app, admin)
 mountSearch(app, admin)
 // 个人 API 令牌和 /api/v1 文档（worker/api-tokens.ts）
 mountApiTokens(app)
+mountMappRoutes(app)
 
 app.route('/admin', admin)
 app.route('/trust', trustApp)
@@ -4056,5 +4064,6 @@ export default {
     await runTipForwards(env)
     await runTrustJobs(env)
     await reconcilePendingPayments(env)
+    await deliverQueueTurnNotices(env)
   },
 } satisfies ExportedHandler<Env>

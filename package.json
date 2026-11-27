@@ -7,6 +7,7 @@
     "ui": "node scripts/ensure-ui.mjs",
     "dev": "npm run ui && vite",
     "build": "npm run ui && tsc -b && vite build",
+    "build:mapp": "npm run ui && tsc -b && vite build -c vite.mapp.config.ts && node scripts/mapp-pack.mjs",
     "preview": "npm run build && vite preview",
     "deploy": "echo '不再用 wrangler deploy 部署整站，见 deploy/edge.md 和 README' && exit 1",
     "deploy:edge": "npm run build && bash scripts/deploy-edge.sh",

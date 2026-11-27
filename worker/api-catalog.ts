@@ -1174,6 +1174,54 @@ export const API_OPS: ApiOp[] = [
     returns: '返回纯文本 success（已认下）或 fail（HTTP 400），不是 JSON。',
   },
 
+  // ===== LINUX DO 微应用（只给论坛微应用和它跳出来的网页版用，令牌不能调） =====
+  {
+    method: 'get',
+    path: '/mapp/pay',
+    tag: '微应用',
+    summary: '去付微应用里刚开的那张单',
+    description: '浏览器打开：没登录网页版先跳 LinuxDO 登录，登录后跳到这张单的 LDC 付款页；单不在或已付时显示说明页。不是 JSON 接口。',
+    auth: 'optional',
+    cookieOnly: true,
+    returns: '302 跳到登录或 LDC 付款页，或一页纯文字说明，不是 JSON。',
+  },
+  {
+    method: 'get',
+    path: '/mapp/pay-status',
+    tag: '微应用',
+    summary: '查微应用里刚开的单到账没有',
+    description: '只能查自己的单。',
+    auth: 'user',
+    cookieOnly: true,
+    params: [{ name: 'id', in: 'query', required: true, type: 'string', description: '单号' }],
+    returns: '返回 id、status（pending / paid 等）和 paid（是否已到账）。',
+  },
+  {
+    method: 'get',
+    path: '/mapp/notify',
+    tag: '微应用',
+    summary: '看「排到时私信提醒我」开了没有',
+    description: '只能在论坛微应用里调用。',
+    auth: 'user',
+    cookieOnly: true,
+    returns: '返回 armed（是否开着）、permits（剩几次）和 until（最晚有效到）。',
+  },
+  {
+    method: 'post',
+    path: '/mapp/notify',
+    tag: '微应用',
+    summary: '交一张论坛私信提醒许可',
+    description: '只能在论坛微应用里调用；一张许可只发一条私信，最长 30 天，同时最多 5 张。',
+    auth: 'user',
+    cookieOnly: true,
+    body: [
+      { name: 'token', required: true, type: 'string', description: '论坛给的一次性提醒许可' },
+      { name: 'deliveryUrl', required: true, type: 'string', description: '论坛的投递地址（必须是论坛自己的地址）' },
+      { name: 'expiresAt', type: 'number', description: '许可到期时间（毫秒时间戳）' },
+    ],
+    returns: '返回 ok 和 permits（现在开着几张）。',
+  },
+
   // ===== 开发测试 =====
   {
     method: 'post',
@@ -1258,7 +1306,7 @@ export const API_OPS: ApiOp[] = [
 // ---------- 令牌的接口规则（worker/api-tokens.ts 用；放这里是因为这个文件没有依赖，测试能直接加载） ----------
 
 /** 只能在网页上（会话 Cookie）用的路径前缀，令牌一律不能调 */
-const COOKIE_ONLY_PREFIXES = ['/auth/', '/my/passkeys', '/my/api-tokens', '/admin/credentials', '/dev/', '/ldc/']
+const COOKIE_ONLY_PREFIXES = ['/auth/', '/my/passkeys', '/my/api-tokens', '/admin/credentials', '/dev/', '/ldc/', '/mapp/']
 
 type Matcher = { method: string; re: RegExp }
 const toMatcher = (o: ApiOp): Matcher => ({

@@ -1,3 +1,4 @@
+import { MAPP, mappRequest } from './mapp'
 import type { CodeFormat } from '../../worker/code-format'
 
 export type { CodeFormat }
@@ -530,6 +531,15 @@ export type Credential = {
 }
 
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  if (MAPP) {
+    // LINUX DO 微应用：走平台 SDK（带论坛登录令牌），见 lib/mapp.ts
+    const res = await mappRequest(path, init)
+    const data = (res.body ?? {}) as { error?: string; message?: string }
+    if (res.status < 200 || res.status >= 300) {
+      throw new ApiError(res.status, data.error ?? 'unknown', data.message ?? '请求失败，稍后再试')
+    }
+    return data as T
+  }
   const res = await fetch(`/api${path}`, {
     credentials: 'same-origin',
     ...init,

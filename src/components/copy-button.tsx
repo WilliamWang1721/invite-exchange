@@ -3,12 +3,13 @@ import { Check, Copy } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
+import { copyText } from '@/lib/mapp'
 
 export function CopyButton({ value, label }: { value: string; label?: string }) {
   const [done, setDone] = useState(false)
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(value)
+      await copyText(value)
       setDone(true)
       setTimeout(() => setDone(false), 1500)
     } catch {
