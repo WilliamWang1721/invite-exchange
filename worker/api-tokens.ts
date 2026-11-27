@@ -189,24 +189,24 @@ export function mountApiTokens(app: Hono<AppEnv>) {
     if (!Number.isInteger(days) || days < 0 || days > 365) return fail(c, 400, 'bad_expiry', '有效期要是 1–365 天，或者 0 表示不过期')
     const db = c.env.DB
     const t = Date.now()
-    const n = await db
-      .prepare('SELECT COUNT(*) AS n FROM api_tokens WHERE user_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)')
-      .bind(user.id, t)
-      .first<{ n: number }>()
-    if ((n?.n ?? 0) >= MAX_TOKENS) return fail(c, 409, 'too_many_tokens', `每人最多 ${MAX_TOKENS} 个令牌，先撤销不用的`)
     const token = newTokenString()
     const prefix = token.slice(0, TOKEN_PREFIX.length + 6)
     const expires = days ? t + days * DAY : null
+    // 数上限和插入放在同一条语句里：两个请求同时来也不会超过上限
     const row = await db
       .prepare(
         `INSERT INTO api_tokens (user_id, name, token_hash, prefix, scope, created_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+          WHERE (SELECT COUNT(*) FROM api_tokens
+                  WHERE user_id = ?1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?6)) < ?8
+         RETURNING id`,
       )
-      .bind(user.id, name, await sha256(token), prefix, scope, t, expires)
+      .bind(user.id, name, await sha256(token), prefix, scope, t, expires, MAX_TOKENS)
       .first<{ id: number }>()
+    if (!row) return fail(c, 409, 'too_many_tokens', `每人最多 ${MAX_TOKENS} 个令牌，先撤销不用的`)
     return c.json({
       token,
-      id: row!.id,
+      id: row.id,
       name,
       prefix,
       scope,
@@ -319,7 +319,7 @@ export function openApiSpec(origin: string) {
     }))
     const body = o.body?.length
       ? {
-          required: o.body.some((f) => f.required),
+          required: Boolean(o.bodyRequired) || o.body.some((f) => f.required),
           content: {
             'application/json': {
               schema: {
@@ -356,7 +356,8 @@ export function openApiSpec(origin: string) {
       tags: [o.tag],
       summary: o.summary,
       description: [o.description, ...opNotes(o)].filter(Boolean).join('\n\n'),
-      ...(o.auth === 'none' ? { security: [] } : {}),
+      // 不需要登录：不要求令牌；登录与否结果不同：带不带令牌都行
+      ...(o.auth === 'none' ? { security: [] } : o.auth === 'optional' ? { security: [{ bearer: [] }, {}] } : {}),
       ...(params.length ? { parameters: params } : {}),
       ...(body ? { requestBody: body } : {}),
       responses,
