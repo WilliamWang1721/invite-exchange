@@ -13,13 +13,13 @@ import {
 } from './webauthn'
 import { ldcDistribute } from './ldc'
 import { handleTipNotify, mountCommunity, runTipForwards } from './community'
+import { mountSearch } from './search'
 import { checkAgainstFormat, formatFromPattern, formatHint, looksLikeUrl, parseFormat, storedFormat } from './code-format'
 import {
   handleStakeNotify, restrictedMessage, rewardPctFor, runTrustJobs, scaledLimit, trustAdmin, trustApp, trustDev,
   trustEffects, withTrustDeposit,
 } from './trust'
 import { relayLanes, queueTurn, type Lanes } from './relay-queue'
-import { mountSearch } from './search'
 
 export interface Env {
   DB: D1Database
