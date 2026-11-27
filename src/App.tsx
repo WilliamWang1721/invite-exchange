@@ -31,6 +31,7 @@ import { SquarePage } from '@/pages/square'
 import { SharePage } from '@/pages/share'
 import { MinePage } from '@/pages/mine'
 import { AdminPage } from '@/pages/admin'
+import { TrustPage } from '@/pages/trust'
 import { QueueWatcher } from '@/components/queue-watcher'
 import { PasskeyDialog } from '@/components/passkey-dialog'
 import { loginWithPasskey, passkeyApi, passkeySupported } from '@/lib/passkey'
@@ -39,8 +40,8 @@ import { OnboardingDialog } from '@/components/onboarding-dialog'
 import { TipDialog } from '@/components/tip-dialog'
 import { communityApi, type Prefs } from '@/lib/community-api'
 
-type Tab = 'square' | 'share' | 'mine' | 'rank' | 'admin'
-const TABS: Tab[] = ['square', 'share', 'mine', 'rank', 'admin']
+type Tab = 'square' | 'share' | 'mine' | 'rank' | 'trust' | 'admin'
+const TABS: Tab[] = ['square', 'share', 'mine', 'rank', 'trust', 'admin']
 
 const LOGIN_ERRORS: Record<string, string> = {
   state: '登录超时或被打断，请再试一次',
@@ -241,6 +242,7 @@ export default function App() {
               <TabsTrigger value="share">分享邀请码</TabsTrigger>
               <TabsTrigger value="mine">我的</TabsTrigger>
               <TabsTrigger value="rank">排行榜</TabsTrigger>
+              <TabsTrigger value="trust">信用</TabsTrigger>
               {user?.is_admin ? <TabsTrigger value="admin">管理</TabsTrigger> : null}
             </TabsList>
             <div className="ml-auto flex items-center gap-1">
@@ -265,6 +267,7 @@ export default function App() {
                     </DropdownMenuLabel>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem onSelect={() => go('mine')}>我的邀请码</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => go('trust')}>我的信用</DropdownMenuItem>
                     {user.is_admin ? <DropdownMenuItem onSelect={() => go('admin')}>管理员</DropdownMenuItem> : null}
                     <DropdownMenuItem onSelect={() => setPasskeyOpen(true)}>
                       <KeyRound />
@@ -306,6 +309,7 @@ export default function App() {
               <TabsTrigger value="share">分享</TabsTrigger>
               <TabsTrigger value="mine">我的</TabsTrigger>
               <TabsTrigger value="rank">排行</TabsTrigger>
+              <TabsTrigger value="trust">信用</TabsTrigger>
               {user?.is_admin ? <TabsTrigger value="admin">管理</TabsTrigger> : null}
             </TabsList>
           </div>
@@ -327,6 +331,9 @@ export default function App() {
               version={version}
               onPrefsChanged={(show) => setPrefs((p) => (p ? { ...p, show_on_leaderboard: show } : p))}
             />
+          </TabsContent>
+          <TabsContent value="trust">
+            <TrustPage user={user} version={version} />
           </TabsContent>
           {user?.is_admin ? (
             <TabsContent value="admin">

@@ -12,6 +12,7 @@
     "deploy:edge": "npm run build && bash scripts/deploy-edge.sh",
     "test:edge": "bash scripts/test-edge.sh",
     "test:passkey": "node --experimental-strip-types --disable-warning=ExperimentalWarning test/webauthn.test.mjs",
+    "test:format": "node --experimental-strip-types --disable-warning=ExperimentalWarning test/code-format.test.mjs",
     "db:migrate:local": "wrangler d1 migrations apply invite-exchange --local",
     "db:migrate:remote": "wrangler d1 migrations apply invite-exchange --remote",
     "typecheck:worker": "tsc -p tsconfig.worker.json",

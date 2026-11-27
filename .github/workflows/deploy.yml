@@ -31,3 +31,5 @@ jobs:
       - run: npm run build
       - run: npm test
       - run: npm run test:edge
+      - run: npm run test:passkey
+      - run: npm run test:format

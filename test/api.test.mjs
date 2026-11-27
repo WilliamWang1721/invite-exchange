@@ -170,6 +170,8 @@ try {
   const bob = await new Client().devLogin('bob')
   const newbie = await new Client().devLogin('newbie', 0)
   const boss = await new Client().devLogin('admin')
+  // 这套测原来的分享、领取、押金规则，先关掉信用等级；信用机制在 test/trust.api.test.mjs 里测
+  assert.equal((await boss.json('/api/admin/trust/settings', 'PUT', { enforce: false })).status, 200)
 
   console.log('管理员和产品')
   {

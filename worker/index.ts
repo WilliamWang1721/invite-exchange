@@ -13,6 +13,10 @@ import {
 } from './webauthn'
 import { handleTipNotify, mountCommunity, runTipForwards } from './community'
 import { checkAgainstFormat, formatFromPattern, formatHint, looksLikeUrl, parseFormat, storedFormat } from './code-format'
+import {
+  handleStakeNotify, restrictedMessage, rewardPctFor, runTrustJobs, scaledLimit, trustAdmin, trustApp, trustDev,
+  trustEffects, withTrustDeposit,
+} from './trust'
 
 export interface Env {
   DB: D1Database
@@ -692,15 +696,18 @@ app.delete('/my/passkeys/:id', async (c) => {
   return c.json({ ok: true })
 })
 
-app.get('/me', (c) => {
+app.get('/me', async (c) => {
   const u = c.get('user')
+  // 信用「观察」的用户每日上限按比例缩小，这里给前端的也是缩小后的
+  const xt = u ? await trustEffects(c.env.DB, u.id) : null
+  const scale = (n: number) => (xt ? scaledLimit(n, xt) : n)
   return c.json({
     user: u,
     test_login: Boolean(c.env.TEST_LOGIN_SECRET),
     limits: {
       minTrustLevel: num(c.env.MIN_TRUST_LEVEL, 1),
-      maxClaimsPerDay: num(c.env.MAX_CLAIMS_PER_DAY, 5),
-      maxSharesPerDay: num(c.env.MAX_SHARES_PER_DAY, 30),
+      maxClaimsPerDay: scale(num(c.env.MAX_CLAIMS_PER_DAY, 5)),
+      maxSharesPerDay: scale(num(c.env.MAX_SHARES_PER_DAY, 30)),
     },
   })
 })
@@ -1057,14 +1064,16 @@ app.get('/products', async (c) => {
   }
 
   const on = settings.ldc_enabled && ldcConfigured(c.env)
+  const xt = user ? await trustEffects(db, user.id) : null
   const products = rows.map(({ relay_required, own_deposit_cents, own_min_trust, deposit_tiers, code_format, own_redeem_window, ...p }) => {
     const fmt = storedFormat(code_format)
-    const r = rulesFor(
+    const r0 = rulesFor(
       { relay_required, deposit_cents: own_deposit_cents, min_trust_level: own_min_trust, deposit_tiers },
       settings,
       c.env,
       user?.trust_level ?? null,
     )
+    const r = xt ? withTrustDeposit(r0, xt) : r0
     const relay = r.base !== null
     const m = mine.get(p.key)
     const d = deposits.get(p.key)
@@ -1355,7 +1364,10 @@ app.post('/codes', async (c) => {
   }
 
   const t = now()
-  const maxShares = num(c.env.MAX_SHARES_PER_DAY, 30)
+  // Exchange Trust：受限不能分享，观察期每日上限减半
+  const xt = await trustEffects(c.env.DB, user.id)
+  if (!xt.can_share) return fail(c, 403, 'trust_restricted', restrictedMessage(xt, 'share'))
+  const maxShares = scaledLimit(num(c.env.MAX_SHARES_PER_DAY, 30), xt)
   const recent = await c.env.DB.prepare(
     'SELECT COUNT(*) AS n FROM codes WHERE sharer_id = ? AND created_at > ?',
   )
@@ -1477,11 +1489,17 @@ async function recordRewards(db: D1Database, claimId: string, t: number) {
           WHERE x.id = ?5 AND ${amount} > 0 AND u.linuxdo_id > 0`,
       )
       .bind(id, kind, due, t, claimId)
-  const code = await db.prepare('SELECT code_id FROM claims WHERE id = ?').bind(claimId).first<{ code_id: string }>()
+  const code = await db
+    .prepare('SELECT code_id, sharer_id FROM claims WHERE id = ?')
+    .bind(claimId)
+    .first<{ code_id: string; sharer_id: number }>()
   if (!code) return
+  // Exchange Trust：观察期奖励减半，受限全扣
+  const pct = await rewardPctFor(db, code.sharer_id)
+  const scaled = (expr: string) => (pct >= 100 ? expr : `CAST((${expr}) * ${pct} / 100 AS INTEGER)`)
   await db.batch([
-    insert('share', `share-${code.code_id}`, `COALESCE(p.share_reward_cents, ${s.share_reward_cents})`),
-    insert('claim', `claim-${claimId}`, `COALESCE(p.claim_reward_cents, ${s.claim_reward_cents})`),
+    insert('share', `share-${code.code_id}`, scaled(`COALESCE(p.share_reward_cents, ${s.share_reward_cents})`)),
+    insert('claim', `claim-${claimId}`, scaled(`COALESCE(p.claim_reward_cents, ${s.claim_reward_cents})`)),
   ])
 }
 
@@ -1685,7 +1703,10 @@ app.post('/products/:key/deposit', async (c) => {
     .bind(key)
     .first<{ name: string }>()
   if (!product) return fail(c, 404, 'no_product', '这个产品不存在或已下架')
-  const rules = await productRules(c.env, key, user.trust_level)
+  // Exchange Trust：受限不能领；良好押金减半，优秀免押金
+  const xt = await trustEffects(c.env.DB, user.id)
+  if (!xt.can_claim) return fail(c, 403, 'trust_restricted', restrictedMessage(xt, 'claim'))
+  const rules = withTrustDeposit(await productRules(c.env, key, user.trust_level), xt)
   if (user.trust_level < rules.minTrust) {
     return fail(c, 403, 'trust_level', `LinuxDO 信任等级达到 ${rules.minTrust} 级才能领 ${product.name}`)
   }
@@ -1769,6 +1790,8 @@ app.get('/ldc/notify', async (c) => {
   if (q.trade_status !== 'TRADE_SUCCESS') return bad('status')
   // 感谢打赏的付款单（tip- 开头）由 community.ts 处理
   if ((q.out_trade_no ?? '').startsWith('tip-')) return handleTipNotify(c, q, waitUntilOf(c))
+  // 信用押金（stk- 开头）走 Exchange Trust 自己的处理
+  if ((q.out_trade_no ?? '').startsWith('stk-')) return handleStakeNotify(c, q)
   const d = await c.env.DB.prepare('SELECT * FROM relay_deposits WHERE id = ?')
     .bind(q.out_trade_no ?? '')
     .first<DepositRow>()
@@ -2006,13 +2029,16 @@ app.post('/claim', async (c) => {
   const body = await c.req.json<{ product_key?: string }>().catch(() => null)
   const key = body?.product_key ?? ''
   if (!key) return fail(c, 400, 'bad_product', '缺少产品')
-  const rules = await productRules(c.env, key, user.trust_level)
+  // Exchange Trust：受限不能领，观察期每日上限减半；良好押金减半，优秀免押金
+  const xt = await trustEffects(c.env.DB, user.id)
+  if (!xt.can_claim) return fail(c, 403, 'trust_restricted', restrictedMessage(xt, 'claim'))
+  const rules = withTrustDeposit(await productRules(c.env, key, user.trust_level), xt)
   if (user.trust_level < rules.minTrust) {
     return fail(c, 403, 'trust_level', `LinuxDO 信任等级达到 ${rules.minTrust} 级才能领这个产品`)
   }
 
   const t = now()
-  const maxClaims = num(c.env.MAX_CLAIMS_PER_DAY, 5)
+  const maxClaims = scaledLimit(num(c.env.MAX_CLAIMS_PER_DAY, 5), xt)
 
   // 要接力的产品：先付押金
   const depositCents = rules.deposit
@@ -3019,10 +3045,14 @@ admin.post('/deposits/:id/forfeit', async (c) => {
   return c.json({ ok: true })
 })
 
+admin.route('/trust', trustAdmin)
+
 // 新手引导、贡献排行榜、感谢打赏（worker/community.ts）
 mountCommunity(app, admin)
 
 app.route('/admin', admin)
+app.route('/trust', trustApp)
+app.route('/dev/trust', trustDev)
 
 app.notFound((c) => c.json({ error: 'not_found', message: '没有这个接口' }, 404))
 app.onError((err, c) => {
@@ -3044,5 +3074,6 @@ export default {
     await runPayouts(env)
     await runRefunds(env)
     await runTipForwards(env)
+    await runTrustJobs(env)
   },
 } satisfies ExportedHandler<Env>
