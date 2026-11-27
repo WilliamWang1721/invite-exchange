@@ -48,6 +48,12 @@ const origin = http.createServer((req, res) => {
   const loggedIn = /(?:^|;\s*)sid=/.test(req.headers.cookie ?? '')
   if (path === '/api/products') return json(200, { who: loggedIn ? 'me' : 'public', n: hits[path] })
   if (path === '/api/products/muse/chains') return json(200, { chains: [], who: loggedIn ? 'me' : 'public' })
+  // 「未登录不可查看」的产品：没登录回 401 + x-login-required；某个 401 不带这个标记（比如别的登录检查）
+  if (path === '/api/products/locked/chains') {
+    if (loggedIn) return json(200, { chains: [], who: 'me' })
+    return json(401, { error: 'login_required', message: '登录后才能查看这个产品' }, { 'x-login-required': '1' })
+  }
+  if (path === '/api/products/other401/chains') return json(401, { error: 'login_required' })
   if (path === '/api/avatars/abc') {
     res.writeHead(200, { 'content-type': 'image/png' })
     return res.end('PNG')
@@ -126,6 +132,23 @@ await t('接力链图：没登录走缓存，登录不走', async () => {
   assert.equal(hits['/api/products/muse/chains'], 1)
   await call('/api/products/muse/chains', login)
   assert.equal(hits['/api/products/muse/chains'], 2)
+})
+
+await t('未登录不可查看的产品：没登录回的 401 也缓存，重复请求不回源；登录照常问源站', async () => {
+  const a = await call('/api/products/locked/chains')
+  assert.equal(a.status, 401)
+  const b = await call('/api/products/locked/chains')
+  assert.equal(b.status, 401)
+  assert.equal(b.headers.get('x-edge-cache'), 'HIT')
+  assert.equal((await b.json()).error, 'login_required')
+  assert.equal(hits['/api/products/locked/chains'], 1)
+  const c = await call('/api/products/locked/chains', login)
+  assert.equal(c.status, 200)
+  assert.equal(hits['/api/products/locked/chains'], 2)
+  // 不带标记的 401 不缓存
+  await call('/api/products/other401/chains')
+  await call('/api/products/other401/chains')
+  assert.equal(hits['/api/products/other401/chains'], 2)
 })
 
 await t('头像：不管登没登录都缓存', async () => {

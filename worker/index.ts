@@ -822,6 +822,8 @@ type ProductInput = {
   deposit_tiers?: unknown
   redeem_window_minutes?: unknown
   code_format?: unknown
+  /** 「未登录不可查看」开关：true / 1 = 没登录的人只看到名称和说明，服务器不为他们查数据 */
+  login_required?: unknown
   /** 只在通过产品申请时用：给申请人的备注 */
   admin_note?: unknown
 }
@@ -930,6 +932,8 @@ const PRODUCTS_TTL_SECONDS = 30
 type PublicProductRow = {
   key: string
   name: string
+  /** 产品开关「未登录不可查看」：1 = 没登录的人只看到名称和说明，不查数据 */
+  login_required: number
   mode: Mode
   max_uses: number
   max_codes_per_user: number | null
@@ -953,33 +957,37 @@ type PublicProductRow = {
 }
 type PublicProducts = { rows: PublicProductRow[]; totals: unknown; settings: Settings }
 
-function productsCacheKey(url: string) {
-  return new Request(new URL('/__cache/products-v1', url).toString())
+// 没登录的人和登录的人分开缓存：没登录时「未登录不可查看」的产品不查数据
+function productsCacheKey(url: string, anon = false) {
+  return new Request(new URL(anon ? '/__cache/products-v1-anon' : '/__cache/products-v1', url).toString())
 }
 
-async function loadPublicProducts(db: D1Database): Promise<PublicProducts> {
+async function loadPublicProducts(db: D1Database, anon = false): Promise<PublicProducts> {
+  // 没登录时，「未登录不可查看」的产品的统计子查询整个跳过（CASE 不成立的分支 SQLite 不会执行）
+  const stat = (sql: string, empty = '0') =>
+    anon ? `CASE WHEN p.login_required = 1 THEN ${empty} ELSE ${sql} END` : sql
   const [{ results: rows }, totals, settings] = await Promise.all([
     db
       .prepare(
-        `SELECT p.key, p.name, p.mode, p.max_uses, p.max_codes_per_user, p.description,
+        `SELECT p.key, p.name, p.login_required, p.mode, p.max_uses, p.max_codes_per_user, p.description,
                 p.share_reward_cents, p.claim_reward_cents, p.relay_required,
                 p.deposit_cents AS own_deposit_cents, p.min_trust_level AS own_min_trust, p.deposit_tiers,
                 p.code_pattern IS NOT NULL AS has_pattern, p.code_format,
                 p.redeem_window_minutes AS own_redeem_window,
-                (SELECT COUNT(*) FROM relay_deposits d
+                ${stat(`(SELECT COUNT(*) FROM relay_deposits d
                   WHERE d.product_key = p.key AND d.status = 'used' AND d.relay_code_id IS NULL
-                    AND d.chain_broken_at IS NULL) AS waiting_relays,
-                (SELECT COUNT(*) FROM relay_queue_offers o
+                    AND d.chain_broken_at IS NULL)`)} AS waiting_relays,
+                ${stat(`(SELECT COUNT(*) FROM relay_queue_offers o
                   WHERE o.product_key = p.key AND o.status = 'offered'
-                    AND o.expires_at > strftime('%s', 'now') * 1000) AS queue_reserved,
-                (SELECT COUNT(*) FROM relay_deposits q
-                  WHERE q.product_key = p.key AND q.queued = 1 AND q.status = 'paid') AS queue_count,
-                (SELECT COUNT(*) FROM codes c WHERE c.product_key = p.key AND c.status = 'available') AS available_codes,
-                (SELECT COALESCE(SUM(${REMAINING}), 0) FROM codes c
-                  WHERE c.product_key = p.key AND c.status = 'available') AS available,
-                (SELECT COUNT(*) FROM claims x WHERE x.product_key = p.key) AS claimed,
-                (SELECT MAX(c.created_at) FROM codes c
-                  WHERE c.product_key = p.key AND c.status <> 'withdrawn') AS last_shared_at
+                    AND o.expires_at > strftime('%s', 'now') * 1000)`)} AS queue_reserved,
+                ${stat(`(SELECT COUNT(*) FROM relay_deposits q
+                  WHERE q.product_key = p.key AND q.queued = 1 AND q.status = 'paid')`)} AS queue_count,
+                ${stat(`(SELECT COUNT(*) FROM codes c WHERE c.product_key = p.key AND c.status = 'available')`)} AS available_codes,
+                ${stat(`(SELECT COALESCE(SUM(${REMAINING}), 0) FROM codes c
+                  WHERE c.product_key = p.key AND c.status = 'available')`)} AS available,
+                ${stat(`(SELECT COUNT(*) FROM claims x WHERE x.product_key = p.key)`)} AS claimed,
+                ${stat(`(SELECT MAX(c.created_at) FROM codes c
+                  WHERE c.product_key = p.key AND c.status <> 'withdrawn')`, 'NULL')} AS last_shared_at
            FROM products p
           WHERE p.active = 1
           ORDER BY available > 0 DESC, last_shared_at DESC NULLS LAST, p.name
@@ -1000,14 +1008,14 @@ async function loadPublicProducts(db: D1Database): Promise<PublicProducts> {
   return { rows, totals, settings }
 }
 
-async function publicProducts(c: Context<AppEnv>): Promise<PublicProducts> {
+async function publicProducts(c: Context<AppEnv>, anon: boolean): Promise<PublicProducts> {
   const cache = typeof caches === 'undefined' ? null : caches.default
-  const key = productsCacheKey(c.req.url)
+  const key = productsCacheKey(c.req.url, anon)
   if (cache) {
     const hit = await cache.match(key).catch(() => undefined)
     if (hit) return hit.json<PublicProducts>()
   }
-  const data = await loadPublicProducts(c.env.DB)
+  const data = await loadPublicProducts(c.env.DB, anon)
   if (cache) {
     const res = new Response(JSON.stringify(data), {
       headers: { 'content-type': 'application/json', 'cache-control': `public, max-age=${PRODUCTS_TTL_SECONDS}` },
@@ -1022,14 +1030,17 @@ async function publicProducts(c: Context<AppEnv>): Promise<PublicProducts> {
 
 function dropProductsCache(c: Context<AppEnv>) {
   if (typeof caches === 'undefined') return
-  const p = caches.default.delete(productsCacheKey(c.req.url)).catch(() => false)
+  const p = Promise.all([
+    caches.default.delete(productsCacheKey(c.req.url)).catch(() => false),
+    caches.default.delete(productsCacheKey(c.req.url, true)).catch(() => false),
+  ])
   const wait = waitUntilOf(c)
   if (wait) wait(p)
 }
 
 app.get('/products', async (c) => {
   const user = c.get('user')
-  const { rows, totals, settings } = await publicProducts(c)
+  const { rows, totals, settings } = await publicProducts(c, !user)
   const db = c.env.DB
 
   // 个人部分：都按 user_id 走索引
@@ -1081,6 +1092,10 @@ app.get('/products', async (c) => {
   const xt = user ? await trustEffects(db, user.id) : null
   const weights = await queueWeights(db)
   const products = rows.map(({ relay_required, own_deposit_cents, own_min_trust, deposit_tiers, code_format, own_redeem_window, queue_reserved, ...p }) => {
+    // 「未登录不可查看」的产品：没登录的人只拿到名称和说明（数据在上面的查询里已经跳过了）
+    if (!user && p.login_required) {
+      return { key: p.key, name: p.name, description: p.description, login_required: 1, locked: 1 }
+    }
     const fmt = storedFormat(code_format)
     const r0 = rulesFor(
       { relay_required, deposit_cents: own_deposit_cents, min_trust_level: own_min_trust, deposit_tiers },
@@ -1141,8 +1156,16 @@ app.get('/products/:key/chains', async (c) => {
   const user = c.get('user')
   const key = c.req.param('key')
   const db = c.env.DB
-  const product = await db.prepare('SELECT name FROM products WHERE key = ? AND active = 1').bind(key).first()
+  const product = await db
+    .prepare('SELECT name, login_required FROM products WHERE key = ? AND active = 1')
+    .bind(key)
+    .first<{ name: string; login_required: number }>()
   if (!product) return fail(c, 404, 'no_product', '这个产品不存在或已下架')
+  // 「未登录不可查看」：没登录就不查链。回的 401 带标记，边缘可以把它缓存一会儿，挡掉重复请求
+  if (product.login_required && !user) {
+    c.header('x-login-required', '1')
+    return fail(c, 401, 'login_required', '登录后才能查看这个产品')
+  }
   const [{ results: codes }, { results: claims }, { results: deps }] = await Promise.all([
     db
       .prepare(
@@ -3029,6 +3052,7 @@ admin.get('/products', async (c) => {
     `SELECT p.key, p.name, p.mode, p.max_uses, p.max_codes_per_user, p.code_pattern, p.description,
             p.active, p.created_at, p.share_reward_cents, p.claim_reward_cents, p.relay_required,
             p.deposit_cents, p.min_trust_level, p.deposit_tiers, p.redeem_window_minutes, p.code_format,
+            p.login_required,
             (SELECT COUNT(*) FROM codes c WHERE c.product_key = p.key AND c.status <> 'withdrawn') AS codes,
             (SELECT COALESCE(SUM(${REMAINING}), 0) FROM codes c
               WHERE c.product_key = p.key AND c.status = 'available') AS available,
@@ -3089,6 +3113,11 @@ admin.post('/products', async (c) => {
     )
     .run()
   if (!r.meta.changes) return fail(c, 409, 'exists', `已经有 ${v.name} 这个产品了`)
+  if (body.login_required !== undefined) {
+    await c.env.DB.prepare('UPDATE products SET login_required = ? WHERE key = ?')
+      .bind(body.login_required ? 1 : 0, key)
+      .run()
+  }
   return c.json({ key })
 })
 
@@ -3110,10 +3139,13 @@ admin.patch('/products/:key', async (c) => {
     if (used) return fail(c, 409, 'mode_locked', '这个产品已经有人分享了码，不能再改模式')
   }
   const active = body.active === undefined ? cur.active : body.active ? 1 : 0
+  const loginRequired =
+    body.login_required === undefined ? (cur as { login_required?: number }).login_required ?? 0 : body.login_required ? 1 : 0
   await c.env.DB.prepare(
     `UPDATE products SET name = ?, mode = ?, max_uses = ?, max_codes_per_user = ?, code_pattern = ?,
             description = ?, share_reward_cents = ?, claim_reward_cents = ?, relay_required = ?, deposit_cents = ?,
-            min_trust_level = ?, deposit_tiers = ?, redeem_window_minutes = ?, code_format = ?, active = ?, updated_at = ?
+            min_trust_level = ?, deposit_tiers = ?, redeem_window_minutes = ?, code_format = ?, active = ?,
+            login_required = ?, updated_at = ?
       WHERE key = ?`,
   )
     .bind(
@@ -3132,6 +3164,7 @@ admin.patch('/products/:key', async (c) => {
       v.redeem_window_minutes,
       v.code_format,
       active,
+      loginRequired,
       now(),
       key,
     )
@@ -3504,6 +3537,11 @@ admin.post('/product-requests/:id/approve', async (c) => {
         WHERE id = ? AND status = 'pending'`,
     ).bind(key, note, t, adminId, req.id),
   ])
+  if (!existing && body.login_required !== undefined) {
+    await c.env.DB.prepare('UPDATE products SET login_required = ? WHERE key = ?')
+      .bind(body.login_required ? 1 : 0, key)
+      .run()
+  }
   return c.json({ key, reactivated: Boolean(existing) })
 })
 

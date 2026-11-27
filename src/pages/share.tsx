@@ -26,12 +26,14 @@ export function SharePage({ user, limits, version, onShared }: Props) {
   const [busy, setBusy] = useState(false)
   const [requesting, setRequesting] = useState(false)
 
+  // 没登录时这个页面只显示登录提示，不拉产品列表
   useEffect(() => {
+    if (!user) return
     api
       .products()
       .then((r) => setProducts([...r.products].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))))
       .catch(() => setProducts([]))
-  }, [version])
+  }, [version, user?.id])
 
   const product = products?.find((p) => p.key === key) ?? null
   const multi = product?.mode === 'multi'

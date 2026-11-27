@@ -306,6 +306,8 @@ type ProductForm = {
   /** 分档押金：信任等级达到 level，押金改成 amount LDC（0 = 免押金） */
   tiers: { level: string; amount: string }[]
   locked: boolean
+  /** 「未登录不可查看」：没登录的人只看到名称和说明 */
+  login_required: boolean
   /** 通过某条产品申请时才有 */
   request_id?: string
   admin_note?: string
@@ -330,6 +332,7 @@ const EMPTY_FORM: ProductForm = {
   min_trust: '',
   tiers: [],
   locked: false,
+  login_required: false,
 }
 
 function ProductsPanel({ version, onChanged }: { version: number; onChanged: () => void }) {
@@ -399,6 +402,7 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
       min_trust: p.min_trust_level === null ? '' : String(p.min_trust_level),
       tiers: p.deposit_tiers.map((t) => ({ level: String(t.level), amount: ldc(t.cents) })),
       locked: p.codes > 0,
+      login_required: !!p.login_required,
     })
 
   const set = (patch: Partial<ProductForm>) => setForm((f) => (f ? { ...f, ...patch } : f))
@@ -441,6 +445,7 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
       deposit_cents: deposit,
       min_trust_level: minTrust,
       deposit_tiers: tiers as { level: number; cents: number }[],
+      login_required: form.login_required,
     }
     setBusy(true)
     try {
@@ -620,6 +625,7 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
                           </Badge>
                         ) : null}
                         {p.min_trust_level !== null ? <Badge variant="outline">≥{p.min_trust_level} 级</Badge> : null}
+                        {p.login_required ? <Badge variant="outline">未登录不可查看</Badge> : null}
                       </div>
                       <span className="text-xs text-muted-foreground">{p.sharers} 位分享者</span>
                     </TableCell>
@@ -802,6 +808,28 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
                       onChange={(e) => set({ claim_reward: e.target.value })}
                     />
                   </div>
+                </div>
+                <div className="flex flex-col gap-2">
+                  <Label>未登录不可查看</Label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <Button
+                      type="button"
+                      variant={form.login_required ? 'outline' : 'default'}
+                      onClick={() => set({ login_required: false })}
+                    >
+                      所有人可看
+                    </Button>
+                    <Button
+                      type="button"
+                      variant={form.login_required ? 'default' : 'outline'}
+                      onClick={() => set({ login_required: true })}
+                    >
+                      登录后才能看
+                    </Button>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    登录后才能看时，没登录的人在广场上只看到产品名和说明，看不到库存、领取数和接力链，服务器也不为他们查这些数据。
+                  </p>
                 </div>
                 <div className="flex flex-col gap-2">
                   <Label>接力</Label>
