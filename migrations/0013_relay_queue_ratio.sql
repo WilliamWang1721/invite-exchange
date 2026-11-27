@@ -42,7 +42,7 @@ ALTER TABLE relay_deposits ADD COLUMN queue_misses INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE relay_deposits ADD COLUMN chain_broken_at INTEGER;
 CREATE INDEX idx_relay_deposits_broken ON relay_deposits(status, chain_broken_at, updated_at);
 
--- 给管理员的接力告警：断链、链全断了还有人排队、退款一直失败。同一件事只记一条（kind + ref_id）。
+-- 给管理员的接力告警和通知：断链、链全断后自动退款、退款一直失败。同一件事只记一条（kind + ref_id）。
 CREATE TABLE relay_alerts (
   id          TEXT    PRIMARY KEY,
   kind        TEXT    NOT NULL,
@@ -55,10 +55,27 @@ CREATE TABLE relay_alerts (
 );
 CREATE INDEX idx_relay_alerts_open ON relay_alerts(resolved_at, created_at);
 
+-- 系统自动退押金时给用户的站内通知：为什么退、退多少、退到哪（退款进度看押金本身的状态）。
+-- 同一笔押金同一个原因只通知一次。
+CREATE TABLE relay_notices (
+  id          TEXT    PRIMARY KEY,
+  user_id     INTEGER NOT NULL,
+  deposit_id  TEXT    NOT NULL,
+  product_key TEXT    NOT NULL,
+  kind        TEXT    NOT NULL,
+  amount_cents INTEGER NOT NULL,
+  created_at  INTEGER NOT NULL,
+  read_at     INTEGER,
+  UNIQUE (kind, deposit_id)
+);
+CREATE INDEX idx_relay_notices_user ON relay_notices(user_id, read_at, created_at);
+
 -- 排到后多久内要点领取；排队领到的码兑换时限多给几分钟；领了接力码多久不放回算断链；
--- 链全断了还有人排队，多久后告警
+-- 一个产品的接力链全断了，多少分钟内没恢复就自动退还所有没用上的押金；
+-- 付了押金却一直没用上（不在排队、没领码），多少小时后自动退
 INSERT OR IGNORE INTO settings (key, value) VALUES
   ('queue_offer_minutes', '30'),
   ('queue_redeem_extra_minutes', '15'),
   ('relay_return_hours', '24'),
-  ('queue_stall_hours', '48');
+  ('dead_chain_refund_minutes', '60'),
+  ('idle_deposit_refund_hours', '72');

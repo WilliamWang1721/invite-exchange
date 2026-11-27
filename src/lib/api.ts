@@ -173,6 +173,8 @@ export type Deposit = {
   created_at: number
   paid_at: number | null
   refunded_at: number | null
+  /** 系统自动退的原因（见 RelayNotice.kind），自己或管理员退的为空 */
+  auto_refund: string | null
 }
 
 export type AdminDeposit = Omit<Deposit, 'product_key'> & {
@@ -347,6 +349,7 @@ export type MyQueue = {
   offers: QueueOffer[]
   missed: QueueMissed[]
   served: QueueServed[]
+  notices: RelayNotice[]
   offer_minutes: number
   redeem_extra_minutes: number
 }
@@ -355,7 +358,10 @@ export type RelayQueueSettings = {
   queue_offer_minutes: number
   queue_redeem_extra_minutes: number
   relay_return_hours: number
-  queue_stall_hours: number
+  /** 接力链全断后，多少分钟内没恢复就自动退还没用上的押金（0 = 发现就退） */
+  dead_chain_refund_minutes: number
+  /** 付了押金一直没用上（不在排队、没领码），多少小时后自动退 */
+  idle_deposit_refund_hours: number
 }
 
 export type RelayQueueProduct = {
@@ -371,11 +377,25 @@ export type RelayQueueProduct = {
 
 export type RelayAlert = {
   id: string
-  kind: 'chain_broken' | 'queue_stalled' | 'refund_failed' | string
+  kind: 'chain_broken' | 'chains_dead' | 'refund_failed' | 'refund_stuck' | string
   product_key: string | null
   product: string | null
   detail: string
   created_at: number
+  /** 只在「最近自动处理」里有 */
+  resolved_at?: number
+}
+
+/** 系统自动退押金时发给本人的站内通知。chains_dead = 这个产品的接力链全断了；idle = 押金付了一直没用上 */
+export type RelayNotice = {
+  id: string
+  kind: 'chains_dead' | 'idle' | string
+  amount_cents: number
+  created_at: number
+  product: string
+  /** 押金现在的状态：refunded 已退回；refunding / refund_failed 还在退（失败会自动重试） */
+  deposit_status: DepositStatus
+  refunded_at: number | null
 }
 
 export type QueueServed = {
@@ -516,13 +536,16 @@ export const api = {
     ),
   myDeposits: () => request<{ deposits: Deposit[] }>('/my/deposits'),
   refundDeposit: (id: string) => post<{ ok: true }>(`/deposits/${id}/refund`),
+  readNotice: (id: string) => post<{ ok: true }>(`/my/notices/${id}/read`),
   requestProduct: (b: NewProductRequest) => post<{ id: string }>('/product-requests', b),
   myRequests: () => request<{ requests: ProductRequest[] }>('/my/product-requests'),
   cancelRequest: (id: string) => post<{ ok: true }>(`/product-requests/${id}`, undefined, 'DELETE'),
 
   admin: {
     relayQueue: () =>
-      request<{ settings: RelayQueueSettings; products: RelayQueueProduct[]; alerts: RelayAlert[] }>('/admin/relay-queue'),
+      request<{ settings: RelayQueueSettings; products: RelayQueueProduct[]; alerts: RelayAlert[]; handled: RelayAlert[] }>(
+        '/admin/relay-queue',
+      ),
     saveRelayQueueSettings: (b: Partial<RelayQueueSettings>) =>
       post<{ settings: RelayQueueSettings }>('/admin/relay-queue/settings', b, 'PUT'),
     setQueueRatio: (key: string, instant_weight: number, queue_weight: number) =>

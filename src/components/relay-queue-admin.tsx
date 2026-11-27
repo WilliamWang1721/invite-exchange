@@ -20,15 +20,25 @@ import {
 
 const ALERT_KIND: Record<string, string> = {
   chain_broken: '断链',
-  queue_stalled: '链全断',
+  chains_dead: '链全断',
   refund_failed: '退款失败',
+  refund_stuck: '退款中断',
 }
+
+// 这些告警系统会自己处理（恢复、自动退款、自动重试），管理员看看就行；其余的要人看
+const AUTO_TEXT = /不用处理/
 
 const SETTING_FIELDS: { key: keyof RelayQueueSettings; label: string; unit: string; hint: string }[] = [
   { key: 'queue_offer_minutes', label: '排到后领取时限', unit: '分钟', hint: '排到的人要在这段时间内点「领取」，超时码转给下一位' },
   { key: 'queue_redeem_extra_minutes', label: '排队兑换多给', unit: '分钟', hint: '排队领到的码，兑换时限比普通领取多给这么久' },
   { key: 'relay_return_hours', label: '放回码时限', unit: '小时', hint: '领了接力码超过这么久没放回自己的码，算这条链断了' },
-  { key: 'queue_stall_hours', label: '链全断告警', unit: '小时', hint: '没有接力链了还有人排队，超过这么久就告警' },
+  {
+    key: 'dead_chain_refund_minutes',
+    label: '链全断自动退款',
+    unit: '分钟',
+    hint: '一个产品的接力链全断了，这么久没恢复就把没用上的押金全部退回并通知本人（0 = 马上退）',
+  },
+  { key: 'idle_deposit_refund_hours', label: '没用上的押金自动退', unit: '小时', hint: '付了押金不在排队、也没领码，超过这么久自动退回并通知本人' },
 ]
 
 const errMsg = (e: unknown, d: string) => (e instanceof ApiError ? e.message : d)
@@ -40,6 +50,7 @@ export function RelayQueuePanel({ version }: { version: number }) {
   const [products, setProducts] = useState<RelayQueueProduct[] | null>(null)
   const [ratios, setRatios] = useState<Record<string, { i: string; q: string }>>({})
   const [alerts, setAlerts] = useState<RelayAlert[]>([])
+  const [handled, setHandled] = useState<RelayAlert[]>([])
   const [busy, setBusy] = useState(false)
 
   const load = useCallback(() => {
@@ -51,6 +62,7 @@ export function RelayQueuePanel({ version }: { version: number }) {
         setProducts(r.products)
         setRatios(Object.fromEntries(r.products.map((p) => [p.key, { i: String(p.instant_weight), q: String(p.queue_weight) }])))
         setAlerts(r.alerts)
+        setHandled(r.handled ?? [])
       })
       .catch(() => setProducts([]))
   }, [])
@@ -100,7 +112,10 @@ export function RelayQueuePanel({ version }: { version: number }) {
   const runNow = async () => {
     try {
       const r = await api.admin.runRelayQueue()
-      toast(`超时转下一位 ${r.expired} 个，新判定断链 ${r.broken} 条，留给排队 ${r.offered} 个`)
+      toast(
+        `超时转下一位 ${r.expired} 个，新判定断链 ${r.broken} 条，留给排队 ${r.offered} 个，` +
+          `链全断自动退 ${r.dead_refunded ?? 0} 笔，没用上的押金自动退 ${r.idle_refunded ?? 0} 笔`,
+      )
       load()
     } catch (e) {
       toast.error(errMsg(e, '没跑成'))
@@ -115,13 +130,15 @@ export function RelayQueuePanel({ version }: { version: number }) {
             <CardTitle className="flex items-center gap-2">
               接力告警 <Badge variant="destructive">{alerts.length}</Badge>
             </CardTitle>
-            <CardDescription>断链、链全断了还有人排队、退款一直失败。情况恢复后会自动消掉，也可以手动标记已处理。</CardDescription>
+            <CardDescription>
+              写着「不用处理」的系统会自己恢复、自动退款或自动重试，看看就行；其余的需要你处理。情况恢复后会自动消掉，也可以手动标记已处理。
+            </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
             {alerts.map((a) => (
               <Alert key={a.id}>
                 <AlertTitle className="flex flex-wrap items-center gap-2">
-                  <Badge variant="outline">{ALERT_KIND[a.kind] ?? a.kind}</Badge>
+                  <Badge variant={AUTO_TEXT.test(a.detail) ? 'secondary' : 'destructive'}>{ALERT_KIND[a.kind] ?? a.kind}</Badge>
                   {a.product ?? ''}
                   <span className="text-xs font-normal text-muted-foreground">{timeAgo(a.created_at)}</span>
                 </AlertTitle>
@@ -132,6 +149,24 @@ export function RelayQueuePanel({ version }: { version: number }) {
                   </Button>
                 </AlertDescription>
               </Alert>
+            ))}
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {handled.length ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>最近自动处理</CardTitle>
+            <CardDescription>近 7 天系统自己处理掉的事（比如链全断后自动退押金），只是让你知道。</CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-2 text-sm">
+            {handled.map((a) => (
+              <div key={a.id} className="flex flex-wrap items-baseline gap-2">
+                <Badge variant="secondary">{ALERT_KIND[a.kind] ?? a.kind}</Badge>
+                <span>{a.detail}</span>
+                <span className="text-xs text-muted-foreground">{timeAgo(a.resolved_at ?? a.created_at)}</span>
+              </div>
             ))}
           </CardContent>
         </Card>

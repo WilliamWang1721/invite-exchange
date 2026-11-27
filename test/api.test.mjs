@@ -1187,6 +1187,96 @@ try {
     assert.equal((await fetch(`${BASE}/api/avatars/nope`)).status, 404)
     ok('接力链图：只给头像，不带名字')
 
+    // 链全断：一个产品一条接力链都没了 → 先通知管理员，60 分钟内没恢复就把没用上的押金全部自动退回，并给每个人站内通知
+    {
+      const dk = (await mkp({ name: 'DeadChain', relay_required: true })).data.key
+      const dseed = await new Client().devLogin('dead-seed')
+      const [x1, x2, x3, x6] = await Promise.all(['dead-1', 'dead-2', 'dead-3', 'dead-6'].map((n) => new Client().devLogin(n)))
+      const pay = async (cl, body) => {
+        const r = await cl.json(`/api/products/${dk}/deposit`, 'POST', body)
+        assert.equal(r.status, 200, JSON.stringify(r.data))
+        const q = Object.fromEntries(new URL(r.data.url).searchParams)
+        await notify(q)
+        return q
+      }
+      await dseed.json('/api/codes', 'POST', { product_key: dk, codes: 'D-0\nD-0B' })
+      const q6 = await pay(x6) // 付了押金准备现领，但一直没领
+      for (const cl of [x1, x2]) {
+        await pay(cl)
+        assert.equal((await cl.json('/api/claim', 'POST', { product_key: dk })).status, 200)
+      }
+      const q3 = await pay(x3, { queue: true })
+      const dv = (await x3.json('/api/products')).data.products.find((p) => p.key === dk)
+      assert.equal(dv.relay_chains, 2)
+      assert.equal(dv.my_queue_pos, 1)
+
+      const t1 = Date.now() + 25 * 3600 * 1000
+      const rA = await boss.json('/api/admin/relay-queue/run', 'POST', { at: t1 })
+      assert.ok(rA.data.broken >= 2, JSON.stringify(rA.data))
+      assert.ok(rA.data.dead_products >= 1)
+      let dead = (await boss.json('/api/admin/relay-queue')).data.alerts.find((a) => a.kind === 'chains_dead' && a.product_key === dk)
+      assert.ok(dead)
+      assert.match(dead.detail, /2 笔押金没用上.*60 分钟内没恢复会自动全部退回/)
+      assert.equal((await x3.json('/api/my/deposits')).data.deposits[0].status, 'paid')
+      // 还在等恢复：再跑一次不退、发现时间不变
+      await boss.json('/api/admin/relay-queue/run', 'POST', { at: t1 + 30 * 60 * 1000 })
+      assert.equal((await x3.json('/api/my/deposits')).data.deposits[0].status, 'paid')
+
+      const before = refundCalls.length
+      const rB = await boss.json('/api/admin/relay-queue/run', 'POST', { at: t1 + 61 * 60 * 1000 })
+      assert.ok(rB.data.dead_refunded >= 2, JSON.stringify(rB.data))
+      assert.ok(refundCalls.length >= before + 2)
+      for (const [cl, q] of [[x3, q3], [x6, q6]]) {
+        assert.ok(refundCalls.some((r) => r.trade_no === `T-${q.out_trade_no}`))
+        const dep = (await cl.json('/api/my/deposits')).data.deposits[0]
+        assert.equal(dep.status, 'refunded')
+        assert.equal(dep.auto_refund, 'chains_dead')
+        const n = (await cl.json('/api/my/queue')).data.notices
+        assert.equal(n.length, 1)
+        assert.equal(n[0].kind, 'chains_dead')
+        assert.equal(n[0].product, 'DeadChain')
+        assert.equal(n[0].deposit_status, 'refunded')
+        assert.equal(n[0].amount_cents, Number(q.money) * 100)
+        assert.equal((await cl.json(`/api/my/notices/${n[0].id}/read`, 'POST')).status, 200)
+        assert.equal((await cl.json('/api/my/queue')).data.notices.length, 0)
+      }
+      // 断链的人押金不退（还是「已用」，没收与否由管理员决定）
+      for (const cl of [x1, x2]) assert.equal((await cl.json('/api/my/deposits')).data.deposits[0].status, 'used')
+      const rq2 = (await boss.json('/api/admin/relay-queue')).data
+      assert.ok(!rq2.alerts.some((a) => a.kind === 'chains_dead' && a.product_key === dk))
+      dead = rq2.handled.find((a) => a.kind === 'chains_dead' && a.product_key === dk)
+      assert.match(dead.detail, /已自动给 2 人退押金，共 (\d+(\.\d+)?) LDC/)
+      // 再跑不会重复退
+      const n2 = refundCalls.length
+      await boss.json('/api/admin/relay-queue/run', 'POST', { at: t1 + 2 * 3600 * 1000 })
+      assert.equal(refundCalls.length, n2)
+      ok('链全断：先通知管理员，60 分钟没恢复就自动退回排队和没用上的押金，每人一条站内通知；断链的人押金不动、不会重复退')
+
+      // 退款失败：自动重试，不需要管理员
+      const ik = (await mkp({ name: 'IdleDep', relay_required: true })).data.key
+      await dseed.json('/api/codes', 'POST', { product_key: ik, codes: 'I-0' })
+      const x7 = await new Client().devLogin('dead-7')
+      const r7 = await x7.json(`/api/products/${ik}/deposit`, 'POST')
+      const q7 = Object.fromEntries(new URL(r7.data.url).searchParams)
+      await notify(q7)
+      refundFail.add(`T-${q7.out_trade_no}`)
+      const t7 = Date.now() + 73 * 3600 * 1000
+      const rC = await boss.json('/api/admin/relay-queue/run', 'POST', { at: t7 })
+      assert.ok(rC.data.idle_refunded >= 1, JSON.stringify(rC.data))
+      let d7 = (await x7.json('/api/my/deposits')).data.deposits[0]
+      assert.equal(d7.status, 'refund_failed')
+      assert.equal(d7.auto_refund, 'idle')
+      const n7 = (await x7.json('/api/my/queue')).data.notices
+      assert.equal(n7[0].kind, 'idle')
+      assert.equal(n7[0].deposit_status, 'refund_failed')
+      refundFail.delete(`T-${q7.out_trade_no}`)
+      await boss.json('/api/admin/relay-queue/run', 'POST', { at: Date.now() + 31 * 60 * 1000 })
+      d7 = (await x7.json('/api/my/deposits')).data.deposits[0]
+      assert.equal(d7.status, 'refunded')
+      assert.equal((await x7.json('/api/my/queue')).data.notices[0].deposit_status, 'refunded')
+      ok('付了押金一直没用上：72 小时后自动退回并通知；退款失败会自动重试成功')
+    }
+
     await boss.json('/api/admin/settings', 'PUT', { queue_premium_cents: 20000 })
 
     await boss.json('/api/admin/settings', 'PUT', { relay_enabled: false, hold_hours: 24 })

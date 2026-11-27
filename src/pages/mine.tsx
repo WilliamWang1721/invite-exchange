@@ -467,6 +467,16 @@ export function MinePage({ user, version, onChanged }: Props) {
                           {d.status === 'refund_failed' && d.error ? (
                             <span className="text-xs text-muted-foreground">{d.error}</span>
                           ) : null}
+                          {d.auto_refund ? (
+                            <span className="text-xs text-muted-foreground">
+                              {d.auto_refund === 'chains_dead'
+                                ? '接力链全断了，系统自动退回'
+                                : d.auto_refund === 'idle'
+                                  ? '押金一直没用上，系统自动退回'
+                                  : '系统自动退回'}
+                              {d.status === 'refund_failed' ? '，会自动重试' : ''}
+                            </span>
+                          ) : null}
                         </div>
                       </TableCell>
                       <TableCell className="text-right">

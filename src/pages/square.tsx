@@ -384,7 +384,7 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare }: Prop
             <li>你的码被别人领走、过了观察期没人反馈无效，押金原路退回。</li>
           </ol>
           <p className="text-sm text-muted-foreground">
-            没领到码，或领到的码被确认无效，可以在「我的 → 押金」里自己退回。
+            没领到码，或领到的码被确认无效，可以在「我的 → 押金」里自己退回；押金一直没用上，系统也会自动退回并通知你。
           </p>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDepositFor(null)} disabled={paying}>
@@ -419,7 +419,7 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare }: Prop
             <li>用码注册后放回你自己的码，它被别人领走、过了观察期，排队押金全部原路退回。</li>
           </ol>
           <p className="text-sm text-muted-foreground">
-            还没排到时，可以在「我的 → 押金」里取消排队，押金全部退回。
+            还没排到时，可以在「我的 → 押金」里取消排队，押金全部退回。万一这个产品的接力链全断了、一时排不到，系统会自动把押金全额退回并通知你。
           </p>
           <DialogFooter>
             <Button variant="outline" onClick={() => setQueueFor(null)} disabled={paying}>

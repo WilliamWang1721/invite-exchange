@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { BellRing, Repeat, Timer } from 'lucide-react'
+import { BellRing, Repeat, Timer, Undo2 } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -14,7 +14,7 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { CopyButton } from '@/components/copy-button'
-import { api, ApiError, type QueueOffer, type QueueServed, type User } from '@/lib/api'
+import { api, ApiError, type QueueOffer, type QueueServed, type RelayNotice, type User } from '@/lib/api'
 import { chime, unlockAudio } from '@/lib/queue-alerts'
 
 const POLL_MS = 15_000
@@ -56,9 +56,25 @@ function left(ms: number) {
   return m > 0 ? `${m} 分 ${String(s % 60).padStart(2, '0')} 秒` : `${s} 秒`
 }
 
+const ldc = (cents: number) => (cents / 100).toFixed(2).replace(/\.?0+$/, '')
+
+function noticeReason(n: RelayNotice) {
+  if (n.kind === 'chains_dead')
+    return '这个产品的接力链全部断了（领到码的人都没有把自己的码放回来），排队和押金暂时用不上，所以系统自动把押金退给你。'
+  if (n.kind === 'idle') return '你付的押金一直没用上（没在排队，也没用它领码），所以系统自动把押金退给你。'
+  return '系统自动把这笔押金退给你。'
+}
+
+function noticeState(n: RelayNotice) {
+  if (n.deposit_status === 'refunded')
+    return `已退回${n.refunded_at ? `（${new Date(n.refunded_at).toLocaleString('zh-CN', { hour12: false })}）` : ''}`
+  return '正在退回。如果这次没退成，系统会自动重试，你不用做什么'
+}
+
 /**
  * 排队中时每隔一会儿看一次有没有排到。排到了：响铃、系统通知、弹窗，限时点「领取」；
  * 剩三分之一时间时再提醒一次；超时没领告诉 TA 是排回队尾还是被移出了队列。
+ * 系统自动退了押金（链全断、押金一直没用上）时弹出通知，写清楚为什么退、退多少、退到哪。
  */
 export function QueueWatcher({
   user,
@@ -73,6 +89,7 @@ export function QueueWatcher({
 }) {
   const [shown, setShown] = useState<QueueServed[]>([])
   const [offers, setOffers] = useState<QueueOffer[]>([])
+  const [notices, setNotices] = useState<RelayNotice[]>([])
   const [offerOpen, setOfferOpen] = useState(true)
   const [claiming, setClaiming] = useState(false)
   const [extraMinutes, setExtraMinutes] = useState(0)
@@ -131,12 +148,21 @@ export function QueueWatcher({
             toast.warning(
               m.still_queued
                 ? `${m.product}：排到了但超时没领，码已转给下一位，你排回了队尾`
-                : `${m.product}：两次排到都没领，已移出队列。押金还在，可以有码时直接领，或在「我的」里退回`,
+                : `${m.product}：两次排到都没领，已移出队列。押金还在，可以有码时直接领，或在「我的」里退回；一直没用上系统也会自动退回`,
               { duration: 15_000 },
             )
           }
           onServedRef.current()
         }
+
+        // 系统自动退押金的通知：新来的发一次系统通知，弹窗一直留到点「知道了」
+        const freshNotices = (r.notices ?? []).filter((n) => !seen.has(`notice:${n.id}`))
+        if (freshNotices.length) {
+          markSeen(user.id, freshNotices.map((n) => `notice:${n.id}`))
+          for (const n of freshNotices) notify(`押金自动退回：${n.product}`, `${ldc(n.amount_cents)} LDC 原路退回你的 LINUX DO Credit 账户`)
+          onServedRef.current()
+        }
+        setNotices(r.notices ?? [])
 
         // 以前自动发的码（旧版本）也照样弹窗
         const fresh = r.served.filter((s) => !seen.has(s.id))
@@ -208,6 +234,12 @@ export function QueueWatcher({
     }
   }
 
+  const notice = notices[0] ?? null
+  const readNotice = (n: RelayNotice) => {
+    setNotices((cur) => cur.filter((x) => x.id !== n.id))
+    api.readNotice(n.id).catch(() => {})
+  }
+
   const current = shown[0] ?? null
   const close = () => setShown((cur) => cur.slice(1))
   const remaining = offer ? offer.expires_at - tickNow : 0
@@ -255,6 +287,31 @@ export function QueueWatcher({
             <Button disabled={claiming || remaining <= 0} onClick={claim}>
               {claiming ? '领取中…' : '领取'}
             </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!notice && !offer && !current} onOpenChange={(o) => !o && notice && readNotice(notice)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Undo2 className="size-5" />
+              押金{notice?.deposit_status === 'refunded' ? '已' : '正在'}自动退回：{notice?.product}
+            </DialogTitle>
+            <DialogDescription>{notice ? noticeReason(notice) : ''}</DialogDescription>
+          </DialogHeader>
+          {notice ? (
+            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
+              <dt className="text-muted-foreground">退多少</dt>
+              <dd className="font-medium">{ldc(notice.amount_cents)} LDC（押金全额）</dd>
+              <dt className="text-muted-foreground">退到哪</dt>
+              <dd>原路退回你付押金时用的 LINUX DO Credit 账户</dd>
+              <dt className="text-muted-foreground">进度</dt>
+              <dd>{noticeState(notice)}</dd>
+            </dl>
+          ) : null}
+          <DialogFooter>
+            <Button onClick={() => notice && readNotice(notice)}>知道了</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
