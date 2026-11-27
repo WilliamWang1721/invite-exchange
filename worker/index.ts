@@ -2,6 +2,15 @@ import { Hono } from 'hono'
 import type { Context } from 'hono'
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie'
 import { createHash } from 'node:crypto'
+import {
+  b64urlEncode,
+  randomChallenge,
+  verifyAuthentication,
+  verifyRegistration,
+  WebAuthnError,
+  SUPPORTED_ALGS,
+  type Alg,
+} from './webauthn'
 
 export interface Env {
   DB: D1Database
@@ -21,6 +30,8 @@ export interface Env {
   LDC_BASE?: string
   /** 测试账号的登录密码（wrangler secret put），不设就没有测试账号入口 */
   TEST_LOGIN_SECRET?: string
+  /** Passkey 的 RP ID（网站域名，比如 exchange.fshark.cloud）；不设就用请求的域名 */
+  PASSKEY_RP_ID?: string
 }
 
 type User = {
@@ -392,6 +403,280 @@ app.post('/auth/logout', async (c) => {
     await c.env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(await sha256(token)).run()
   }
   deleteCookie(c, SESSION_COOKIE, { path: '/' })
+  return c.json({ ok: true })
+})
+
+// ---------- Passkey 登录 ----------
+// 先用 LinuxDO 登录，再绑定 Passkey；之后用 Passkey 登录拿到的会话和 OAuth 登录完全一样（同一个 createSession）。
+// 挑战存数据库，5 分钟有效、用一次就删；浏览器只拿到随机 token（Cookie，只发给 /api/auth/passkey）。
+
+const PASSKEY_COOKIE = 'pk_chal'
+const PASSKEY_COOKIE_PATH = '/api/auth/passkey'
+const PASSKEY_CHALLENGE_MS = 5 * 60 * 1000
+const PASSKEY_MAX_PER_USER = 10
+const PASSKEY_NAME_MAX = 40
+const PASSKEY_RP_NAME = '邀请码交换'
+
+type PasskeyRow = {
+  id: string
+  user_id: number
+  user_handle: string
+  public_key: string
+  alg: number
+  sign_count: number
+}
+
+/** RP ID 和允许的来源：PASSKEY_RP_ID 只在它就是当前域名或上级域名时生效，其他情况用请求的域名 */
+function passkeyRp(c: Context<AppEnv>) {
+  const url = new URL(c.req.url)
+  const host = url.hostname.toLowerCase()
+  const configured = (c.env.PASSKEY_RP_ID ?? '').trim().toLowerCase()
+  const rpId = configured && (host === configured || host.endsWith(`.${configured}`)) ? configured : host
+  // 反向代理后面可能拿到 http，同一个域名的 https 也算本站
+  const origins = [...new Set([url.origin, `https://${host}`])]
+  return { rpId, origins }
+}
+
+function noStore(c: Context<AppEnv>) {
+  c.header('cache-control', 'no-store')
+}
+
+function cleanPasskeyName(v: unknown) {
+  return typeof v === 'string' ? v.normalize('NFKC').replace(/\s+/g, ' ').trim().slice(0, PASSKEY_NAME_MAX) : ''
+}
+
+async function savePasskeyChallenge(
+  c: Context<AppEnv>,
+  purpose: 'register' | 'login',
+  userId: number | null,
+  userHandle: string | null,
+) {
+  const token = randomToken()
+  const challenge = randomChallenge()
+  const t = now()
+  await c.env.DB.batch([
+    // 顺手清掉过期的，表里最多只有最近 5 分钟的
+    c.env.DB.prepare('DELETE FROM passkey_challenges WHERE expires_at < ?').bind(t),
+    c.env.DB.prepare(
+      'INSERT INTO passkey_challenges (token_hash, purpose, user_id, user_handle, challenge, expires_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ).bind(await sha256(token), purpose, userId, userHandle, challenge, t + PASSKEY_CHALLENGE_MS),
+  ])
+  setCookie(c, PASSKEY_COOKIE, token, {
+    httpOnly: true,
+    secure: isSecure(c),
+    sameSite: 'Strict',
+    path: PASSKEY_COOKIE_PATH,
+    maxAge: PASSKEY_CHALLENGE_MS / 1000,
+  })
+  return challenge
+}
+
+/** 取出并删掉挑战；过期、用途不对、不是这个用户的都当作没有 */
+async function takePasskeyChallenge(c: Context<AppEnv>, purpose: 'register' | 'login', userId: number | null) {
+  const token = getCookie(c, PASSKEY_COOKIE)
+  deleteCookie(c, PASSKEY_COOKIE, { path: PASSKEY_COOKIE_PATH })
+  if (!token) return null
+  const row = await c.env.DB.prepare(
+    'DELETE FROM passkey_challenges WHERE token_hash = ? RETURNING purpose, user_id, user_handle, challenge, expires_at',
+  )
+    .bind(await sha256(token))
+    .first<{ purpose: string; user_id: number | null; user_handle: string | null; challenge: string; expires_at: number }>()
+  if (!row || row.purpose !== purpose || row.expires_at < now()) return null
+  if (purpose === 'register' && row.user_id !== userId) return null
+  return row
+}
+
+function passkeyFail(c: Context<AppEnv>, e: unknown) {
+  if (e instanceof WebAuthnError) return fail(c, 400, 'passkey_invalid', e.message)
+  throw e
+}
+
+// 1. 绑定：拿注册参数（要先登录）
+app.post('/auth/passkey/register/options', async (c) => {
+  noStore(c)
+  const u = requireUser(c)
+  if (!u) return fail(c, 401, 'login_required', '请先用 LINUX DO 登录')
+  if (u.linuxdo_id < 0) return fail(c, 403, 'test_account', '测试账号不能绑定 Passkey')
+  const { results } = await c.env.DB.prepare(
+    'SELECT id, user_handle, transports FROM passkeys WHERE user_id = ? ORDER BY created_at',
+  )
+    .bind(u.id)
+    .all<{ id: string; user_handle: string; transports: string | null }>()
+  if (results.length >= PASSKEY_MAX_PER_USER) {
+    return fail(c, 409, 'too_many_passkeys', `每个账号最多绑定 ${PASSKEY_MAX_PER_USER} 个 Passkey，先删掉不用的`)
+  }
+  const userHandle = results[0]?.user_handle ?? b64urlEncode(crypto.getRandomValues(new Uint8Array(32)))
+  const { rpId } = passkeyRp(c)
+  const challenge = await savePasskeyChallenge(c, 'register', u.id, userHandle)
+  return c.json({
+    options: {
+      challenge,
+      rp: { id: rpId, name: PASSKEY_RP_NAME },
+      user: { id: userHandle, name: u.username, displayName: u.name || u.username },
+      pubKeyCredParams: SUPPORTED_ALGS.map((alg) => ({ type: 'public-key', alg })),
+      timeout: PASSKEY_CHALLENGE_MS,
+      attestation: 'none',
+      authenticatorSelection: { residentKey: 'required', requireResidentKey: true, userVerification: 'required' },
+      // 已经绑过的不让同一台设备重复绑
+      excludeCredentials: results.map((p) => ({
+        type: 'public-key',
+        id: p.id,
+        ...(p.transports ? { transports: p.transports.split(',') } : {}),
+      })),
+    },
+  })
+})
+
+// 2. 绑定：校验设备返回的结果，存公钥
+app.post('/auth/passkey/register', async (c) => {
+  noStore(c)
+  const u = requireUser(c)
+  if (!u) return fail(c, 401, 'login_required', '请先用 LINUX DO 登录')
+  if (u.linuxdo_id < 0) return fail(c, 403, 'test_account', '测试账号不能绑定 Passkey')
+  const body = await c.req.json<{ credential?: unknown; name?: unknown }>().catch(() => null)
+  const chal = await takePasskeyChallenge(c, 'register', u.id)
+  if (!chal || !chal.user_handle) return fail(c, 400, 'challenge_expired', '验证已过期，请重新添加')
+  const { rpId, origins } = passkeyRp(c)
+  let v
+  try {
+    v = await verifyRegistration({
+      credential: (body?.credential ?? {}) as Parameters<typeof verifyRegistration>[0]['credential'],
+      challenge: chal.challenge,
+      origins,
+      rpId,
+      requireUV: true,
+    })
+  } catch (e) {
+    return passkeyFail(c, e)
+  }
+  const name = cleanPasskeyName(body?.name) || (v.backedUp ? '已同步的 Passkey' : '这台设备的 Passkey')
+  const t = now()
+  // 数量上限和重复绑定都在同一条语句里判断，避免并发时多绑
+  const row = await c.env.DB.prepare(
+    `INSERT INTO passkeys (id, user_id, user_handle, public_key, alg, sign_count, transports, backed_up, name, created_at)
+     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10
+      WHERE (SELECT count(*) FROM passkeys WHERE user_id = ?2) < ?11
+     ON CONFLICT(id) DO NOTHING
+     RETURNING id`,
+  )
+    .bind(
+      v.credentialId,
+      u.id,
+      chal.user_handle,
+      JSON.stringify(v.publicKey),
+      v.alg,
+      v.signCount,
+      v.transports.join(',') || null,
+      v.backedUp ? 1 : 0,
+      name,
+      t,
+      PASSKEY_MAX_PER_USER,
+    )
+    .first<{ id: string }>()
+  if (!row) {
+    const exists = await c.env.DB.prepare('SELECT 1 AS x FROM passkeys WHERE id = ?').bind(v.credentialId).first()
+    if (exists) return fail(c, 409, 'passkey_exists', '这个 Passkey 已经绑定过了')
+    return fail(c, 409, 'too_many_passkeys', `每个账号最多绑定 ${PASSKEY_MAX_PER_USER} 个 Passkey，先删掉不用的`)
+  }
+  return c.json({
+    passkey: { id: v.credentialId, name, backed_up: v.backedUp ? 1 : 0, created_at: t, last_used_at: null },
+  })
+})
+
+// 3. 登录：拿登录参数（不用先登录；不列出凭证，让设备自己选本站的 Passkey）
+app.post('/auth/passkey/login/options', async (c) => {
+  noStore(c)
+  const { rpId } = passkeyRp(c)
+  const challenge = await savePasskeyChallenge(c, 'login', null, null)
+  return c.json({
+    options: { challenge, rpId, timeout: PASSKEY_CHALLENGE_MS, userVerification: 'required', allowCredentials: [] },
+  })
+})
+
+// 4. 登录：校验签名，建会话（和 LinuxDO 登录用同一个 createSession，权限一样）
+app.post('/auth/passkey/login', async (c) => {
+  noStore(c)
+  const body = await c.req.json<{ credential?: Record<string, unknown> }>().catch(() => null)
+  const chal = await takePasskeyChallenge(c, 'login', null)
+  if (!chal) return fail(c, 400, 'challenge_expired', '验证已过期，请重新登录')
+  const cred = (body?.credential ?? {}) as Parameters<typeof verifyAuthentication>[0]['credential']
+  const credId = typeof cred.id === 'string' ? cred.id.replace(/=+$/, '') : ''
+  if (!credId || credId.length > 1400) return fail(c, 400, 'passkey_invalid', 'Passkey 数据不完整')
+  const pk = await c.env.DB.prepare(
+    'SELECT id, user_id, user_handle, public_key, alg, sign_count FROM passkeys WHERE id = ?',
+  )
+    .bind(credId)
+    .first<PasskeyRow>()
+  if (!pk) {
+    return fail(c, 404, 'passkey_unknown', '这个 Passkey 没有绑定本站账号（可能已被删除），请用 LINUX DO 登录后重新添加')
+  }
+  const handle = cred.response?.userHandle
+  if (typeof handle === 'string' && handle && handle.replace(/=+$/, '') !== pk.user_handle) {
+    return fail(c, 400, 'passkey_invalid', 'Passkey 和账号对不上')
+  }
+  const { rpId, origins } = passkeyRp(c)
+  let r
+  try {
+    r = await verifyAuthentication({
+      credential: cred,
+      challenge: chal.challenge,
+      origins,
+      rpId,
+      publicKey: JSON.parse(pk.public_key) as JsonWebKey,
+      alg: pk.alg as Alg,
+      storedSignCount: pk.sign_count,
+      requireUV: true,
+    })
+  } catch (e) {
+    return passkeyFail(c, e)
+  }
+  const t = now()
+  // 计数器按旧值更新：同一个签名并发提交两次，只有一次能成功
+  const upd = await c.env.DB.prepare(
+    'UPDATE passkeys SET sign_count = ?, last_used_at = ? WHERE id = ? AND sign_count = ?',
+  )
+    .bind(r.signCount, t, pk.id, pk.sign_count)
+    .run()
+  if (!upd.meta.changes) return fail(c, 409, 'passkey_retry', '登录冲突，请再试一次')
+  await c.env.DB.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').bind(t, pk.user_id).run()
+  await createSession(c, pk.user_id)
+  return c.json({ ok: true })
+})
+
+app.get('/my/passkeys', async (c) => {
+  noStore(c)
+  const u = requireUser(c)
+  if (!u) return fail(c, 401, 'login_required', '请先登录')
+  const { results } = await c.env.DB.prepare(
+    `SELECT id, name, backed_up, created_at, last_used_at FROM passkeys WHERE user_id = ? ORDER BY created_at DESC`,
+  )
+    .bind(u.id)
+    .all()
+  return c.json({ passkeys: results, max: PASSKEY_MAX_PER_USER, can_add: u.linuxdo_id >= 0 })
+})
+
+app.patch('/my/passkeys/:id', async (c) => {
+  noStore(c)
+  const u = requireUser(c)
+  if (!u) return fail(c, 401, 'login_required', '请先登录')
+  const body = await c.req.json<{ name?: unknown }>().catch(() => null)
+  const name = cleanPasskeyName(body?.name)
+  if (!name) return fail(c, 400, 'bad_name', '名字不能为空')
+  const r = await c.env.DB.prepare('UPDATE passkeys SET name = ? WHERE id = ? AND user_id = ?')
+    .bind(name, c.req.param('id'), u.id)
+    .run()
+  if (!r.meta.changes) return fail(c, 404, 'not_found', '没有这个 Passkey')
+  return c.json({ ok: true, name })
+})
+
+app.delete('/my/passkeys/:id', async (c) => {
+  noStore(c)
+  const u = requireUser(c)
+  if (!u) return fail(c, 401, 'login_required', '请先登录')
+  const r = await c.env.DB.prepare('DELETE FROM passkeys WHERE id = ? AND user_id = ?')
+    .bind(c.req.param('id'), u.id)
+    .run()
+  if (!r.meta.changes) return fail(c, 404, 'not_found', '没有这个 Passkey')
   return c.json({ ok: true })
 })
 
@@ -2660,6 +2945,7 @@ export default {
     const env = await withCredentials(rawEnv)
     if (e.cron === '0 19 * * *') {
       await env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(now()).run()
+      await env.DB.prepare('DELETE FROM passkey_challenges WHERE expires_at < ?').bind(now()).run()
     }
     await backfillCodeHashes(env, 500)
     await serveAllQueues(env)

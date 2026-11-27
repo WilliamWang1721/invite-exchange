@@ -27,3 +27,4 @@ for _ in $(seq 1 60); do
 done
 
 BASE="http://127.0.0.1:$PORT" node test/api.test.mjs
+BASE="http://127.0.0.1:$PORT" node test/passkey-api.test.mjs
