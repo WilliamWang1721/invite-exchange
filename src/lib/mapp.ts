@@ -67,10 +67,18 @@ export async function mappRequest(path: string, init?: RequestInit): Promise<{ s
     .then((u) => (u ? { username: u.username } : null))
     .catch(() => null)
   const body = typeof init?.body === 'string' && init.body ? JSON.parse(init.body) : undefined
-  const res = await sdk().http.request('api', {
-    json: { method: (init?.method ?? 'GET').toUpperCase(), path, body, profile: (await profile) ?? undefined },
-    timeoutMs: 30_000,
-  })
+  let res: Awaited<ReturnType<MiniAppSDK['http']['request']>>
+  try {
+    res = await sdk().http.request('api', {
+      json: { method: (init?.method ?? 'GET').toUpperCase(), path, body, profile: (await profile) ?? undefined },
+      timeoutMs: 30_000,
+    })
+  } catch (e) {
+    // 请求根本没到（跨域被拦、网络断、平台拒绝）：把平台给的错误码带出来，方便排查
+    const code = (e as { code?: string })?.code
+    const detail = code || (e instanceof Error ? e.message : '')
+    throw new Error(`连不上服务器${detail ? `（${detail}）` : ''}`)
+  }
   return { status: res.status, body: res.body }
 }
 

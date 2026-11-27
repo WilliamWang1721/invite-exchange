@@ -81,7 +81,8 @@ function config(c: Context<AppEnv>) {
     appId: e.MAPP_APP_ID,
     forum,
     forumOrigin: new URL(forum).origin,
-    audience: (e.MAPP_AUDIENCE || new URL(c.req.url).origin).replace(/\/+$/, ''),
+    // 不设时用请求的域名，并固定成 https：oracle 上的 Node 经 Tunnel 收到的可能是 http，而平台令牌里的 aud 一定是 https
+    audience: (e.MAPP_AUDIENCE || `https://${new URL(c.req.url).host}`).replace(/\/+$/, ''),
     jwksUrl: e.MAPP_JWKS_URL || `${forum}/mini-app-api/jwks`,
     inlineJwks: e.MAPP_JWKS,
     channels: e.MAPP_ALLOW_SANDBOX === '1' ? (['production', 'sandbox'] as const) : (['production'] as const),
@@ -90,7 +91,15 @@ function config(c: Context<AppEnv>) {
 
 // ---------- JWKS：进程内缓存，6 小时刷新一次；遇到不认识的 kid 最多每分钟强制刷新一次 ----------
 
-type KeyCache = { source: string; at: number; tried: number; keys: Map<string, CryptoKey>; loading?: Promise<void> }
+type KeyCache = {
+  source: string
+  at: number
+  tried: number
+  keys: Map<string, CryptoKey>
+  loading?: Promise<void>
+  /** 最近一次取公钥失败的原因（成功后清空），给 /api/mapp/health 和 401 用 */
+  error?: string
+}
 let keyCache: KeyCache | null = null
 const JWKS_TTL = 6 * 60 * 60 * 1000
 const JWKS_COOLDOWN = 60 * 1000
@@ -100,9 +109,21 @@ async function loadJwks(cfg: NonNullable<ReturnType<typeof config>>): Promise<Ma
   if (cfg.inlineJwks) {
     body = JSON.parse(cfg.inlineJwks)
   } else {
-    const res = await fetch(cfg.jwksUrl, { headers: { accept: 'application/json' }, redirect: 'manual', signal: AbortSignal.timeout(5000) })
-    if (!res.ok) throw new Error(`JWKS ${res.status}`)
-    body = await res.json()
+    const res = await fetch(cfg.jwksUrl, {
+      headers: { accept: 'application/json', 'user-agent': 'invite-exchange-mapp/1.0 (+jwks)' },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(8000),
+    })
+    if (!res.ok) {
+      // linux.do 前面有 Cloudflare：服务器直接取可能被人机验证挡下（403/503，返回的是网页不是 JSON）
+      const type = res.headers.get('content-type') ?? ''
+      throw new Error(`取公钥失败：HTTP ${res.status}${type.includes('json') ? '' : '（返回的不是 JSON，可能被论坛的防护挡了）'}`)
+    }
+    try {
+      body = await res.json()
+    } catch {
+      throw new Error('取公钥失败：返回的不是 JSON（可能被论坛的防护挡了）')
+    }
   }
   const list = (body as { keys?: MappJwk[] } | null)?.keys
   if (!Array.isArray(list) || !list.length) throw new Error('JWKS 里没有公钥')
@@ -130,8 +151,12 @@ function keyFinder(cfg: NonNullable<ReturnType<typeof config>>) {
           for (const [k, v] of kc.keys) if (!keys.has(k)) keys.set(k, v)
           kc.keys = keys
           kc.at = Date.now()
+          kc.error = undefined
         })
-        .catch((e) => console.warn('mapp jwks:', e instanceof Error ? e.message : e))
+        .catch((e) => {
+          kc.error = e instanceof Error ? e.message : String(e)
+          console.warn('mapp jwks:', kc.error)
+        })
         .finally(() => {
           kc.loading = undefined
         })
@@ -141,7 +166,26 @@ function keyFinder(cfg: NonNullable<ReturnType<typeof config>>) {
   return async (kid: string) => {
     await refresh(false)
     if (!keyCache!.keys.has(kid)) await refresh(true)
-    return keyCache!.keys.get(kid) ?? null
+    const key = keyCache!.keys.get(kid) ?? null
+    // 一把公钥都没拿到：不是令牌的问题，是服务器取不到论坛公钥
+    if (!key && !keyCache!.keys.size) throw new MappAuthError('jwks_unavailable')
+    return key
+  }
+}
+
+/** 排查用：当前公钥状态（会顺手尝试取一次） */
+async function jwksStatus(cfg: NonNullable<ReturnType<typeof config>>) {
+  try {
+    await keyFinder(cfg)('-')
+  } catch {
+    // 下面看 keyCache
+  }
+  return {
+    source: cfg.inlineJwks ? 'MAPP_JWKS（写在配置里）' : cfg.jwksUrl,
+    ok: !!keyCache?.keys.size,
+    kids: keyCache ? [...keyCache.keys.keys()].map((k) => k.slice(0, 12)) : [],
+    error: keyCache?.error ?? null,
+    loaded_at: keyCache?.at || null,
   }
 }
 
@@ -199,6 +243,33 @@ async function userFromClaims(c: Context<AppEnv>, forum: string, claims: MappCla
   }
   // 微应用里一律不是管理员（后台接口也不在白名单里）
   return { ...row!, is_admin: false }
+}
+
+// ---------- 验证失败的提示和日志 ----------
+
+const AUTH_MESSAGES: Record<string, string> = {
+  jwks_unavailable: '服务器取不到论坛的验证公钥，暂时认不出你的论坛账号',
+  aud: '服务器地址和应用登记的不一致，认不出你的论坛账号',
+  iss: '论坛地址和服务器配置的不一致，认不出你的论坛账号',
+  app_id: '应用 ID 和服务器配置的不一致，认不出你的论坛账号',
+  channel: '这是沙箱版本，服务器没开沙箱（MAPP_ALLOW_SANDBOX）',
+  time: '登录凭证过期或服务器时间不准，请刷新后再试',
+  default: '论坛登录状态校验失败，请刷新后再试',
+}
+
+/** 日志里只写令牌里对排查有用、不敏感的字段，和我们的配置放在一起对照；不写签名和整个令牌 */
+function describeToken(authz: string, cfg: NonNullable<ReturnType<typeof config>>) {
+  try {
+    const payload = JSON.parse(atob(authz.slice(7).split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))) as Record<string, unknown>
+    const pick = (k: string) => (typeof payload[k] === 'string' || typeof payload[k] === 'number' ? payload[k] : undefined)
+    return JSON.stringify({
+      token: { iss: pick('iss'), aud: pick('aud'), app_id: pick('app_id'), channel: pick('channel'), htu: pick('htu'), htm: pick('htm'), exp: pick('exp') },
+      expect: { iss: cfg.forum, aud: cfg.audience, app_id: cfg.appId, channels: cfg.channels },
+      now: Math.floor(Date.now() / 1000),
+    })
+  } catch {
+    return '令牌解析不了'
+  }
 }
 
 // ---------- CORS ----------
@@ -348,8 +419,8 @@ export async function deliverQueueTurnNotices(env: Env, at = Date.now()) {
 export function mountMappEntry(app: Hono<AppEnv>) {
   app.use('/mapp/rpc', async (c) => {
     const cfg = config(c)
-    const origin = cfg?.forumOrigin ?? ''
-    if (!cfg) return json(404, { error: 'mapp_disabled', message: '微应用入口没有开启' })
+    const origin = cfg?.forumOrigin ?? new URL((c.env as MEnv).MAPP_FORUM_BASE || 'https://linux.do').origin
+    if (!cfg) return cors(json(404, { error: 'mapp_disabled', message: '服务器没开微应用入口（没设 MAPP_APP_ID）' }), origin)
     if (c.req.method === 'OPTIONS') {
       return cors(
         new Response(null, {
@@ -405,8 +476,9 @@ export function mountMappEntry(app: Hono<AppEnv>) {
         })
         user = await userFromClaims(c, cfg.forum, claims, input?.profile)
       } catch (e) {
-        if (!(e instanceof MappAuthError)) console.warn('mapp auth:', e instanceof Error ? e.message : e)
-        return cors(json(401, { error: 'mapp_auth', message: '论坛登录状态校验失败，请刷新后再试' }), origin)
+        const reason = e instanceof MappAuthError ? e.reason : 'server'
+        console.warn('mapp auth:', reason, e instanceof MappAuthError ? describeToken(authz, cfg) : e instanceof Error ? e.message : e)
+        return cors(json(401, { error: 'mapp_auth', reason, message: AUTH_MESSAGES[reason] ?? AUTH_MESSAGES.default }), origin)
       }
     }
 
@@ -471,6 +543,22 @@ export function mountMapp(app: Hono<AppEnv>) {
 
 /** 和其他路由一起挂（在同源检查等中间件之后）：付款跳转、到账查询、私信提醒许可 */
 export function mountMappRoutes(app: Hono<AppEnv>) {
+  // 排查用：浏览器直接打开就能看到微应用入口开没开、服务器能不能取到论坛公钥。不含任何密钥。
+  app.get('/mapp/health', async (c) => {
+    const cfg = config(c)
+    const body = cfg
+      ? {
+          enabled: true,
+          app_id: cfg.appId,
+          issuer: cfg.forum,
+          audience: cfg.audience,
+          sandbox: cfg.channels.includes('sandbox' as never),
+          jwks: await jwksStatus(cfg),
+        }
+      : { enabled: false, message: '服务器没设 MAPP_APP_ID，微应用入口关着' }
+    return c.json(body, 200, { 'cache-control': 'no-store' })
+  })
+
   // 网页版：去付微应用里开的那张单。没登录先用 LINUX DO 登录。
   app.get('/mapp/pay', async (c) => {
     const user = c.get('user')
