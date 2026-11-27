@@ -31,10 +31,11 @@ import { SquarePage } from '@/pages/square'
 import { SharePage } from '@/pages/share'
 import { MinePage } from '@/pages/mine'
 import { AdminPage } from '@/pages/admin'
+import { TrustPage } from '@/pages/trust'
 import { QueueWatcher } from '@/components/queue-watcher'
 
-type Tab = 'square' | 'share' | 'mine' | 'admin'
-const TABS: Tab[] = ['square', 'share', 'mine', 'admin']
+type Tab = 'square' | 'share' | 'mine' | 'trust' | 'admin'
+const TABS: Tab[] = ['square', 'share', 'mine', 'trust', 'admin']
 
 const LOGIN_ERRORS: Record<string, string> = {
   state: '登录超时或被打断，请再试一次',
@@ -127,6 +128,7 @@ export default function App() {
               <TabsTrigger value="square">广场</TabsTrigger>
               <TabsTrigger value="share">分享邀请码</TabsTrigger>
               <TabsTrigger value="mine">我的</TabsTrigger>
+              <TabsTrigger value="trust">信用</TabsTrigger>
               {user?.is_admin ? <TabsTrigger value="admin">管理</TabsTrigger> : null}
             </TabsList>
             <div className="ml-auto">
@@ -148,6 +150,7 @@ export default function App() {
                     </DropdownMenuLabel>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem onSelect={() => go('mine')}>我的邀请码</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => go('trust')}>我的信用</DropdownMenuItem>
                     {user.is_admin ? <DropdownMenuItem onSelect={() => go('admin')}>管理员</DropdownMenuItem> : null}
                     <DropdownMenuItem onSelect={logout}>
                       <LogOut />
@@ -178,6 +181,7 @@ export default function App() {
               <TabsTrigger value="square">广场</TabsTrigger>
               <TabsTrigger value="share">分享</TabsTrigger>
               <TabsTrigger value="mine">我的</TabsTrigger>
+              <TabsTrigger value="trust">信用</TabsTrigger>
               {user?.is_admin ? <TabsTrigger value="admin">管理</TabsTrigger> : null}
             </TabsList>
           </div>
@@ -192,6 +196,9 @@ export default function App() {
           </TabsContent>
           <TabsContent value="mine">
             <MinePage user={user} version={version} onChanged={refresh} />
+          </TabsContent>
+          <TabsContent value="trust">
+            <TrustPage user={user} version={version} />
           </TabsContent>
           {user?.is_admin ? (
             <TabsContent value="admin">

@@ -20,6 +20,7 @@ import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { TrustAdminPanel } from '@/pages/trust-admin'
 import { Textarea } from '@/components/ui/textarea'
 
 import {
@@ -94,6 +95,7 @@ export function AdminPage({ version, onChanged }: { version: number; onChanged: 
         <TabsTrigger value="users">用户</TabsTrigger>
         <TabsTrigger value="ldc">LDC 奖励</TabsTrigger>
         <TabsTrigger value="relay">接力押金</TabsTrigger>
+        <TabsTrigger value="trust">信用</TabsTrigger>
         <TabsTrigger value="credentials">凭证</TabsTrigger>
       </TabsList>
       <TabsContent value="reports">
@@ -113,6 +115,9 @@ export function AdminPage({ version, onChanged }: { version: number; onChanged: 
       </TabsContent>
       <TabsContent value="relay">
         <RelayPanel version={version} onChanged={onChanged} />
+      </TabsContent>
+      <TabsContent value="trust">
+        <TrustAdminPanel version={version} onChanged={onChanged} />
       </TabsContent>
       <TabsContent value="credentials">
         <CredentialsPanel />
