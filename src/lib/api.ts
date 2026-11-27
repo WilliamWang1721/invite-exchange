@@ -411,6 +411,9 @@ export type RelayQueueProduct = {
   lanes: QueueLanes
 }
 
+/** 付款回调的看护：最近一次收到 LDC 付款回调、最近一次有回调被拒的时间（毫秒，没有为 null） */
+export type PaymentHealth = { last_notify_at: number | null; last_reject_at: number | null; pending_1h: number }
+
 export type RelayAlert = {
   id: string
   kind: 'chain_broken' | 'chains_dead' | 'refund_failed' | 'refund_stuck' | string
@@ -422,10 +425,11 @@ export type RelayAlert = {
   resolved_at?: number
 }
 
-/** 系统自动退押金时发给本人的站内通知。chains_dead = 这个产品的接力链全断了；idle = 押金付了一直没用上 */
+/** 押金相关的站内通知。chains_dead = 这个产品的接力链全断了；idle = 押金付了一直没用上（这两种是自动退款）；
+ *  late_paid = 付了钱但当时没记上，已补记；paid_mismatch = LDC 实收金额和单子对不上，等管理员核对 */
 export type RelayNotice = {
   id: string
-  kind: 'chains_dead' | 'idle' | string
+  kind: 'chains_dead' | 'idle' | 'late_paid' | 'paid_mismatch' | string
   amount_cents: number
   created_at: number
   product: string
@@ -598,7 +602,7 @@ export const api = {
 
   admin: {
     relayQueue: () =>
-      request<{ settings: RelayQueueSettings; products: RelayQueueProduct[]; alerts: RelayAlert[]; handled: RelayAlert[] }>(
+      request<{ settings: RelayQueueSettings; products: RelayQueueProduct[]; alerts: RelayAlert[]; handled: RelayAlert[]; payment?: PaymentHealth }>(
         '/admin/relay-queue',
       ),
     saveRelayQueueSettings: (b: Partial<RelayQueueSettings>) =>

@@ -27,6 +27,8 @@ export const SEARCH_TTL = 60
 export const AVATAR_TTL = 86_400
 /** oracle 连不上时兜底用的「最近一次广场列表」保留 7 天 */
 export const LAST_GOOD_TTL = 7 * 86_400
+/** LDC 付款回调：不缓存、不设超时，原样转给源站（GET 带参数或 POST 表单都行） */
+export const LDC_NOTIFY_PATH = '/api/ldc/notify'
 /** 读接口等源站最多 10 秒；写接口不设上限，免得操作做了一半被掐断 */
 export const GET_TIMEOUT_MS = 10_000
 
@@ -94,7 +96,8 @@ function toOrigin(req: Request, env: EdgeEnv) {
 
 /** 问源站。连不上（网络错误、超时、Cloudflare 回的 52x/530 错误页）返回 null；源站自己回的错误照常返回。 */
 async function callOrigin(req: Request, env: EdgeEnv): Promise<Response | null> {
-  const isRead = req.method === 'GET' || req.method === 'HEAD'
+  // LDC 付款回调虽然是 GET，但会改库（记为已付、可能马上发码），和写操作一样不设超时，免得做了一半被掐断
+  const isRead = (req.method === 'GET' || req.method === 'HEAD') && new URL(req.url).pathname !== LDC_NOTIFY_PATH
   try {
     const res = await fetch(toOrigin(withClientIp(req), env), {
       redirect: 'manual',

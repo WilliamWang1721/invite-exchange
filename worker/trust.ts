@@ -317,8 +317,8 @@ export async function refundStake(env: Env, id: string, from: string[]) {
         money: cents(s!.amount_cents),
       }),
     })
-    const data = (await res.json().catch(() => null)) as { code?: number; msg?: string } | null
-    if (data?.code !== 1) error = (data?.msg || `LDC 返回 ${res.status}`).slice(0, 300)
+    const data = (await res.json().catch(() => null)) as { code?: number | string; msg?: string } | null
+    if (Number(data?.code) !== 1) error = (data?.msg || `LDC 返回 ${res.status}`).slice(0, 300)
   } catch (e) {
     error = `连不上 LDC：${String(e).slice(0, 200)}`
   }
@@ -387,7 +387,7 @@ export async function handleStakeNotify(c: Context<AppEnv>, q: Record<string, st
     console.warn('ldc notify rejected: stake', q.out_trade_no)
     return c.text('fail', 400)
   }
-  await settleStake(c.env, s.id, q.trade_no ?? null)
+  await settleStake(c.env, s.id, q.trade_no || null)
   return c.text('success')
 }
 

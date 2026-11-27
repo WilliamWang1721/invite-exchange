@@ -585,7 +585,7 @@ try {
     await poor.json('/api/codes', 'POST', { product_key: 'fox', codes: 'FOX-P', uses: 1 })
     await claim(takers[4], 'fox')
     const r2 = await run()
-    assert.equal(r2.failed, 2)
+    assert.equal(r2.failed, 2, JSON.stringify(r2))
     const failed = await payouts('failed')
     assert.equal(failed.length, 2)
     assert.equal(failed[0].error, '用户不存在')

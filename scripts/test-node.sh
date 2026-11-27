@@ -31,5 +31,5 @@ done
 for f in test/api.test.mjs test/*.api.test.mjs; do
   [ -e "$f" ] || continue
   echo "== $f"
-  BASE="http://127.0.0.1:$PORT" DB_FILE="$DATA/test.sqlite" node "$f"
+  BASE="http://127.0.0.1:$PORT" DB_FILE="$DATA/test.sqlite" node --experimental-strip-types --disable-warning=ExperimentalWarning "$f"
 done

@@ -13,6 +13,7 @@ import {
   api,
   ApiError,
   timeAgo,
+  type PaymentHealth,
   type RelayAlert,
   type RelayQueueProduct,
   type RelayQueueSettings,
@@ -23,6 +24,10 @@ const ALERT_KIND: Record<string, string> = {
   chains_dead: '链全断',
   refund_failed: '退款失败',
   refund_stuck: '退款中断',
+  ldc_notify_rejected: '付款回调被拒',
+  ldc_notify_missed: '付款回调漏了',
+  ldc_amount_mismatch: '实收金额不符',
+  ldc_lookup_failed: '查单失败',
 }
 
 // 这些告警系统会自己处理（恢复、自动退款、自动重试），管理员看看就行；其余的要人看
@@ -50,6 +55,7 @@ export function RelayQueuePanel({ version }: { version: number }) {
   const [products, setProducts] = useState<RelayQueueProduct[] | null>(null)
   const [ratios, setRatios] = useState<Record<string, { i: string; q: string }>>({})
   const [alerts, setAlerts] = useState<RelayAlert[]>([])
+  const [payment, setPayment] = useState<PaymentHealth | null>(null)
   const [handled, setHandled] = useState<RelayAlert[]>([])
   const [busy, setBusy] = useState(false)
 
@@ -62,6 +68,7 @@ export function RelayQueuePanel({ version }: { version: number }) {
         setProducts(r.products)
         setRatios(Object.fromEntries(r.products.map((p) => [p.key, { i: String(p.instant_weight), q: String(p.queue_weight) }])))
         setAlerts(r.alerts)
+        setPayment(r.payment ?? null)
         setHandled(r.handled ?? [])
       })
       .catch(() => setProducts([]))
@@ -124,6 +131,13 @@ export function RelayQueuePanel({ version }: { version: number }) {
 
   return (
     <div className="flex flex-col gap-6">
+      {payment ? (
+        <p className="text-sm text-muted-foreground">
+          付款回调：最近一次收到 {payment.last_notify_at ? timeAgo(payment.last_notify_at) : '还没有'}
+          {payment.last_reject_at ? `，最近一次被拒 ${timeAgo(payment.last_reject_at)}` : '，没有被拒过'}
+          。最近 1 小时待付款的单 {payment.pending_1h} 张；系统每 10 分钟主动向 LDC 查单，付了的会补记。
+        </p>
+      ) : null}
       {alerts.length ? (
         <Card>
           <CardHeader>
