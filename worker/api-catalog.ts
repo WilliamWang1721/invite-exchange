@@ -1177,6 +1177,16 @@ export const API_OPS: ApiOp[] = [
   // ===== LINUX DO 微应用（只给论坛微应用和它跳出来的网页版用，令牌不能调） =====
   {
     method: 'get',
+    path: '/mapp/health',
+    tag: '微应用',
+    summary: '微应用入口自检',
+    description: '浏览器直接打开：看微应用入口开没开、服务器认的论坛地址和本站地址、能不能取到论坛的验证公钥。不含密钥。',
+    auth: 'none',
+    cookieOnly: true,
+    returns: '返回 enabled、app_id、issuer、audience、sandbox 和 jwks（ok、error 等）。',
+  },
+  {
+    method: 'get',
     path: '/mapp/pay',
     tag: '微应用',
     summary: '去付微应用里刚开的那张单',

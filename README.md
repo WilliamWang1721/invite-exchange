@@ -243,6 +243,12 @@ npm test   # 自动起本地 wrangler dev、跑 test/api.test.mjs，跑完关掉
 3. 打包：`MAPP_APP_ID=应用ID MAPP_VERSION=1.0.0 npm run build:mapp`，得到 `dist/mapp/package/app.zip`。打包器是开发手册仓库里固定版本的 `sdk/pack.mjs`，第一次会下载并核对校验值。`MAPP_SITE` 默认 `https://exchange.fshark.cloud`。
 4. 在论坛上传 `app.zip`，先在沙盒里试（沙盒令牌要源站设 `MAPP_ALLOW_SANDBOX=1` 才认），没问题再提审。
 
+**连不上或认不出论坛账号时**
+
+浏览器打开 `https://站点/api/mapp/health` 自检：`enabled` 是入口开没开，`audience` 必须是 `https://exchange.fshark.cloud`，`jwks.ok` 是服务器能不能取到论坛的验证公钥。微应用里的报错也会带上原因（比如「服务器取不到论坛的验证公钥」）。
+
+如果 `jwks.ok` 是 false（linux.do 前面的防护可能挡住服务器直接访问），在自己浏览器打开 `https://linux.do/mini-app-api/jwks`，把整段 JSON 原样填进 `.env` 的 `MAPP_JWKS`（用单引号包住）再重启。公钥轮换时要重新填。
+
 **已知限制**
 
 - 第一次付款要在浏览器里登录一次网页版。

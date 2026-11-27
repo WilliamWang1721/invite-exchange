@@ -116,6 +116,20 @@ try {
     ok('跨域预检只放行论坛来源')
   }
 
+  // 自检页：开没开、认的地址、公钥取没取到
+  {
+    const res = await fetch(`${BASE}/api/mapp/health`)
+    assert.equal(res.status, 200)
+    const h = await res.json()
+    assert.equal(h.enabled, true)
+    assert.equal(h.app_id, APP_ID)
+    assert.equal(h.issuer, FORUM)
+    assert.equal(h.audience, AUD)
+    assert.equal(h.jwks.ok, true)
+    assert.equal(h.jwks.error, null)
+    ok('自检页能看到入口开着、论坛和本站地址、公钥已取到')
+  }
+
   // 访客（没带 JWT）能看广场
   {
     const r = await rpc(null, 'GET', '/products')
@@ -142,11 +156,21 @@ try {
       不认识的kid: token(770001, {}, { header: { kid: 'f'.repeat(64) } }),
       带jku: token(770001, {}, { header: { jku: 'https://evil.example/jwks' } }),
     }
+    // 拒绝时带上是哪一项没对上，方便在微应用里直接看出原因
+    const reasons = {
+      签名不对: 'signature', 过期: 'time', 别的应用: 'app_id', 沙箱构建: 'channel', 别的地址: 'htu', 别的方法: 'htm',
+      别的社区: 'iss', 有效期太长: 'claims', 不认识的kid: 'kid', 带jku: 'header',
+    }
     for (const [name, tok] of Object.entries(bads)) {
       const r = await rpc(tok, 'GET', '/me')
       assert.equal(r.status, 401, name)
       assert.equal(r.data.error, 'mapp_auth', name)
+      assert.equal(r.data.reason, reasons[name], name)
+      assert.equal(r.cors, FORUM, name)
     }
+    const wrongAud = await rpc(token(770001, { aud: 'https://other.example' }), 'GET', '/me')
+    assert.equal(wrongAud.data.reason, 'aud')
+    assert.match(wrongAud.data.message, /服务器地址/)
     const r = await rpc('not-a-jwt', 'GET', '/me')
     assert.equal(r.status, 401)
     ok('签名、过期、应用、渠道、地址、方法、社区、kid 不对的令牌都拒绝')
