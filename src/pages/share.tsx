@@ -123,6 +123,7 @@ export function SharePage({ user, limits, version, onShared }: Props) {
                     type="button"
                     size="sm"
                     variant={p.key === key ? 'default' : 'outline'}
+                    className="h-auto min-h-8 max-w-full whitespace-normal"
                     onClick={() => pick(p.key)}
                   >
                     {p.name}

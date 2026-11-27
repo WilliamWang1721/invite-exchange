@@ -179,7 +179,7 @@ export function MinePage({ user, version, onChanged }: Props) {
 
   return (
     <Tabs defaultValue="shared" className="gap-6">
-      <TabsList>
+      <TabsList className="h-auto! max-w-full flex-wrap">
         <TabsTrigger value="shared">我分享的</TabsTrigger>
         <TabsTrigger value="claimed">我领到的</TabsTrigger>
         <TabsTrigger value="requests">
