@@ -133,25 +133,6 @@ await t('接力链图：没登录走缓存，登录不走', async () => {
   assert.equal(hits['/api/products/muse/chains'], 2)
 })
 
-await t('站内搜索：没登录按完整网址缓存，登录不走缓存，限流的回应不缓存', async () => {
-  const a = await call('/api/search?q=' + encodeURIComponent('专用') + '&kind=all&page=1')
-  assert.equal(a.headers.get('x-edge-cache'), 'MISS')
-  const b = await call('/api/search?q=' + encodeURIComponent('专用') + '&kind=all&page=1')
-  assert.equal(b.headers.get('x-edge-cache'), 'HIT')
-  assert.equal(hits['/api/search'], 1)
-  // 换关键词或页码是另一份缓存
-  const c = await call('/api/search?q=' + encodeURIComponent('专用') + '&kind=all&page=2')
-  assert.equal(c.headers.get('x-edge-cache'), 'MISS')
-  assert.equal(hits['/api/search'], 2)
-  const me = await call('/api/search?q=' + encodeURIComponent('专用') + '&kind=all&page=1', login)
-  assert.equal((await me.json()).who, 'me')
-  assert.equal(hits['/api/search'], 3)
-  await call('/api/search?q=flood')
-  const again = await call('/api/search?q=flood')
-  assert.equal(again.status, 429)
-  assert.equal(hits['/api/search'], 5)
-})
-
 await t('头像：不管登没登录都缓存', async () => {
   await call('/api/avatars/abc', login)
   const b = await call('/api/avatars/abc')
@@ -184,6 +165,25 @@ await t('/api/me 永远不缓存', async () => {
   await call('/api/me')
   await call('/api/me')
   assert.equal(hits['/api/me'], 2)
+})
+
+await t('站内搜索：没登录按完整网址缓存，登录不走缓存，限流的回应不缓存', async () => {
+  const a = await call('/api/search?q=' + encodeURIComponent('专用') + '&kind=all&page=1')
+  assert.equal(a.headers.get('x-edge-cache'), 'MISS')
+  const b = await call('/api/search?q=' + encodeURIComponent('专用') + '&kind=all&page=1')
+  assert.equal(b.headers.get('x-edge-cache'), 'HIT')
+  assert.equal(hits['/api/search'], 1)
+  // 换关键词或页码是另一份缓存
+  const c = await call('/api/search?q=' + encodeURIComponent('专用') + '&kind=all&page=2')
+  assert.equal(c.headers.get('x-edge-cache'), 'MISS')
+  assert.equal(hits['/api/search'], 2)
+  const me = await call('/api/search?q=' + encodeURIComponent('专用') + '&kind=all&page=1', login)
+  assert.equal((await me.json()).who, 'me')
+  assert.equal(hits['/api/search'], 3)
+  await call('/api/search?q=flood')
+  const again = await call('/api/search?q=flood')
+  assert.equal(again.status, 429)
+  assert.equal(hits['/api/search'], 5)
 })
 
 await t('oracle 挂了（Tunnel 530）：广场回最近一次的列表，其他接口回 503 中文提示', async () => {

@@ -3,7 +3,7 @@
 // 主文件里只有一处接入：mountSearch(app, admin)。
 //
 // 谁能搜到什么：
-//   没登录   上架的产品（设了「需登录」的产品除外）、上了排行榜的用户（只按用户名）
+//   没登录   上架的产品（设了「未登录不可查看」的只给名字和说明，不给库存）、上了排行榜的用户（只按用户名）
 //   登录用户 上面这些（含需登录的产品）+ 自己的码、领取、申请、反馈、押金、奖励、打赏
 //   管理员   全部：所有产品（含下架）、所有用户、码、领取、申请、反馈、押金、奖励、打赏
 //
@@ -117,7 +117,8 @@ export function resetSearchState() {
   guestCache.clear()
 }
 
-// ---------- 「需登录才能看」的产品（另一个功能加的 products.login_required 列） ----------
+// ---------- 「未登录不可查看」的产品（另一个功能加的 products.login_required 列） ----------
+// 和广场一样：没登录的人能看到这类产品的名字和说明，但不查、不给库存数据。
 // 两个改动谁先上线都行：这列还没有时当作所有产品都公开；查到没有只记 60 秒，迁移跑完很快就会生效。
 
 let loginColumn: { at: number; has: boolean } | null = null
@@ -159,11 +160,7 @@ async function findHits(db: D1Database, viewer: Viewer, terms: string[], kind: s
     const titleHasAll = terms.map((t) => `search_fts.title LIKE ${arg(likeEscape(t))} ESCAPE '\\'`).join(' AND ')
     const onBoard = `EXISTS (SELECT 1 FROM user_prefs up WHERE up.user_id = r.owner_id AND up.show_on_leaderboard = 1)`
     const me = viewer ? arg(viewer.id) : null
-    const hideLoginOnly =
-      !viewer && (await hasLoginRequired(db))
-        ? ` AND NOT EXISTS (SELECT 1 FROM products lp WHERE lp.key = r.product_key AND lp.login_required = 1)`
-        : ''
-    const parts = [`(r.scope = 'public'${hideLoginOnly})`, `(r.kind = 'user' AND ${onBoard} AND ${titleHasAll})`]
+    const parts = [`r.scope = 'public'`, `(r.kind = 'user' AND ${onBoard} AND ${titleHasAll})`]
     if (me) parts.push(`(r.scope IN ('owner', 'user') AND r.owner_id = ${me})`)
     where.push(`(${parts.join(' OR ')})`)
   }
@@ -257,18 +254,21 @@ async function describe(db: D1Database, viewer: Viewer, hits: Hit[]) {
   const rows = async (k: SearchKind, sql: string) =>
     byKind.has(k) ? (await db.prepare(sql).bind(ids(k)).all<Row>()).results : []
 
+  // 没登录时「未登录不可查看」的产品不查库存（CASE 不成立时子查询不会执行）
+  const locked = !viewer && byKind.has('product') && (await hasLoginRequired(db)) ? 'p.login_required = 1' : '0'
   const jobs: Promise<void>[] = []
   jobs.push(
     rows(
       'product',
-      `SELECT p.key, p.name, p.description, p.active,
-              (SELECT COUNT(*) FROM codes c WHERE c.product_key = p.key AND c.status = 'available') AS available
+      `SELECT p.key, p.name, p.description, p.active, ${locked} AS locked,
+              CASE WHEN ${locked} THEN NULL
+                   ELSE (SELECT COUNT(*) FROM codes c WHERE c.product_key = p.key AND c.status = 'available') END AS available
          FROM products p WHERE p.key ${IN}`,
     ).then((rs) => {
       for (const r of rs)
         put('product', String(r.key), {
           title: String(r.name),
-          meta: join(r.active ? null : '已下架', `池子里 ${r.available} 个码`),
+          meta: join(r.active ? null : '已下架', r.locked ? '登录后查看库存' : `池子里 ${r.available} 个码`),
           at: null,
         })
     }),

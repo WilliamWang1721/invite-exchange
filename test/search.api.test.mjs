@@ -200,6 +200,27 @@ try {
     ok('改了产品说明，索引自动跟着改')
   }
 
+  console.log('未登录不可查看的产品')
+  {
+    // 这个开关由另一个改动（迁移 0017、products.login_required）加；还没合进来时 PATCH 会忽略这个字段，这里就跳过
+    const mk = await boss.json('/api/admin/products', 'POST', { name: '锁住的搜索产品', mode: 'single', description: '登录才给看的说明', login_required: true })
+    assert.equal(mk.status, 200, JSON.stringify(mk.data))
+    const lk = '锁住的搜索产品'
+    assert.equal((await alice.json('/api/codes', 'POST', { product_key: lk, codes: 'LOCKED-SEARCH-1' })).status, 200)
+    const listed = (await boss.json('/api/admin/products')).data.products?.find((p) => p.key === lk)
+    if (listed && listed.login_required === 1) {
+      const g = await new Client().search('锁住的搜索')
+      const hit = g.data.results.find((x) => x.ref === lk)
+      assert.ok(hit, '没登录也能搜到名字（和广场一样）')
+      assert.equal(hit.meta, '登录后查看库存')
+      const a = await alice.search('锁住的搜索')
+      assert.match(a.data.results.find((x) => x.ref === lk).meta, /池子里 1 个码/)
+      ok('没登录能搜到这类产品的名字，但不给库存；登录后照常')
+    } else {
+      console.log('  - 跳过：还没有「未登录不可查看」开关（迁移 0017）')
+    }
+  }
+
   console.log('分页和限流')
   {
     const r = await boss.search('SEARCHME', 'all', 99)
