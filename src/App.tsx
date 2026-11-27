@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { FlaskConical, LogIn, LogOut, Ticket } from 'lucide-react'
+import { FlaskConical, KeyRound, LogIn, LogOut, Ticket } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
@@ -32,6 +32,8 @@ import { SharePage } from '@/pages/share'
 import { MinePage } from '@/pages/mine'
 import { AdminPage } from '@/pages/admin'
 import { QueueWatcher } from '@/components/queue-watcher'
+import { PasskeyDialog } from '@/components/passkey-dialog'
+import { loginWithPasskey, passkeyApi, passkeySupported } from '@/lib/passkey'
 
 type Tab = 'square' | 'share' | 'mine' | 'admin'
 const TABS: Tab[] = ['square', 'share', 'mine', 'admin']
@@ -58,6 +60,8 @@ export default function App() {
   const [testOpen, setTestOpen] = useState(false)
   const [testPassword, setTestPassword] = useState('')
   const [testBusy, setTestBusy] = useState(false)
+  const [passkeyOpen, setPasskeyOpen] = useState(false)
+  const [passkeyBusy, setPasskeyBusy] = useState(false)
   const refresh = useCallback(() => setVersion((v) => v + 1), [])
 
   const loadMe = useCallback(
@@ -107,6 +111,43 @@ export default function App() {
     }
   }
 
+  const loginPasskey = async () => {
+    setPasskeyBusy(true)
+    try {
+      if (await loginWithPasskey()) {
+        await loadMe()
+        refresh()
+        toast('已用 Passkey 登录')
+      }
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Passkey 登录失败')
+    } finally {
+      setPasskeyBusy(false)
+    }
+  }
+
+  // 用 LinuxDO 登录后、还没绑 Passkey 时，提示一次（每个浏览器每个账号只提示一次）
+  useEffect(() => {
+    if (!user || user.linuxdo_id < 0 || !passkeySupported()) return
+    const key = `passkey_nudged_${user.id}`
+    try {
+      if (localStorage.getItem(key)) return
+      localStorage.setItem(key, '1')
+    } catch {
+      return
+    }
+    passkeyApi
+      .list()
+      .then((r) => {
+        if (r.passkeys.length) return
+        toast('可以绑定 Passkey，下次用指纹或面容直接登录', {
+          duration: 10000,
+          action: { label: '去绑定', onClick: () => setPasskeyOpen(true) },
+        })
+      })
+      .catch(() => {})
+  }, [user])
+
   const logout = async () => {
     await api.logout().catch(() => {})
     setUser(null)
@@ -149,6 +190,10 @@ export default function App() {
                     <DropdownMenuSeparator />
                     <DropdownMenuItem onSelect={() => go('mine')}>我的邀请码</DropdownMenuItem>
                     {user.is_admin ? <DropdownMenuItem onSelect={() => go('admin')}>管理员</DropdownMenuItem> : null}
+                    <DropdownMenuItem onSelect={() => setPasskeyOpen(true)}>
+                      <KeyRound />
+                      Passkey 登录
+                    </DropdownMenuItem>
                     <DropdownMenuItem onSelect={logout}>
                       <LogOut />
                       退出登录
@@ -161,6 +206,12 @@ export default function App() {
                     <Button size="sm" variant="ghost" onClick={() => setTestOpen(true)}>
                       <FlaskConical />
                       <span className="hidden sm:inline">测试账号</span>
+                    </Button>
+                  ) : null}
+                  {passkeySupported() ? (
+                    <Button size="sm" variant="outline" aria-label="用 Passkey 登录" disabled={passkeyBusy} onClick={loginPasskey}>
+                      <KeyRound />
+                      <span className="hidden sm:inline">Passkey</span>
                     </Button>
                   ) : null}
                   <Button asChild size="sm">
@@ -235,6 +286,7 @@ export default function App() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <PasskeyDialog open={passkeyOpen} onOpenChange={setPasskeyOpen} />
       <QueueWatcher user={user} version={version} onServed={refresh} onGoShare={() => go('share')} />
       <Toaster position="top-center" />
     </div>
