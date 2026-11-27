@@ -1,5 +1,5 @@
 // 新手引导、贡献排行榜、感谢打赏的接口（后端在 worker/community.ts）
-import { post, request } from '@/lib/api'
+import { post, request, type Page, type Paged } from '@/lib/api'
 
 export type Prefs = { onboarded: boolean; show_on_leaderboard: boolean }
 
@@ -67,6 +67,10 @@ export const communityApi = {
     request<{ tip: { id: string; target: TipTarget; amount_cents: number; status: TipStatus; to_username: string | null } }>(
       `/tips/${encodeURIComponent(id)}`,
     ),
-  adminTips: () => request<{ summary: AdminTipSummary; tips: AdminTip[]; configured: boolean }>('/admin/tips'),
+  /** 统计（summary）只在第一页带 */
+  adminTips: (page?: Page) =>
+    request<{ summary?: AdminTipSummary; tips: AdminTip[]; configured: boolean } & Paged>(
+      `/admin/tips${page ? `?limit=${page.limit}&offset=${page.offset}` : ''}`,
+    ),
   adminRetryTip: (id: string) => post<{ status: TipStatus; error: string | null }>(`/admin/tips/${id}/retry`),
 }

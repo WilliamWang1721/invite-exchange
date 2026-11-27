@@ -418,6 +418,35 @@ try {
     assert.ok(!(await boss.json('/api/admin/codes')).data.codes.some((c) => c.code === 'CF-B001'))
     ok('管理员可以下架任何人的码')
 
+    // 分页：一页几条、翻页不重复不漏、最多 200 条
+    const p1 = (await boss.json('/api/admin/codes?limit=2&offset=0')).data
+    assert.equal(p1.codes.length, 2)
+    assert.equal(p1.has_more, true)
+    assert.equal(p1.next_offset, 2)
+    const walked = []
+    for (let off = 0; ; ) {
+      const r = (await boss.json(`/api/admin/codes?limit=3&offset=${off}`)).data
+      walked.push(...r.codes)
+      if (!r.has_more) break
+      off = r.next_offset
+    }
+    const whole = (await boss.json('/api/admin/codes?limit=200')).data
+    assert.equal(whole.has_more, false)
+    assert.deepEqual(walked.map((c) => c.id), whole.codes.map((c) => c.id))
+    assert.ok((await boss.json('/api/admin/codes?limit=99999&offset=-5')).data.codes.length <= 200)
+    const u1 = (await boss.json('/api/admin/users?limit=1')).data
+    assert.equal(u1.users.length, 1)
+    assert.equal(u1.has_more, true)
+    const ua = (await boss.json('/api/admin/users?q=lic')).data.users
+    assert.ok(ua.some((u) => u.username === 'alice') && ua.every((u) => u.username.includes('lic') || (u.name ?? '').includes('lic')))
+    const lite = (await boss.json('/api/admin/products?lite=1')).data.products
+    assert.ok(lite.length > 0 && lite.every((p) => p.key && p.name && p.codes === undefined))
+    assert.equal((await alice.json('/api/admin/summary')).status, 403)
+    const sum = (await boss.json('/api/admin/summary')).data
+    assert.equal(typeof sum.open_reports, 'number')
+    assert.equal(typeof sum.pending_requests, 'number')
+    ok('管理后台列表分页（翻页不重复不漏）、用户能搜、产品名轻量接口、标签数字只数个数')
+
     assert.equal((await boss.json('/api/admin/products/xiaodou', 'PATCH', { active: false })).status, 404)
     assert.equal((await boss.json('/api/admin/products/小豆', 'PATCH', { active: false })).status, 200)
     assert.ok(!(await new Client().json('/api/products')).data.products.some((p) => p.key === '小豆'))
@@ -593,11 +622,20 @@ try {
     ok('只有领取人能反馈无效；反馈后这个码的奖励被扣下，分享者能看到有反馈')
 
     const reports = (await boss.json('/api/admin/reports')).data.reports
+    const openBefore = (await boss.json('/api/admin/summary')).data.open_reports
+    assert.equal(openBefore, reports.length)
     const rep = reports.find((r) => r.code_id === echo4)
     assert.equal(rep.reason, '提示邀请码无效')
     assert.equal(rep.held_cents, 120)
     assert.equal((await alice.json(`/api/admin/reports/${rep.id}/resolve`, 'POST', { action: 'confirm' })).status, 403)
     assert.equal((await boss.json(`/api/admin/reports/${rep.id}/resolve`, 'POST', { action: 'confirm' })).status, 200)
+    assert.equal((await boss.json('/api/admin/summary')).data.open_reports, openBefore - 1)
+    {
+      const lean = (await boss.json('/api/admin/settings?stats=0')).data
+      assert.ok(lean.settings && lean.stats === undefined)
+      assert.ok((await boss.json('/api/admin/payouts?limit=1')).data.stats)
+      assert.equal((await boss.json('/api/admin/payouts?limit=1&offset=1')).data.stats, undefined)
+    }
     assert.equal((await payouts('canceled')).filter((p) => p.code_id === echo4).length, 2)
     const myc = (await takers[6].json('/api/my/claimed')).data.claims.find((x) => x.id === c7.id)
     assert.ok(myc.void_at)

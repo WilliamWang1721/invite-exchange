@@ -54,6 +54,8 @@ import {
   type Settings,
 } from '@/lib/api'
 import { AdminTipsPanel } from '@/components/admin-tips-panel'
+import { LoadMore } from '@/components/load-more'
+import { usePaged } from '@/lib/use-paged'
 
 const errMsg = (e: unknown, d: string) => (e instanceof ApiError ? e.message : d)
 
@@ -67,22 +69,53 @@ const sentToast = (r: { sent: number; failed: number; waiting: number }) => {
     )
 }
 
-export function AdminPage({ version, onChanged }: { version: number; onChanged: () => void }) {
+const TAB_KEY = 'admin_tab'
+const TABS = ['reports', 'products', 'codes', 'users', 'ldc', 'relay', 'tips', 'trust', 'credentials'] as const
+type AdminTab = (typeof TABS)[number]
+
+const savedTab = (): AdminTab | null => {
+  try {
+    const t = sessionStorage.getItem(TAB_KEY)
+    return TABS.includes(t as AdminTab) ? (t as AdminTab) : null
+  } catch {
+    return null
+  }
+}
+
+export function AdminPage({ version }: { version: number }) {
   const [openReports, setOpenReports] = useState(0)
   const [pendingRequests, setPendingRequests] = useState(0)
+  // 打开后台只加载正在看的那一栏：其他栏切过去才请求（标签内容不在页面上时不渲染）。
+  // 默认停在上次看的栏；第一次打开时有待处理反馈就停在「无效反馈」，否则「产品」。
+  const [tab, setTab] = useState<AdminTab | null>(savedTab)
+  // 后台里的操作只刷新当前这一栏和标签上的数字，不再让整个网站重新拉数据
+  const [local, setLocal] = useState(0)
+  const changed = useCallback(() => setLocal((n) => n + 1), [])
+
   useEffect(() => {
     api.admin
-      .reports('open')
-      .then((r) => setOpenReports(r.reports.length))
-      .catch(() => {})
-    api.admin
-      .productRequests('pending')
-      .then((r) => setPendingRequests(r.requests.length))
-      .catch(() => {})
-  }, [version])
+      .summary()
+      .then((r) => {
+        setOpenReports(r.open_reports)
+        setPendingRequests(r.pending_requests)
+        setTab((t) => t ?? (r.open_reports ? 'reports' : 'products'))
+      })
+      .catch(() => setTab((t) => t ?? 'products'))
+  }, [version, local])
+
+  const pick = (v: string) => {
+    setTab(v as AdminTab)
+    try {
+      sessionStorage.setItem(TAB_KEY, v)
+    } catch {
+      /* 存不了就算了 */
+    }
+  }
+
+  const v = version + local
 
   return (
-    <Tabs defaultValue={openReports ? 'reports' : 'products'} key={openReports ? 'r' : 'p'} className="gap-6">
+    <Tabs value={tab ?? ''} onValueChange={pick} className="gap-6">
       <div className="flex flex-col gap-1">
         <h1 className="text-2xl font-semibold tracking-tight">管理员</h1>
         <p className="text-sm text-muted-foreground">管理产品和产品申请、查看所有人分享的码、处理无效反馈、设置 LDC 奖励。</p>
@@ -105,31 +138,31 @@ export function AdminPage({ version, onChanged }: { version: number; onChanged: 
         <TabsTrigger value="credentials">凭证</TabsTrigger>
       </TabsList>
       <TabsContent value="reports">
-        <ReportsPanel version={version} onChanged={onChanged} />
+        <ReportsPanel version={v} onChanged={changed} />
       </TabsContent>
       <TabsContent value="products">
-        <ProductsPanel version={version} onChanged={onChanged} />
+        <ProductsPanel version={v} onChanged={changed} />
       </TabsContent>
       <TabsContent value="codes">
-        <CodesPanel version={version} onChanged={onChanged} />
+        <CodesPanel version={v} onChanged={changed} />
       </TabsContent>
       <TabsContent value="users">
-        <UsersPanel version={version} onChanged={onChanged} />
+        <UsersPanel version={v} onChanged={changed} />
       </TabsContent>
       <TabsContent value="ldc">
-        <LdcPanel version={version} onChanged={onChanged} />
+        <LdcPanel version={v} onChanged={changed} />
       </TabsContent>
       <TabsContent value="relay">
         <div className="flex flex-col gap-6">
-          <RelayPanel version={version} onChanged={onChanged} />
-          <RelayQueuePanel version={version} />
+          <RelayPanel version={v} onChanged={changed} />
+          <RelayQueuePanel version={v} />
         </div>
       </TabsContent>
       <TabsContent value="tips">
-        <AdminTipsPanel version={version} />
+        <AdminTipsPanel version={v} />
       </TabsContent>
       <TabsContent value="trust">
-        <TrustAdminPanel version={version} onChanged={onChanged} />
+        <TrustAdminPanel version={v} onChanged={changed} />
       </TabsContent>
       <TabsContent value="credentials">
         <CredentialsPanel />
@@ -178,15 +211,12 @@ function Filter<T extends string>({
 
 function ReportsPanel({ version, onChanged }: { version: number; onChanged: () => void }) {
   const [status, setStatus] = useState<'open' | 'all'>('open')
-  const [reports, setReports] = useState<Report[] | null>(null)
-
-  useEffect(() => {
-    setReports(null)
-    api.admin
-      .reports(status)
-      .then((r) => setReports(r.reports))
-      .catch(() => setReports([]))
-  }, [status, version])
+  const list = usePaged<Report>(
+    (page) => api.admin.reports(status, page).then((r) => ({ items: r.reports, has_more: r.has_more })),
+    status,
+    version,
+  )
+  const reports = list.items
 
   const resolve = async (r: Report, action: 'confirm' | 'dismiss') => {
     try {
@@ -272,6 +302,9 @@ function ReportsPanel({ version, onChanged }: { version: number; onChanged: () =
             </TableBody>
           </Table>
         )}
+        {reports ? (
+          <LoadMore shown={reports.length} hasMore={list.hasMore} loading={list.loadingMore} onMore={list.loadMore} />
+        ) : null}
       </CardContent>
     </Card>
   )
@@ -337,7 +370,6 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
   const [form, setForm] = useState<ProductForm | null>(null)
   const [busy, setBusy] = useState(false)
   const [reqStatus, setReqStatus] = useState<'pending' | 'all'>('pending')
-  const [requests, setRequests] = useState<AdminProductRequest[] | null>(null)
   const [rejecting, setRejecting] = useState<AdminProductRequest | null>(null)
   const [rejectNote, setRejectNote] = useState('')
 
@@ -348,12 +380,12 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
       .catch(() => setProducts([]))
   }, [version])
 
-  useEffect(() => {
-    api.admin
-      .productRequests(reqStatus)
-      .then((r) => setRequests(r.requests))
-      .catch(() => setRequests([]))
-  }, [version, reqStatus])
+  const reqList = usePaged<AdminProductRequest>(
+    (page) => api.admin.productRequests(reqStatus, page).then((r) => ({ items: r.requests, has_more: r.has_more })),
+    reqStatus,
+    version,
+  )
+  const requests = reqList.items
 
   const approve = (r: AdminProductRequest) =>
     setForm({
@@ -545,6 +577,9 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
             </TableBody>
           </Table>
         )}
+        {requests ? (
+          <LoadMore shown={requests.length} hasMore={reqList.hasMore} loading={reqList.loadingMore} onMore={reqList.loadMore} />
+        ) : null}
       </CardContent>
 
       <Dialog open={!!rejecting} onOpenChange={(o) => !o && setRejecting(null)}>
@@ -931,26 +966,25 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
 // ---------- 邀请码 ----------
 
 function CodesPanel({ version, onChanged }: { version: number; onChanged: () => void }) {
-  const [products, setProducts] = useState<AdminProduct[]>([])
+  const [products, setProducts] = useState<Pick<AdminProduct, 'key' | 'name'>[]>([])
   const [product, setProduct] = useState('')
   const [q, setQ] = useState('')
   const [query, setQuery] = useState('')
-  const [codes, setCodes] = useState<AdminCode[] | null>(null)
 
+  // 筛选下拉框只要产品名，不拉统计；产品列表很少变，进这一栏时拉一次就够
   useEffect(() => {
     api.admin
-      .products()
+      .productNames()
       .then((r) => setProducts(r.products))
       .catch(() => {})
-  }, [version])
+  }, [])
 
-  useEffect(() => {
-    setCodes(null)
-    api.admin
-      .codes(product, query)
-      .then((r) => setCodes(r.codes))
-      .catch(() => setCodes([]))
-  }, [product, query, version])
+  const list = usePaged<AdminCode>(
+    (page) => api.admin.codes(product, query, page).then((r) => ({ items: r.codes, has_more: r.has_more })),
+    `${product}\n${query}`,
+    version,
+  )
+  const codes = list.items
 
   const remove = async (c: AdminCode) => {
     try {
@@ -1033,6 +1067,7 @@ function CodesPanel({ version, onChanged }: { version: number; onChanged: () => 
             </TableBody>
           </Table>
         )}
+        {codes ? <LoadMore shown={codes.length} hasMore={list.hasMore} loading={list.loadingMore} onMore={list.loadMore} /> : null}
       </CardContent>
     </Card>
   )
@@ -1041,15 +1076,16 @@ function CodesPanel({ version, onChanged }: { version: number; onChanged: () => 
 // ---------- 用户 ----------
 
 function UsersPanel({ version, onChanged }: { version: number; onChanged: () => void }) {
-  const [users, setUsers] = useState<AdminUser[] | null>(null)
+  const [q, setQ] = useState('')
+  const [query, setQuery] = useState('')
   const [paying, setPaying] = useState<AdminUser | null>(null)
   const [busy, setBusy] = useState(false)
-  useEffect(() => {
-    api.admin
-      .users()
-      .then((r) => setUsers(r.users))
-      .catch(() => setUsers([]))
-  }, [version])
+  const list = usePaged<AdminUser>(
+    (page) => api.admin.users(query, page).then((r) => ({ items: r.users, has_more: r.has_more })),
+    query,
+    version,
+  )
+  const users = list.items
 
   const payNow = async () => {
     if (!paying) return
@@ -1073,11 +1109,21 @@ function UsersPanel({ version, onChanged }: { version: number; onChanged: () => 
           按最近登录排序。分享 = 还在的码，送出 / 领到 = 领取次数。「立即发放」会跳过观察期，马上把这个人待发的奖励发出去。
         </CardDescription>
       </CardHeader>
-      <CardContent>
+      <CardContent className="flex flex-col gap-4">
+        <form
+          className="relative"
+          onSubmit={(e) => {
+            e.preventDefault()
+            setQuery(q.trim())
+          }}
+        >
+          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="用户名，回车搜索" className="pl-9" />
+        </form>
         {users === null ? (
           <Skeleton className="h-32" />
         ) : users.length === 0 ? (
-          <Empty text="还没有用户。" />
+          <Empty text={query ? '没有找到这个用户。' : '还没有用户。'} />
         ) : (
           <Table>
             <TableHeader>
@@ -1123,6 +1169,7 @@ function UsersPanel({ version, onChanged }: { version: number; onChanged: () => 
             </TableBody>
           </Table>
         )}
+        {users ? <LoadMore shown={users.length} hasMore={list.hasMore} loading={list.loadingMore} onMore={list.loadMore} /> : null}
       </CardContent>
 
       <Dialog open={!!paying} onOpenChange={(o) => !o && setPaying(null)}>
@@ -1157,7 +1204,6 @@ function LdcPanel({ version, onChanged }: { version: number; onChanged: () => vo
   const [form, setForm] = useState<SettingsForm | null>(null)
   const [stats, setStats] = useState<PayoutStats | null>(null)
   const [status, setStatus] = useState<'all' | 'pending' | 'held' | 'failed' | 'sent'>('all')
-  const [payouts, setPayouts] = useState<AdminPayout[] | null>(null)
   const [busy, setBusy] = useState(false)
 
   const fromSettings = (s: Settings): SettingsForm => ({
@@ -1168,31 +1214,28 @@ function LdcPanel({ version, onChanged }: { version: number; onChanged: () => vo
     hold: String(s.hold_hours),
   })
 
+  // 设置不带统计；统计跟着发放记录的第一页一起来，不重复算
   useEffect(() => {
     api.admin
-      .settings()
+      .settingsOnly()
       .then((r) => {
         setConfigured(r.ldc_configured)
         setForm(fromSettings(r.settings))
-        setStats(r.stats)
       })
       .catch(() => setConfigured(false))
   }, [version])
 
-  const loadPayouts = useCallback(() => {
-    api.admin
-      .payouts(status)
-      .then((r) => {
-        setPayouts(r.payouts)
-        setStats(r.stats)
-      })
-      .catch(() => setPayouts([]))
-  }, [status])
-
-  useEffect(() => {
-    setPayouts(null)
-    loadPayouts()
-  }, [loadPayouts, version])
+  const list = usePaged<AdminPayout>(
+    (page) =>
+      api.admin.payouts(status, page).then((r) => {
+        if (r.stats) setStats(r.stats)
+        return { items: r.payouts, has_more: r.has_more }
+      }),
+    status,
+    version,
+  )
+  const payouts = list.items
+  const loadPayouts = list.reload
 
   const save = async (patch?: Partial<SettingsForm>) => {
     if (!form) return
@@ -1428,6 +1471,9 @@ function LdcPanel({ version, onChanged }: { version: number; onChanged: () => vo
               </TableBody>
             </Table>
           )}
+          {payouts ? (
+            <LoadMore shown={payouts.length} hasMore={list.hasMore} loading={list.loadingMore} onMore={list.loadMore} />
+          ) : null}
         </CardContent>
       </Card>
     </div>
@@ -1443,13 +1489,12 @@ function RelayPanel({ version, onChanged }: { version: number; onChanged: () => 
   const [premium, setPremium] = useState('')
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState<'all' | DepositStatus>('all')
-  const [deposits, setDeposits] = useState<AdminDeposit[] | null>(null)
   const [confirm, setConfirm] = useState<{ d: AdminDeposit; kind: 'refund' | 'forfeit' } | null>(null)
   const [bulk, setBulk] = useState<'all' | 'pick' | null>(null)
 
   useEffect(() => {
     api.admin
-      .settings()
+      .settingsOnly()
       .then((r) => {
         setSettings(r.settings)
         setConfigured(r.ldc_configured)
@@ -1459,17 +1504,13 @@ function RelayPanel({ version, onChanged }: { version: number; onChanged: () => 
       .catch(() => setConfigured(false))
   }, [version])
 
-  const load = useCallback(() => {
-    api.admin
-      .deposits(status)
-      .then((r) => setDeposits(r.deposits))
-      .catch(() => setDeposits([]))
-  }, [status])
-
-  useEffect(() => {
-    setDeposits(null)
-    load()
-  }, [load, version])
+  const list = usePaged<AdminDeposit>(
+    (page) => api.admin.deposits(status, page).then((r) => ({ items: r.deposits, has_more: r.has_more })),
+    status,
+    version,
+  )
+  const deposits = list.items
+  const load = list.reload
 
   const save = async (enabled?: boolean) => {
     const cents = parseLdc(amount)
@@ -1688,6 +1729,9 @@ function RelayPanel({ version, onChanged }: { version: number; onChanged: () => 
               </TableBody>
             </Table>
           )}
+          {deposits ? (
+            <LoadMore shown={deposits.length} hasMore={list.hasMore} loading={list.loadingMore} onMore={list.loadMore} />
+          ) : null}
         </CardContent>
       </Card>
 
@@ -1696,10 +1740,8 @@ function RelayPanel({ version, onChanged }: { version: number; onChanged: () => 
           mode={bulk}
           onClose={(changed) => {
             setBulk(null)
-            if (changed) {
-              load()
-              onChanged()
-            }
+            // onChanged 会把这一栏连同列表一起刷新，不用再单独拉一次
+            if (changed) onChanged()
           }}
         />
       ) : null}
