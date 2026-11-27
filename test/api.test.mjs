@@ -1344,6 +1344,49 @@ try {
       assert.equal(d7.status, 'refunded')
       assert.equal((await x7.json('/api/my/queue')).data.notices[0].deposit_status, 'refunded')
       ok('付了押金一直没用上：72 小时后自动退回并通知；退款失败会自动重试成功')
+
+      // 留码保护：码被撤回时留码取消、不算超时；押金进入退款（哪怕退款失败）时留码收回，不能再领
+      const gk = (await mkp({ name: 'OfferGuard', relay_required: true })).data.key
+      const [g1, g2, gA, gB] = await Promise.all(['og-1', 'og-2', 'og-a', 'og-b'].map((n) => new Client().devLogin(n)))
+      await dseed.json('/api/codes', 'POST', { product_key: gk, codes: 'G-0\nG-0B' })
+      const gpay = async (cl, body) => {
+        const r = await cl.json(`/api/products/${gk}/deposit`, 'POST', body)
+        assert.equal(r.status, 200, JSON.stringify(r.data))
+        const q = Object.fromEntries(new URL(r.data.url).searchParams)
+        await notify(q)
+        return q
+      }
+      for (const cl of [g1, g2]) {
+        await gpay(cl)
+        assert.equal((await cl.json('/api/claim', 'POST', { product_key: gk })).status, 200)
+      }
+      const qgA = await gpay(gA, { queue: true })
+      await gpay(gB, { queue: true })
+      await g1.json('/api/codes', 'POST', { product_key: gk, codes: 'G-1' })
+      const stale = () => boss.json('/api/admin/relay-queue/run', 'POST', { at: Date.now() + 11 * 60 * 1000 })
+      await stale()
+      let ga = (await gA.json('/api/my/queue')).data
+      assert.equal(ga.offers.length, 1)
+      const g1code = (await g1.json('/api/my/shared')).data.codes.find((x) => x.product_key === gk)
+      assert.equal((await g1.json(`/api/codes/${g1code.id}`, 'DELETE')).status, 200)
+      ga = (await gA.json('/api/my/queue')).data
+      assert.equal(ga.offers.length, 0)
+      assert.equal(ga.missed.length, 0)
+      assert.equal(ga.waiting[0].position, 1)
+      assert.equal(ga.waiting[0].queue_misses, 0)
+      await g1.json('/api/codes', 'POST', { product_key: gk, codes: 'G-2' })
+      await stale()
+      ga = (await gA.json('/api/my/queue')).data
+      assert.equal(ga.offers.length, 1)
+      const gOffer = ga.offers[0]
+      refundFail.add(`T-${qgA.out_trade_no}`)
+      const gDep = (await gA.json('/api/my/deposits')).data.deposits.find((x) => x.product_key === gk)
+      assert.equal((await gA.json(`/api/deposits/${gDep.id}/refund`, 'POST')).data.error, 'refund_failed')
+      assert.equal((await gA.json('/api/my/queue')).data.offers.length, 0)
+      assert.equal((await gA.json(`/api/queue-offers/${gOffer.id}/claim`, 'POST')).data.error, 'offer_closed')
+      assert.ok(!(await gA.json('/api/my/claimed')).data.claims?.some?.((x) => x.code === 'G-2'))
+      refundFail.delete(`T-${qgA.out_trade_no}`)
+      ok('留码保护：码撤回时留码取消、不算超时没领；押金退款中（即使失败）留码收回，不能再领')
     }
 
     await boss.json('/api/admin/settings', 'PUT', { queue_premium_cents: 20000 })
