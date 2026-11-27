@@ -43,12 +43,17 @@ type Props = {
   version: number
   onChanged: () => void
   onGoShare: () => void
+  /** 从站内搜索点开产品时填进筛选框（每次点开是一个新对象） */
+  initialQuery?: { text: string } | null
 }
 
-export function SquarePage({ user, limits, version, onChanged, onGoShare }: Props) {
+export function SquarePage({ user, limits, version, onChanged, onGoShare, initialQuery }: Props) {
   const [products, setProducts] = useState<Product[] | null>(null)
   const [totals, setTotals] = useState<Totals | null>(null)
   const [query, setQuery] = useState('')
+  useEffect(() => {
+    if (initialQuery) setQuery(initialQuery.text)
+  }, [initialQuery])
   const [claiming, setClaiming] = useState<string | null>(null)
   const [claim, setClaim] = useState<NewClaim | null>(null)
   const [tipFor, setTipFor] = useState<TipClaim | null>(null)

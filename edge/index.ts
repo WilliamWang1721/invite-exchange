@@ -20,6 +20,8 @@ type Ctx = { waitUntil(p: Promise<unknown>): void; passThroughOnException?(): vo
 
 /** 广场列表、接力链图：没登录的人共享 30 秒缓存 */
 export const PUBLIC_TTL = 30
+/** 没登录的站内搜索：同一个网址（关键词、种类、页码）共享 60 秒缓存 */
+export const SEARCH_TTL = 60
 /** 匿名头像缓存 1 天 */
 export const AVATAR_TTL = 86_400
 /** oracle 连不上时兜底用的「最近一次广场列表」保留 7 天 */
@@ -44,6 +46,7 @@ export function cacheTtl(req: Request): number | null {
   if (hasSession(req)) return null
   if (pathname === '/api/products') return PUBLIC_TTL
   if (/^\/api\/products\/[^/]+\/chains$/.test(pathname)) return PUBLIC_TTL
+  if (pathname === '/api/search') return SEARCH_TTL
   return null
 }
 

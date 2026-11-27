@@ -119,6 +119,8 @@ npm run dev
 npm test   # 自动起本地 wrangler dev、跑 test/api.test.mjs，跑完关掉
 ```
 
+`test/*.api.test.mjs` 是各功能的测试（社区、Passkey、站内搜索、信用），在同一个服务器上接着跑；`npm run test:node` 用 Node + SQLite 版跑同一套。
+
 覆盖：LinuxDO OAuth 全流程（用本地假服务）、分享去重、码对外隐藏、原子领取和并发、感谢、撤回、各项限额。
 
 ## 接力排队（即时链 / 排队链）和断链兜底
@@ -151,6 +153,22 @@ npm test   # 自动起本地 wrangler dev、跑 test/api.test.mjs，跑完关掉
 
 管理页「立即检查」= `POST /api/admin/relay-queue/run`，马上跑一遍兜底和排队发码。
 
+## 站内搜索
+
+右上角放大镜进搜索页：输入关键词（多个词用空格隔开，要同时包含），结果按相关度排，命中的词高亮，每页 20 条，最多 10 页。
+
+| 谁 | 能搜到 |
+| --- | --- |
+| 没登录 | 上架的产品（设了「未登录不可查看」的只给名字和说明，不查库存）、上了排行榜的用户（只按用户名） |
+| 登录用户 | 上面这些 + 自己的码、领取记录、产品申请、反馈、押金、LDC 奖励、打赏 |
+| 管理员 | 全部：含下架产品、所有用户（可按昵称、LinuxDO 编号搜）、所有码、领取、申请、反馈、押金、奖励、打赏，点开看全部字段 |
+
+实现：迁移 `0016_search.sql` 建 `search_refs`（每条记录谁能看）和 FTS5 全文索引 `search_fts`（trigram 分词，中文、英文、码的片段都能搜），各数据表上的触发器自动同步，迁移时把已有数据全部补进索引。三个字以上的词走索引，一两个字的词在索引表里筛。改索引范围时改 `scripts/gen-search-migration.mjs` 再生成一个新迁移。
+
+省资源：没登录的结果在 Workers 前门和源站内存里各缓存 60 秒；限流每分钟没登录 40 次（按 IP）、登录 60 次、管理员 150 次；前端停止输入 0.4 秒后才搜。
+
+注意：触发器改的行也会算进 D1 / SQLite 的 `meta.changes`，所以 `meta.changes` 只用来判断「改没改」，要数行数时按语句数。
+
 ## 接口一览
 
 | 方法 | 路径 | 说明 |
@@ -177,6 +195,7 @@ npm test   # 自动起本地 wrangler dev、跑 test/api.test.mjs，跑完关掉
 | POST | `/api/queue-offers/:id/claim` | 排到后领取留给我的码 |
 | GET | `/api/products/:key/chains` | 接力链图（只有匿名头像） |
 | GET | `/api/avatars/:key` | 匿名头像 |
+| GET | `/api/search?q=&kind=&page=` | 站内搜索（见下面「站内搜索」）；管理员点开结果看全部字段：`GET /api/admin/search/:kind/:ref` |
 | POST | `/api/claims/:id/return` | 领取人自己退还用不了的码 |
 | GET | `/api/ldc/notify` | LINUX DO Credit 付款成功回调（验签） |
 | GET | `/api/my/deposits` | 我的押金 |
