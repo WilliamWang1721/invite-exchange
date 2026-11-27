@@ -2,6 +2,7 @@
 //   - 网页（HTML/JS/CSS/图片）由 Workers 静态资源直接发，免费、不限量，不经过 oracle。
 //   - /api/* 转给源站（oracle 上的 Node + SQLite，经 Cloudflare Tunnel 接在同一个域名上）。
 //   - 没登录的人看广场列表、接力链图，和所有人看匿名头像：在边缘缓存一会儿，挡掉重复读取。
+//     「未登录不可查看」的产品，没登录时源站回 401，同样缓存，不为没登录的人回源刷新。
 //   - oracle 连不上：广场列表回最近一次的副本，其他接口回 503 和中文提示，网页照常打开。
 //   - 这里不连数据库、不跑定时任务：数据只在 oracle 的 SQLite 里。
 // Workers 免费额度用完时，路由设成「Fail open」，请求会绕过这里直接到 oracle（见 README）。
@@ -107,9 +108,14 @@ function withHeader(res: Response, name: string, value: string) {
   return out
 }
 
-/** 把源站回的成功结果放进缓存（带 Set-Cookie 的不放，免得把别人的登录态发出去） */
+/**
+ * 把源站回的结果放进缓存（带 Set-Cookie 的不放，免得把别人的登录态发出去）。
+ * 除了成功结果，「未登录不可查看」的产品回的 401（带 x-login-required）也缓存：
+ * 没登录的人反复点这类产品时，在边缘就挡掉，不再回源。
+ */
 function storable(res: Response) {
-  return res.status === 200 && !res.headers.has('set-cookie')
+  if (res.headers.has('set-cookie')) return false
+  return res.status === 200 || (res.status === 401 && res.headers.get('x-login-required') === '1')
 }
 
 async function put(cache: Cache, key: Request, res: Response, ttl: number) {

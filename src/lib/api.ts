@@ -19,6 +19,13 @@ export type Mode = 'single' | 'multi'
 export type Product = {
   key: string
   name: string
+  /** 产品开关「未登录不可查看」 */
+  login_required?: number
+  /**
+   * 1 = 没登录、这个产品「未登录不可查看」：服务器只给了 key、name、description，
+   * 其他字段都没有，页面只显示「登录后查看」，也不要再为它请求别的接口
+   */
+  locked?: number
   mode: Mode
   max_uses: number
   max_codes_per_user: number | null
@@ -246,6 +253,8 @@ export type AdminProduct = {
   format_hint: string | null
   /** 只有旧正则时：能自动看懂就给出对应选项 */
   format_from_pattern: CodeFormat | null
+  /** 「未登录不可查看」：1 = 没登录的人只看到名称和说明，服务器不为他们查数据 */
+  login_required: number
   codes: number
   available: number
   claimed: number
@@ -268,6 +277,8 @@ export type ProductInput = {
   redeem_window_minutes?: number | null
   code_format?: CodeFormat | null
   active?: boolean
+  /** 「未登录不可查看」开关 */
+  login_required?: boolean
 }
 
 export type AdminCode = SharedCode & { sharer_username: string; sharer_avatar: string | null }

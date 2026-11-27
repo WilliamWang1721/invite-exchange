@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { BellRing, Coins, Gift, Heart, Link2, Repeat, Search, Users } from 'lucide-react'
+import { BellRing, Coins, Gift, Heart, Link2, Lock, Repeat, Search, Users } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -217,7 +217,10 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
           </Card>
         ) : (
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {shown.map((p) => (
+            {shown.map((p) =>
+              p.locked ? (
+                <LockedCard key={p.key} product={p} />
+              ) : (
               <Card
                 key={p.key}
                 className={p.deposit_base_cents !== null ? 'cursor-pointer transition-colors hover:border-foreground/30' : undefined}
@@ -594,5 +597,31 @@ function ClaimButton({
     <Button className="w-full" onClick={onClaim} disabled={loading || lowTrust}>
       {loading ? '领取中…' : '领一个'}
     </Button>
+  )
+}
+
+// 「未登录不可查看」的产品，没登录时：只显示名称和说明，不显示数据，也不为它请求任何接口
+function LockedCard({ product }: { product: Product }) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="truncate">{product.name}</CardTitle>
+        {product.description ? (
+          <CardDescription className="line-clamp-2">{product.description}</CardDescription>
+        ) : null}
+        <CardAction>
+          <Badge variant="secondary">
+            <Lock />
+            登录后查看
+          </Badge>
+        </CardAction>
+      </CardHeader>
+      <CardContent className="text-sm text-muted-foreground">这个产品的库存和领取情况，登录后才能看到。</CardContent>
+      <CardFooter>
+        <Button asChild variant="outline">
+          <a href={loginUrl}>登录后查看</a>
+        </Button>
+      </CardFooter>
+    </Card>
   )
 }
