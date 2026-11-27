@@ -25,7 +25,7 @@
 
 1. `bash scripts/package-server.sh`，照旧把包装到 oracle（生成的 `dist/client` 两边共用，不用再构建）。
 2. `bash scripts/deploy-edge.sh`：部署前门 Worker，并检查首页和 `/api/products` 是否带 `x-edge-cache` 头。
-3. 第一次部署后，在 Cloudflare 面板 Workers Routes 里打开 `exchange.fshark.cloud/*` 这条路由，把 **Request limit failure mode** 设成 **Fail open**（只需设一次）。
+3. `wrangler deploy` 每次都会把路由删掉重建，**Request limit failure mode** 会回到关闭。`deploy-edge.sh` 部署完会用 wrangler 的登录（或环境变量 `CLOUDFLARE_API_TOKEN`）自动把它改回 **Fail open**；打印「没能自动打开 Fail open」时，就在 Cloudflare 面板 Workers Routes 里手动设一下。
 
 DNS 不用动：`exchange.fshark.cloud` 继续是指向 Tunnel 的 CNAME。LinuxDO 和 LDC 的回调地址也不用改。
 
