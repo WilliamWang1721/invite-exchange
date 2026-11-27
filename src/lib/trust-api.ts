@@ -147,6 +147,15 @@ export const trustApi = {
     run: () => send<{ refunded: number; failed: number; held: number; recomputed: number }>('/admin/trust/run'),
     reviews: (page?: Page) =>
       request<{ reviews: AdminReview[] } & Paged>(`/admin/trust/reviews?${pageQs(page).slice(1)}`),
+    // 补认付了钱、但回调没被认下的押金单（接力押金和信用押金）；dry_run 只列出不改
+    reconcile: (dry_run = false) =>
+      send<{
+        checked: number
+        settled: number
+        users: number
+        paid_cents: number
+        found: { kind: 'deposit' | 'stake'; id: string; username: string; product: string | null; ordered_cents: number; paid_cents: number; mismatch: boolean; created_at: number }[]
+      }>('/admin/deposits/reconcile', { dry_run }),
   },
 }
 

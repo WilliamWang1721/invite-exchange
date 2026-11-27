@@ -25,11 +25,20 @@ const epaySign = (params, secret) =>
 
 // ---------- 假 LINUX DO Credit：只记录退款请求 ----------
 const refundCalls = []
+// 假 LDC 上「已经付了」的单：单号 → LDC 记的金额（用来测补认漏单）
+const ldcPaid = new Map()
 const mock = http.createServer((req, res) => {
   let body = ''
   req.on('data', (d) => (body += d))
   req.on('end', () => {
     const send = (obj) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(obj))
+    if (req.url.startsWith('/epay/api.php?') && req.method === 'GET') {
+      const p = Object.fromEntries(new URL(req.url, 'http://x').searchParams)
+      if (p.act !== 'order' || p.pid !== 'ldc-test' || p.key !== 'ldc-secret') return send({ code: -1, msg: '凭证不对' })
+      const money = ldcPaid.get(p.out_trade_no)
+      if (!money) return send({ code: -1, msg: '订单不存在' })
+      return send({ code: 1, status: 1, trade_no: `T-${p.out_trade_no}`, out_trade_no: p.out_trade_no, money })
+    }
     if (req.url === '/epay/api.php' && req.method === 'POST') {
       const p = Object.fromEntries(new URLSearchParams(body))
       if (p.act !== 'refund' || p.pid !== 'ldc-test' || p.key !== 'ldc-secret') return send({ code: -1, msg: '凭证不对' })
@@ -323,8 +332,8 @@ try {
     const good = await new Client().devLogin('xt_good')
     await adjust(await idOf(good), 20)
     const gp = (await good.json('/api/products')).data.products.find((x) => x.key === relayKey)
-    assert.equal(gp.deposit_cents, 150)
-    ok('「良好」接力押金减半')
+    assert.equal(gp.deposit_cents, 200)
+    ok('「良好」接力押金减半，向上取整到整 LDC（3 LDC → 2 LDC，不出现 1.5）')
 
     assert.equal((await top.json('/api/trust/reviews')).status, 200)
     assert.equal((await me(top)).effects.can_moderate, true)
@@ -338,6 +347,82 @@ try {
     assert.equal((await bad.json('/api/me')).data.limits.maxClaimsPerDay, 5)
     assert.equal((await boss.json('/api/admin/trust/settings', 'PUT', { enforce: true })).data.enforce, true)
     ok('管理员关掉「等级生效」后，所有人按「普通」对待')
+  }
+
+  console.log('押金金额以下单时为准（线上 bug 回归）')
+  {
+    await boss.json('/api/admin/settings', 'PUT', { relay_enabled: true, relay_deposit_cents: 300, hold_hours: 0 })
+    const mk = await boss.json('/api/admin/products', 'POST', { name: 'TrustFrac', mode: 'single', relay_required: true, deposit_cents: 250 })
+    assert.equal(mk.status, 200, JSON.stringify(mk.data))
+    const fracKey = (await boss.json('/api/products')).data.products.find((p) => p.name === 'TrustFrac').key
+    const sharer = await new Client().devLogin('xt_sharer')
+    const fresh = async (name) => {
+      await sharer.json('/api/codes', 'POST', { product_key: fracKey, codes: `XTF-${name}` })
+      return new Client().devLogin(name)
+    }
+    const order = async (cl) => {
+      const r = await cl.json(`/api/products/${fracKey}/deposit`, 'POST')
+      assert.equal(r.status, 200, JSON.stringify(r.data))
+      return Object.fromEntries(new URL(r.data.url).searchParams)
+    }
+    const myDep = async (cl) => (await cl.json('/api/my/deposits')).data.deposits.find((d) => d.product === 'TrustFrac')
+
+    // LDC 回调金额写成 "2.5"，下单是 "2.50"：同一笔，要认
+    const u1 = await fresh('xt_fmt')
+    const q1 = await order(u1)
+    assert.equal(q1.money, '2.50')
+    assert.equal(await (await notify(q1, { money: '2.5' })).text(), 'success')
+    assert.equal((await myDep(u1)).status, 'paid')
+    const c1 = await u1.json('/api/claim', 'POST', { product_key: fracKey })
+    assert.equal(c1.status, 200, JSON.stringify(c1.data))
+    assert.equal(c1.data.claim.deposit_cents, 250)
+    ok('LDC 回调金额 "2.5" 和下单 "2.50" 算同一笔，付了就能领')
+
+    // 付了押金后信用等级变了：还是用这张已付的单领，不会要求重付或变成白付
+    const u2 = await fresh('xt_lvl')
+    await notify(await order(u2))
+    await adjust(await idOf(u2), 40)
+    assert.equal((await me(u2)).trust.name, '优秀')
+    const c2 = await u2.json('/api/claim', 'POST', { product_key: fracKey })
+    assert.equal(c2.status, 200, JSON.stringify(c2.data))
+    assert.equal(c2.data.claim.deposit_cents, 250)
+    assert.equal((await myDep(u2)).status, 'used')
+    ok('付押金后信用等级变化（比如升到免押金）：照样用这笔押金领，押金跟着接力走、之后照常退')
+
+    // 回调当时没认下、LDC 那边其实收了钱：补认后能领
+    const u4 = await fresh('xt_lost')
+    const q4 = await order(u4)
+    assert.equal((await notify(q4, { sign: 'bad' })).status, 400)
+    ldcPaid.set(q4.out_trade_no, '2.5')
+    const st = await u4.json('/api/trust/stakes', 'POST', { amount_cents: 1000 })
+    ldcPaid.set(Object.fromEntries(new URL(st.data.url).searchParams).out_trade_no, '10')
+    // 金额对不上的：只列出来，不补记
+    const u5 = await fresh('xt_odd')
+    const q5 = await order(u5)
+    assert.equal((await notify(q5, { money: '2.00' })).status, 400)
+    ldcPaid.set(q5.out_trade_no, '2.00')
+    await u4.json('/api/dev/trust/age-orders', 'POST')
+    await u5.json('/api/dev/trust/age-orders', 'POST')
+    assert.equal((await u4.json('/api/admin/deposits/reconcile', 'POST', {})).status, 403)
+    const dry = await boss.json('/api/admin/deposits/reconcile', 'POST', { dry_run: true })
+    assert.equal(dry.status, 200, JSON.stringify(dry.data))
+    assert.equal(dry.data.found.filter((f) => f.username === 'xt_lost' && !f.mismatch).length, 2)
+    assert.equal(dry.data.found.filter((f) => f.username === 'xt_odd' && f.mismatch).length, 1)
+    assert.equal(dry.data.settled, 0)
+    assert.equal(await myDep(u4), undefined)
+    const before = refundCalls.length
+    const fix = await boss.json('/api/admin/deposits/reconcile', 'POST', {})
+    assert.equal(fix.data.settled, 2, JSON.stringify(fix.data))
+    assert.equal(refundCalls.length, before)
+    assert.equal((await myDep(u4)).status, 'paid')
+    assert.equal((await me(u4)).stakes[0].status, 'paid')
+    assert.equal(await myDep(u5), undefined)
+    assert.equal((await u4.json('/api/claim', 'POST', { product_key: fracKey })).status, 200)
+    const again = await boss.json('/api/admin/deposits/reconcile', 'POST', {})
+    assert.deepEqual(again.data.found.map((f) => f.username), ['xt_odd'])
+    ok('付了钱但回调没认下的单：管理员能先列出来，补认后能领码；金额对不上的只列出不补记；不发起任何退款')
+
+    await boss.json('/api/admin/settings', 'PUT', { relay_enabled: false, hold_hours: 24 })
   }
 
   console.log('奖励、假码和协管')

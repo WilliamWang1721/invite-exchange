@@ -40,6 +40,7 @@ import { Hono } from 'hono'
 import type { Context } from 'hono'
 import { createHash } from 'node:crypto'
 import type { AppEnv, Env } from './index'
+import { moneyCents } from './ldc'
 import { pageOf, paged } from './paging'
 
 const DAY = 24 * 60 * 60 * 1000
@@ -253,10 +254,14 @@ export function restrictedMessage(e: TrustEffects, what: 'share' | 'claim') {
 export const scaledLimit = (limit: number, e: TrustEffects) => Math.max(1, Math.floor((limit * e.limit_pct) / 100))
 
 // 按信用等级减免接力押金：良好减半，优秀免押金
+// 减免后向上取整到整 LDC（押金本来是整数时），不让信用减免凭空造出 2.5 这种带小数的金额。
+// 这里只决定「下单时」收多少：下单后的金额存在押金单上，之后付款核对、领码、退款都只认那张单上的数，信用变了也不影响。
 export function withTrustDeposit<T extends { deposit: number | null }>(rules: T, e: TrustEffects): T {
   if (rules.deposit === null || e.deposit_pct >= 100) return rules
-  const d = Math.round((rules.deposit * e.deposit_pct) / 100)
-  return { ...rules, deposit: d > 0 ? d : null }
+  if (e.deposit_pct <= 0) return { ...rules, deposit: null }
+  const raw = (rules.deposit * e.deposit_pct) / 100
+  const d = rules.deposit % 100 === 0 ? Math.ceil(raw / 100) * 100 : Math.round(raw)
+  return { ...rules, deposit: d > 0 ? Math.min(d, rules.deposit) : null }
 }
 
 // 分享者的贡献奖励按信用等级发多少（百分比）
@@ -374,22 +379,31 @@ export async function runTrustJobs(env: Env, limit = 25) {
 
 // LDC 付款回调里 out_trade_no 以 stk- 开头的走这里（签名、商户号、交易状态已经在调用方验过）
 export async function handleStakeNotify(c: Context<AppEnv>, q: Record<string, string>) {
-  const s = await c.env.DB.prepare('SELECT * FROM trust_stakes WHERE id = ?')
+  const s = await c.env.DB.prepare('SELECT id, amount_cents FROM trust_stakes WHERE id = ?')
     .bind(q.out_trade_no ?? '')
-    .first<StakeRow>()
-  if (!s || q.money !== cents(s.amount_cents)) {
+    .first<{ id: string; amount_cents: number }>()
+  // 金额按数值比（"10" 和 "10.00" 是同一笔），以下单时存的为准
+  if (!s || moneyCents(q.money) !== s.amount_cents) {
     console.warn('ldc notify rejected: stake', q.out_trade_no)
     return c.text('fail', 400)
   }
+  await settleStake(c.env, s.id, q.trade_no ?? null)
+  return c.text('success')
+}
+
+// 信用押金付款成功：记为已付，5 天后到期（金额已经由调用方核对过）
+export async function settleStake(env: Env, id: string, tradeNo: string | null) {
+  const s = await env.DB.prepare('SELECT user_id FROM trust_stakes WHERE id = ?').bind(id).first<{ user_id: number }>()
+  if (!s) return false
   const t = Date.now()
-  await c.env.DB.batch([
-    c.env.DB.prepare(
+  const [r] = await env.DB.batch([
+    env.DB.prepare(
       `UPDATE trust_stakes SET status = 'paid', trade_no = ?, paid_at = ?, release_at = ?, updated_at = ?
         WHERE id = ? AND status = 'pending'`,
-    ).bind(q.trade_no ?? null, t, t + STAKE_PERIOD_MS, t, s.id),
-    c.env.DB.prepare('UPDATE users SET xt_at = NULL WHERE id = ?').bind(s.user_id),
+    ).bind(tradeNo, t, t + STAKE_PERIOD_MS, t, id),
+    env.DB.prepare('UPDATE users SET xt_at = NULL WHERE id = ?').bind(s.user_id),
   ])
-  return c.text('success')
+  return (r?.meta.changes ?? 0) > 0
 }
 
 // ---------- 用户接口 /api/trust ----------
@@ -694,6 +708,19 @@ trustDev.post('/age-stakes', async (c) => {
     .bind(Date.now() - 1000, STAKE_PERIOD_MS, user.id)
     .run()
   return c.json({ aged: r.meta.changes })
+})
+
+// 把我还没付的押金单（接力押金、信用押金）的下单时间往前挪 10 分钟，测补认漏单
+trustDev.post('/age-orders', async (c) => {
+  if (c.env.DEV_LOGIN !== '1') return c.notFound()
+  const user = c.get('user')
+  if (!user) return fail(c, 401, 'login_required', '请先登录')
+  const ms = 10 * 60 * 1000
+  const [a, b] = await c.env.DB.batch([
+    c.env.DB.prepare("UPDATE relay_deposits SET created_at = created_at - ? WHERE user_id = ? AND status = 'pending'").bind(ms, user.id),
+    c.env.DB.prepare("UPDATE trust_stakes SET created_at = created_at - ? WHERE user_id = ? AND status = 'pending'").bind(ms, user.id),
+  ])
+  return c.json({ aged: (a?.meta.changes ?? 0) + (b?.meta.changes ?? 0) })
 })
 
 // 把我领的接力码的领取时间往前挪 hours 小时，测补码时效
