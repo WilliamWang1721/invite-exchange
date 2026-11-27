@@ -18,7 +18,7 @@ async (page) => {
     const path = new URL(route.request().url()).pathname
     const bodies = {
       '/api/me': { user: loggedIn ? user : null, limits: { minTrustLevel: 1, maxClaimsPerDay: 5, maxSharesPerDay: 30 }, test_login: true },
-      '/api/products': { products: [product], totals: { available: 12, claimed: 34, sharers: 2 } },
+      '/api/products': { products: [product], totals: { available: 12, claimed: 34, sharers: 2, users: 1234, rewarded_cents: loggedIn ? 10000 : 0 } },
       '/api/my/prefs': { onboarded: true, show_on_leaderboard: false, accept_tips: false, tip_url: null },
       '/api/my/shared': {
         codes: [{ id: 'code', product: product.name, code: 'https://example.com/' + 'x'.repeat(200), mode: 'multi', max_uses: 10, used: 1, status: 'available' }],
@@ -62,6 +62,7 @@ async (page) => {
         await page.goto(origin)
         await page.getByRole('button', { name: signedIn ? '用户菜单' : '用 Passkey 登录', exact: true }).waitFor()
         await page.getByText(product.name, { exact: true }).first().waitFor()
+        await page.locator('[data-slot="card"]').filter({ hasText: '注册用户' }).getByText('1234', { exact: true }).waitFor()
         check(await page.evaluate(() => document.documentElement.classList.contains('dark')) === (colorScheme === 'dark'), 'System theme did not update')
         check(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme) === colorScheme, 'Native controls use the wrong color scheme')
         await fit(`square ${width} ${colorScheme} ${signedIn}`)

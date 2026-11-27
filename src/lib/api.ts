@@ -83,6 +83,7 @@ export type Totals = {
   available: number | null
   claimed: number | null
   sharers: number | null
+  users: number | null
   rewarded_cents: number | null
 }
 

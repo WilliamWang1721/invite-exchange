@@ -147,6 +147,8 @@ class Client {
 }
 
 try {
+  assert.equal((await new Client().json('/api/products')).data.totals.users, 0)
+  ok('没有注册用户时，广场注册用户数为 0')
   console.log('LinuxDO OAuth')
   {
     const c = new Client()
@@ -193,6 +195,21 @@ try {
   const boss = await new Client().devLogin('admin')
   // 这套测原来的分享、领取、押金规则，先关掉信用等级；信用机制在 test/trust.api.test.mjs 里测
   assert.equal((await boss.json('/api/admin/trust/settings', 'PUT', { enforce: false })).status, 200)
+
+  console.log('注册用户统计')
+  {
+    const count = async (client = new Client()) => (await client.json('/api/products')).data.totals.users
+    const before = await count()
+    assert.equal(before, 5)
+    const newcomer = await new Client().devLogin('registered_count')
+    await newcomer.json('/api/auth/logout', 'POST')
+    assert.equal(await count(), before + 1)
+    await newcomer.devLogin('registered_count')
+    await newcomer.json('/api/auth/logout', 'POST')
+    assert.equal(await count(), before + 1)
+    assert.equal(await count(boss), before + 1)
+    ok('新用户计数增加，重复登录不重复计数；登录和未登录都能看到')
+  }
 
   console.log('管理员和产品')
   {
@@ -669,6 +686,7 @@ try {
   console.log('测试账号')
   {
     const anon = new Client()
+    const usersBefore = (await anon.json('/api/products')).data.totals.users
     assert.equal((await anon.json('/api/me')).data.test_login, true)
     const bad = await anon.json('/api/auth/test-login', 'POST', { password: 'nope' })
     assert.equal(bad.status, 403)
@@ -688,6 +706,8 @@ try {
     const me = (await ta.json('/api/me')).data.user
     assert.equal(me.username, '测试用户')
     assert.equal(me.is_admin, false)
+    assert.equal((await anon.json('/api/products')).data.totals.users, usersBefore)
+    ok('内置测试账号不计入注册用户数')
     ok('测试账号只有一个普通用户，进不了管理页')
 
     const users = (await boss.json('/api/admin/users')).data.users

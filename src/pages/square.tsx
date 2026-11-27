@@ -167,10 +167,11 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
         </p>
       </section>
 
-      <section className={`grid gap-3 ${totals?.rewarded_cents ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'}`}>
+      <section className={`grid grid-cols-2 gap-3 ${totals?.rewarded_cents ? 'sm:grid-cols-5' : 'sm:grid-cols-4'}`}>
         <Stat label="池中可领" value={totals?.available} />
         <Stat label="已送出" value={totals?.claimed} />
         <Stat label="分享者" value={totals?.sharers} />
+        <Stat label="注册用户" value={totals?.users} />
         {totals?.rewarded_cents ? <Stat label="已奖励 LDC" value={ldc(totals.rewarded_cents)} /> : null}
       </section>
 

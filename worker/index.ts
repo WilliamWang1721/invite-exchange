@@ -1035,6 +1035,7 @@ async function loadPublicProducts(db: D1Database, anon = false): Promise<PublicP
                          WHERE c.status <> 'withdrawn' AND p.login_required = 0)`
                     : `(SELECT COUNT(DISTINCT sharer_id) FROM codes WHERE status <> 'withdrawn')`
                 } AS sharers,
+                (SELECT COUNT(*) FROM users WHERE linuxdo_id > 0) AS users,
                 (SELECT COALESCE(SUM(amount_cents), 0) FROM payouts WHERE status = 'sent') AS rewarded_cents`,
       )
       .first(),
