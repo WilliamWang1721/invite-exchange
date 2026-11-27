@@ -242,6 +242,40 @@ try {
     ok('网页版登录的是别的账号：不跳付款，提示用同一个账号')
   }
 
+  // 贡献者直付：沿用微应用审核过的固定跳转地址，不轮询或伪报到账
+  {
+    const uid = (await rpc(tok(), 'GET', '/me')).data.user.id
+    const contributor = (await rpc(token(770002), 'GET', '/me')).data.user.id
+    const t = Date.now()
+    await d1(`INSERT INTO codes (id, sharer_id, product_key, code, created_at)
+      SELECT 'code-mapp-tip', ${contributor}, product_key, 'MAPP-TIP', ${t} FROM codes LIMIT 1;
+      INSERT INTO claims (id, code_id, product_key, sharer_id, user_id, code, claimed_at)
+      SELECT 'claim-mapp-tip', id, product_key, sharer_id, ${uid}, code, ${t} FROM codes WHERE id = 'code-mapp-tip';`)
+    const tipUrl = 'https://credit.linux.do/paying/online?token=mapp-contributor'
+    const pref = await rpc(token(770002), 'POST', '/my/prefs', { accept_tips: true, tip_url: tipUrl })
+    assert.equal(pref.status, 200, JSON.stringify(pref.data))
+    const r = await rpc(tok(), 'POST', '/tips', { target: 'sharer', claim_id: 'claim-mapp-tip' })
+    assert.equal(r.status, 200, JSON.stringify(r.data))
+    assert.equal(r.data.direct, true)
+    assert.equal(r.data.url, null)
+    assert.equal(r.data.pay_on_site, `${AUD}/api/mapp/pay`)
+    assert.equal((await rpc(tok(), 'GET', `/mapp/pay-status?id=${r.data.id}`)).status, 404)
+
+    const web = new Jar()
+    let login = await web.get('/api/auth/login')
+    const state = new URL(login.headers.get('location')).searchParams.get('state')
+    await web.get(`/api/auth/callback?code=abc&state=${state}`)
+    let pay = await web.get('/api/mapp/pay')
+    assert.equal(pay.status, 302)
+    assert.equal(pay.headers.get('location'), tipUrl)
+    await rpc(token(770002), 'POST', '/my/prefs', { accept_tips: false })
+    pay = await web.get('/api/mapp/pay')
+    assert.equal(pay.status, 200)
+    assert.match(await pay.text(), /未开启接受打赏/)
+    assert.equal((await rpc(tok(), 'POST', '/tips', { target: 'sharer', claim_id: 'claim-mapp-tip' })).data.error, 'tips_disabled')
+    ok('贡献者直付用固定网页版跳转，不确认到账；关闭后旧跳转也不能继续打赏')
+  }
+
   // 私信提醒
   {
     const bad = await rpc(tok(), 'POST', '/mapp/notify', { token: 'x', deliveryUrl: 'https://evil.example/mini-app-api/notification-deliveries' })
@@ -283,7 +317,8 @@ try {
   console.log(`\n微应用入口：${passed} 项通过`)
 } finally {
   try {
-    await d1(`DELETE FROM relay_queue_offers WHERE id = 'off-mapp-test'; DELETE FROM relay_deposits WHERE id = 'dep-mapp-test';`)
+    await d1(`DELETE FROM relay_queue_offers WHERE id = 'off-mapp-test'; DELETE FROM relay_deposits WHERE id = 'dep-mapp-test';
+      DELETE FROM claims WHERE id = 'claim-mapp-tip'; DELETE FROM codes WHERE id = 'code-mapp-tip';`)
   } catch {
     // 没造成就算了
   }

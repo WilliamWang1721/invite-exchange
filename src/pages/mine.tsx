@@ -25,6 +25,7 @@ import { CopyButton } from '@/components/copy-button'
 import { RedeemCountdown } from '@/components/redeem-countdown'
 import { ReportDialog } from '@/components/report-dialog'
 import { TipDialog, type TipClaim } from '@/components/tip-dialog'
+import { TipSettings } from '@/components/tip-settings'
 import { RequestProductDialog } from '@/components/request-product-dialog'
 import {
   api,
@@ -203,6 +204,8 @@ export function MinePage({ user, version, onChanged }: Props) {
           ) : null}
         </div>
 
+        {user.linuxdo_id > 0 ? <TipSettings key={user.id} /> : null}
+
         <Card>
           <CardHeader>
             <CardTitle>分享记录</CardTitle>
@@ -352,14 +355,14 @@ export function MinePage({ user, version, onChanged }: Props) {
                         <Heart className={c.thanked_at ? 'fill-foreground' : undefined} />
                         {c.thanked_at ? '已感谢' : '感谢'}
                       </Button>
-                      {!c.void_at ? (
+                      {!c.void_at && Boolean(c.sharer_accepts_tips) ? (
                         <Button
                           variant="outline"
                           size="sm"
                           onClick={() => setTipFor({ id: c.id, product: c.product, sharer_username: c.sharer_username })}
                         >
                           <Coins />
-                          打赏
+                          打赏贡献者
                         </Button>
                       ) : null}
                       {!c.void_at && (!c.report_status || (c.report_status === 'open' && returnable(c))) ? (

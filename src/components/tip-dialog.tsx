@@ -23,7 +23,7 @@ const QUICK = ['1', '5', '10', '50']
 export type TipClaim = { id: string; product: string; sharer_username: string }
 
 // 感谢打赏：领到码以后可以打赏给分享者（贡献者）或服务商（站长）；主页底部只打赏服务商。
-// 付款在 LINUX DO Credit 完成；打赏给分享者的 LDC 先付到站长商户，再由本站原样转给 TA。
+// 贡献者使用自己的 LDC 收款链接；服务商使用本站商户。
 export function TipDialog({
   open,
   claim,
@@ -58,13 +58,13 @@ export function TipDialog({
           : null
 
   const submit = async () => {
-    if (invalid) return
+    if (target === 'platform' && invalid) return
     setBusy(true)
     try {
       const r = await communityApi.tip({
         target,
         claim_id: target === 'sharer' ? claim?.id : undefined,
-        amount: amount.trim(),
+        amount: target === 'platform' ? amount.trim() : undefined,
       })
       await goPay(r)
       if (MAPP) {
@@ -83,7 +83,9 @@ export function TipDialog({
         <DialogHeader>
           <DialogTitle>感谢打赏</DialogTitle>
           <DialogDescription>
-            打赏全凭心意，金额自己填，最少 {TIP_MIN} LDC。付款在 LINUX DO Credit 完成，付完会回到这里。
+            {target === 'sharer'
+              ? `直接打赏给贡献者 ${claim?.sharer_username}，付款在 LINUX DO Credit 完成。`
+              : `打赏全凭心意，金额自己填，最少 ${TIP_MIN} LDC。付款在 LINUX DO Credit 完成，付完会回到这里。`}
           </DialogDescription>
         </DialogHeader>
 
@@ -117,7 +119,7 @@ export function TipDialog({
               </div>
             ) : null}
 
-            <div className="flex flex-col gap-2">
+            {target === 'platform' ? <div className="flex flex-col gap-2">
               <Label htmlFor="tip-amount">金额（LDC）</Label>
               <Input
                 id="tip-amount"
@@ -140,11 +142,11 @@ export function TipDialog({
                 ))}
               </div>
               {invalid ? <p className="text-sm text-destructive">{invalid}</p> : null}
-            </div>
+            </div> : null}
 
             <p className="text-xs text-muted-foreground">
               {target === 'sharer'
-                ? `LDC 先付到本站的商户账户，付款成功后本站把同样金额原样转给 ${claim?.sharer_username}，不抽成。`
+                ? `积分直接进入 ${claim?.sharer_username} 的 LDC 收款账户，不经过本站。金额以对方收款页为准，本站无法确认付款状态。`
                 : '这笔 LDC 直接付给本站作者，用来维持服务器和继续开发。'}
             </p>
           </div>
@@ -155,9 +157,9 @@ export function TipDialog({
             算了
           </Button>
           {loggedIn ? (
-            <Button onClick={submit} disabled={busy || Boolean(invalid)}>
+            <Button onClick={submit} disabled={busy || (target === 'platform' && Boolean(invalid))}>
               <Coins />
-              {busy ? '正在跳转…' : `去付 ${invalid ? '' : `${amount.trim()} `}LDC`}
+              {busy ? '正在跳转…' : target === 'sharer' ? '去 LDC 打赏贡献者' : `去付 ${invalid ? '' : `${amount.trim()} `}LDC`}
             </Button>
           ) : null}
         </DialogFooter>

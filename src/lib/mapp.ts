@@ -76,7 +76,7 @@ export async function mappRequest(path: string, init?: RequestInit): Promise<{ s
 
 // ---------- 付款：跳出微应用到网页版付，付完回来自动刷新 ----------
 
-type PayResult = { url?: string | null; pay_on_site?: string; id: string }
+type PayResult = { url?: string | null; pay_on_site?: string; id: string; direct?: boolean }
 
 /** 接口回来的付款结果：网页版直接跳 LDC；微应用里打开网页版固定地址，然后等到账 */
 export async function goPay(r: PayResult) {
@@ -89,6 +89,10 @@ export async function goPay(r: PayResult) {
   } catch (e) {
     const t = errorText(e)
     if (t) toast.error(t)
+    return
+  }
+  if (r.direct) {
+    toast('请在新打开的 LDC 页面向贡献者打赏，本站不确认这笔付款', { duration: 10000 })
     return
   }
   toast('在新打开的网页里完成付款，付好回到这里会自动刷新', { duration: 10000 })

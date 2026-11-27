@@ -229,7 +229,7 @@ export const API_OPS: ApiOp[] = [
     description: '从池子里领一个别人分享的码。接力产品要先付押金（没付返回 402 deposit_required，先调 POST /products/{key}/deposit）。受最低信任等级、每人每产品一个、24 小时领取上限和 Exchange Trust 限制；没领到时返回原因（empty、only_own、claim_limit、already_claimed 等）。',
     auth: 'user',
     body: [{ name: 'product_key', type: 'string', required: true, description: '产品 key' }],
-    returns: '返回 claim（id、code、claimed_at、redeem_by 建议兑换截止时间、note、product、mode、code_uses、sharer_username、deposit_cents）。',
+    returns: '返回 claim（id、code、claimed_at、redeem_by 建议兑换截止时间、note、product、mode、code_uses、sharer_username、sharer_accepts_tips 是否接受打赏 0/1、deposit_cents）。',
   },
   {
     method: 'post',
@@ -270,7 +270,7 @@ export const API_OPS: ApiOp[] = [
     description: '排队排到后系统会留一个码（见 GET /my/queue 的 offers），在时限内调用这里领取；超时或码被撤下返回 409。',
     auth: 'user',
     params: [path('id', '留码 id（offers[].id）')],
-    returns: '返回 claim（id、code、claimed_at、redeem_by、note、product、mode、sharer_username、queued）和 redeem_extra_minutes。',
+    returns: '返回 claim（id、code、claimed_at、redeem_by、note、product、mode、sharer_username、sharer_accepts_tips 是否接受打赏 0/1、queued）和 redeem_extra_minutes。',
   },
 
   // ===== 押金 =====
@@ -305,7 +305,7 @@ export const API_OPS: ApiOp[] = [
     tag: '我的',
     summary: '我领到的码',
     auth: 'user',
-    returns: '返回 claims（最多 500 条：id、product_key、product、mode、code、note、claimed_at、redeem_by、thanked_at、void_at、sharer_username、report_status、self_returned、deposit_id、deposit_status、deposit_cents、relayed、refund_due_at）。',
+    returns: '返回 claims（最多 500 条：id、product_key、product、mode、code、note、claimed_at、redeem_by、thanked_at、void_at、sharer_username、sharer_accepts_tips 是否接受打赏 0/1、report_status、self_returned、deposit_id、deposit_status、deposit_cents、relayed、refund_due_at）。',
   },
   {
     method: 'get',
@@ -331,7 +331,7 @@ export const API_OPS: ApiOp[] = [
     tag: '我的',
     summary: '我的偏好',
     auth: 'user',
-    returns: '返回 onboarded（新手引导看过没）和 show_on_leaderboard（是否在排行榜展示）。',
+    returns: '返回 onboarded（新手引导看过没）、show_on_leaderboard（是否在排行榜展示）、accept_tips（是否接受打赏，默认 false）和 tip_url（自己的 LDC 在线收款链接）。',
   },
   {
     method: 'post',
@@ -342,8 +342,10 @@ export const API_OPS: ApiOp[] = [
     body: [
       { name: 'onboarded', type: 'boolean', description: '传 true 标记新手引导已看过（不能改回）' },
       { name: 'show_on_leaderboard', type: 'boolean', description: '是否在贡献排行榜展示我' },
+      { name: 'accept_tips', type: 'boolean', description: '是否接受贡献者打赏；开启前必须填写自己的 LDC 收款链接，仅 LinuxDO 账号可开启' },
+      { name: 'tip_url', type: 'string', description: 'LDC 在线收款链接：https://credit.linux.do/paying/online?token=…；不接受其他域名或路径' },
     ],
-    returns: '返回修改后的 onboarded 和 show_on_leaderboard。',
+    returns: '返回修改后的 onboarded、show_on_leaderboard、accept_tips 和 tip_url。',
   },
   {
     method: 'get',
@@ -387,15 +389,15 @@ export const API_OPS: ApiOp[] = [
     path: '/tips',
     tag: '社区',
     summary: '发起感谢打赏',
-    description: '生成 LINUX DO Credit 付款链接，用户自己打开付款。打赏给贡献者（sharer）时只能打赏自己领到的码的分享者，付款后由站点转交；打赏给服务商（platform）留在站点。24 小时内最多 10 张没付的单。',
+    description: '用户自己打开 LDC 链接付款。贡献者（sharer）须已开启接受打赏，且只能打赏自己有效领取记录的分享者：直接返回贡献者收款链接，金额由其 LDC 收款页决定，不经本站、不建收款单也不确认付款状态。服务商（platform）使用本站商户收款，24 小时内最多 10 张没付的单。',
     auth: 'user',
     createsPayment: true,
     body: [
       { name: 'target', type: 'string', required: true, enum: ['sharer', 'platform'], description: '打赏对象：sharer = 码的分享者，platform = 服务商' },
       { name: 'claim_id', type: 'string', description: 'target = sharer 时必填：我的领取记录 id' },
-      { name: 'amount', type: 'string', required: true, description: '金额，单位 LDC（不是分），最多两位小数，1–10000；也可以传数字' },
+      { name: 'amount', type: 'string', description: 'target = platform 时必填：金额，单位 LDC（不是分），最多两位小数，1–10000；也可以传数字。sharer 不使用此字段' },
     ],
-    returns: '返回 url（LDC 付款页地址）、id（打赏单号 tip-…）和 amount_cents。',
+    returns: '服务商返回 url、id（tip-…）、amount_cents；贡献者返回 url、id（direct-tip-…）、direct: true，不能用此 id 查询付款状态。',
   },
   {
     method: 'get',
