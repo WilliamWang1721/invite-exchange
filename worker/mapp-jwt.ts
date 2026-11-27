@@ -3,13 +3,16 @@
 // 这样 Cloudflare Workers 和 oracle 上的 Node 都能跑。验不过一律抛 MappAuthError，不区分原因。
 
 export class MappAuthError extends Error {
-  constructor() {
-    super('Invalid platform request')
+  /** 哪一项没对上（只用于日志和排查，不含令牌内容） */
+  reason: string
+  constructor(reason = 'invalid') {
+    super(`Invalid platform request: ${reason}`)
+    this.reason = reason
   }
 }
 
-const bad = (): never => {
-  throw new MappAuthError()
+const bad = (reason = 'invalid'): never => {
+  throw new MappAuthError(reason)
 }
 
 export type MappJwk = { kty: string; crv: string; alg?: string; use?: string; kid?: string; x: string; y: string; d?: string }
@@ -102,32 +105,32 @@ export type VerifyOptions = {
 }
 
 export async function verifyMappRequest(o: VerifyOptions): Promise<MappClaims> {
-  if (typeof o.authorization !== 'string' || o.authorization.length > 131079 || !o.authorization.startsWith('Bearer ')) bad()
+  if (typeof o.authorization !== 'string' || o.authorization.length > 131079 || !o.authorization.startsWith('Bearer ')) bad('format')
   const parts = o.authorization.slice(7).split('.')
-  if (parts.length !== 3) bad()
+  if (parts.length !== 3) bad('format')
   const header = jsonPart(parts[0])
   const p = jsonPart(parts[1])
-  if (header.alg !== 'ES256' || header.typ !== 'mini-app-access+jwt' || 'jku' in header || 'jwk' in header || 'x5u' in header || 'crit' in header) bad()
-  if (typeof header.kid !== 'string' || !header.kid) bad()
+  if (header.alg !== 'ES256' || header.typ !== 'mini-app-access+jwt' || 'jku' in header || 'jwk' in header || 'x5u' in header || 'crit' in header) bad('header')
+  if (typeof header.kid !== 'string' || !header.kid) bad('header')
   const key = await o.keyFor(header.kid as string)
-  if (!key) bad()
+  if (!key) bad('kid')
   const sig = b64urlBytes(parts[2])
-  if (sig.length !== 64) bad()
+  if (sig.length !== 64) bad('signature')
   const ok = await crypto.subtle.verify(
     { name: 'ECDSA', hash: 'SHA-256' },
     key!,
     sig,
     new TextEncoder().encode(`${parts[0]}.${parts[1]}`),
   )
-  if (!ok) bad()
+  if (!ok) bad('signature')
 
   const t = Math.floor(o.now ?? Date.now() / 1000)
   const ints = [p.iat, p.nbf, p.exp].every((v) => Number.isSafeInteger(v))
+  if (p.iss !== o.issuer) bad('iss')
+  if (p.aud !== o.audience) bad('aud')
+  if (p.app_id !== o.appId) bad('app_id')
+  if (!o.channels.includes(p.channel as 'production')) bad('channel')
   if (
-    p.iss !== o.issuer ||
-    p.aud !== o.audience ||
-    p.app_id !== o.appId ||
-    !o.channels.includes(p.channel as 'production') ||
     typeof p.sub !== 'string' ||
     !/^[1-9][0-9]{0,19}$/.test(p.sub) ||
     (Object.hasOwn(p, 'trust_level') &&
@@ -139,25 +142,26 @@ export async function verifyMappRequest(o: VerifyOptions): Promise<MappClaims> {
     p.scopes[0] !== 'network.request' ||
     !ints
   ) {
-    bad()
+    bad('claims')
   }
   const iat = p.iat as number
   const nbf = p.nbf as number
   const exp = p.exp as number
-  if (exp <= iat || exp - iat > 900 || iat > t + 5 || nbf > t + 5 || nbf > iat || iat - nbf > 5 || exp <= t) bad()
-  if (typeof p.jti !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(p.jti)) bad()
-  if (p.htm !== o.method.toUpperCase() || typeof p.htu !== 'string') bad()
+  if (exp <= iat || exp - iat > 900 || nbf > iat || iat - nbf > 5) bad('claims')
+  if (iat > t + 5 || nbf > t + 5 || exp <= t) bad('time')
+  if (typeof p.jti !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(p.jti)) bad('claims')
+  if (p.htm !== o.method.toUpperCase() || typeof p.htu !== 'string') bad('htm')
   // 我们的端点都没有动态 query，所以令牌里的 htu 必须和实际请求地址完全一样
   const htu = p.htu as string
-  if (htu.length > 16384 || /[^\x21-\x7e]|\\|#/.test(htu)) bad()
+  if (htu.length > 16384 || /[^\x21-\x7e]|\\|#/.test(htu)) bad('htu')
   let a: URL, b: URL
   try {
     a = new URL(htu)
     b = new URL(o.url)
   } catch {
-    return bad()
+    return bad('htu')
   }
-  if (a.protocol !== 'https:' || a.origin !== new URL(o.audience).origin || a.origin !== b.origin) bad()
-  if (a.pathname !== b.pathname || a.search !== b.search) bad()
+  if (a.protocol !== 'https:' || a.origin !== new URL(o.audience).origin || a.origin !== b.origin) bad('htu')
+  if (a.pathname !== b.pathname || a.search !== b.search) bad('htu')
   return p as unknown as MappClaims
 }

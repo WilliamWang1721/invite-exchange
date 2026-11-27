@@ -161,7 +161,7 @@ export default function App() {
       .then((u) => {
         if (tipId && u) showTipResult(tipId)
       })
-      .catch(() => toast.error('连不上服务器'))
+      .catch((e) => toast.error(MAPP && e instanceof Error && e.message ? e.message : '连不上服务器', MAPP ? { duration: 15000 } : undefined))
       .finally(() => setReady(true))
 
     const err = params.get('login_error')
