@@ -1092,6 +1092,8 @@ app.delete('/codes/:id', async (c) => {
     .bind(c.req.param('id'), user.id)
     .run()
   if (!r.meta.changes) return fail(c, 409, 'not_withdrawable', '这个码已被用完或不存在')
+  // 这个码正留给排队的人：留码取消，TA 还在队首，下一个码先给 TA（不算超时没领）
+  await cancelOffers(c.env, 'code', c.req.param('id'), waitUntilOf(c))
   // 用来接力、还没人领的码撤回了：押金要等重新放回码
   await c.env.DB.prepare(
     "UPDATE relay_deposits SET relay_code_id = NULL, updated_at = ? WHERE relay_code_id = ? AND status = 'used'",
@@ -1301,6 +1303,8 @@ async function refundDeposit(env: Env, id: string, from: string[]) {
     .run()
   // 状态已经变了（比如已退回、正在退），不再调 LDC：这就是批量退款不重复退的保证
   if (!lock.meta.changes) return { ok: false as const, skipped: true as const, error: '这笔押金现在不能退' }
+  // 先收回留给这笔押金的码（轮次还回去、给下一位），免得退款失败时留码还能领、之后又被自动重试退一次
+  await cancelOffers(env, 'deposit', id)
   const d = await env.DB.prepare('SELECT * FROM relay_deposits WHERE id = ?').bind(id).first<DepositRow>()
   let error: string | null = null
   try {
@@ -1332,8 +1336,6 @@ async function refundDeposit(env: Env, id: string, from: string[]) {
   )
     .bind(done, done, id)
     .run()
-  // 退了排队押金：给 TA 留着的码放回去，下一位接着排
-  await cancelOffers(env, 'deposit', id)
   return { ok: true as const }
 }
 
@@ -1838,7 +1840,22 @@ async function expireOffers(env: Env, key: string | null, at: number) {
 
 // 预约排队：有人排队时按「即时 : 排队」的比例轮流，轮到排队时把码留给排第一的人，TA 限时点领取。
 // 码放进池子后 10 分钟都没人现领，也直接留给排队的人。at 只在测试里用来模拟时间。
-export async function serveQueue(env: Env, key: string, _waitUntil?: WaitUntil, at = now()) {
+// 同一个产品的排队发码一次只跑一个：并发的请求（轮询、现领、放码）都读同一个轮次，同时跑会一轮发出两个留码
+const queueLocks = new Map<string, Promise<number>>()
+
+export function serveQueue(env: Env, key: string, _waitUntil?: WaitUntil, at = now()): Promise<number> {
+  const prev = queueLocks.get(key) ?? Promise.resolve(0)
+  const run = prev.catch(() => 0).then(() => serveQueueNow(env, key, at))
+  queueLocks.set(key, run)
+  void run
+    .finally(() => {
+      if (queueLocks.get(key) === run) queueLocks.delete(key)
+    })
+    .catch(() => {})
+  return run
+}
+
+async function serveQueueNow(env: Env, key: string, at: number) {
   await expireOffers(env, key, at)
   const qs = await getQueueSettings(env.DB)
   let offered = 0
@@ -2155,6 +2172,12 @@ app.post('/queue-offers/:id/claim', async (c) => {
   if (!o) return fail(c, 404, 'not_found', '没有这个排队码')
   if (o.status === 'expired') return fail(c, 409, 'offer_expired', '超时没领，这个码已经转给下一位了')
   if (o.status !== 'offered') return fail(c, 409, 'offer_closed', '这个排队码已经领过或取消了')
+  const dep = await c.env.DB.prepare('SELECT status FROM relay_deposits WHERE id = ?').bind(o.deposit_id).first<{ status: string }>()
+  if (dep?.status !== 'paid') {
+    // 押金已经在退或用掉了：这次留码作废
+    await cancelOffers(c.env, 'deposit', o.deposit_id, waitUntilOf(c))
+    return fail(c, 409, 'offer_closed', '这笔排队押金已经退回或用掉了，这个码不能再领')
+  }
   const row = await grantCode(c.env, user.id, o.product_key, o.deposit_id, null, waitUntilOf(c), o.code_id)
   if (!row) {
     // 码刚被撤下或确认无效：取消这次留码，TA 还在队首，下一个轮到排队的码先给 TA
@@ -2219,6 +2242,8 @@ app.post('/claim', async (c) => {
   await serveQueue(c.env, key, waitUntilOf(c))
   const row = await grantCode(c.env, user.id, key, deposit?.id ?? null, maxClaims, waitUntilOf(c))
   if (row) {
+    // 排队押金被现领用掉了：还留着给 TA 的码收回，给下一位
+    if (deposit) await cancelOffers(c.env, 'deposit', deposit.id, waitUntilOf(c))
     // 现领成功：有人在排队就记一轮（加排队链的条数），轮次够了把下一个码留给排队的人
     const lanes = await productLanes(c.env.DB, key)
     await c.env.DB.prepare(
@@ -2406,6 +2431,7 @@ app.post('/claims/:id/return', async (c) => {
   if (claim.mode === 'single') {
     // 一次性码：直接作废，不会再发给别人
     await db.batch(invalidateCode(db, claim.code_id, t, null))
+    await cancelOffers(c.env, 'code', claim.code_id, waitUntilOf(c))
   } else {
     // 多人可用码：只作废我这次领取，码本身留给管理员判断；码上没发的奖励先扣下
     await db.batch([
@@ -2752,6 +2778,7 @@ admin.delete('/codes/:id', async (c) => {
     ).bind(t, id),
   ])
   if (!r.meta.changes) return fail(c, 404, 'not_found', '没有这个码')
+  await cancelOffers(c.env, 'code', id, waitUntilOf(c))
   return c.json({ ok: true })
 })
 
@@ -2798,6 +2825,7 @@ admin.post('/reports/:id/resolve', async (c) => {
   const db = c.env.DB
   if (action === 'confirm') {
     await db.batch(invalidateCode(db, report.code_id, t, by))
+    await cancelOffers(c.env, 'code', report.code_id, waitUntilOf(c))
   } else {
     await db.batch([
       db
