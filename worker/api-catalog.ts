@@ -1154,6 +1154,25 @@ export const API_OPS: ApiOp[] = [
     ],
     returns: '返回纯文本 success（已认下）或 fail（HTTP 400），不是 JSON。',
   },
+  {
+    method: 'post',
+    path: '/ldc/notify',
+    tag: '回调',
+    summary: 'LINUX DO Credit 付款成功通知（POST 方式）',
+    description: '和 GET 方式相同，只是参数放在表单正文里（application/x-www-form-urlencoded），正文里的参数和地址栏参数合并后再验签。不要自己调用。',
+    auth: 'none',
+    cookieOnly: true,
+    body: [
+      { name: 'pid', required: true, type: 'string', description: '商户号' },
+      { name: 'out_trade_no', required: true, type: 'string', description: '本站单号（dep- / tip- / stk- 开头）' },
+      { name: 'trade_no', type: 'string', description: 'LDC 订单号' },
+      { name: 'money', required: true, type: 'string', description: '付款金额（LDC）' },
+      { name: 'trade_status', required: true, type: 'string', description: '必须是 TRADE_SUCCESS' },
+      { name: 'sign', required: true, type: 'string', description: 'MD5 签名' },
+      { name: 'sign_type', type: 'string', description: '签名方式（MD5）' },
+    ],
+    returns: '返回纯文本 success（已认下）或 fail（HTTP 400），不是 JSON。',
+  },
 
   // ===== 开发测试 =====
   {

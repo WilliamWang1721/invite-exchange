@@ -13,6 +13,12 @@ for (const f of readdirSync(new URL('../worker/', import.meta.url))) {
   for (const m of src.matchAll(/\b(app|admin|trustApp|trustAdmin|trustDev)\.(get|post|put|patch|delete)\(\s*'([^']+)'/g)) {
     routes.add(`${m[2]} ${MOUNT[m[1]]}${m[3].replace(/:([A-Za-z_]+)/g, '{$1}')}`)
   }
+  // app.on(['GET', 'POST'], '/path', …) 一次注册多个方法
+  for (const m of src.matchAll(/\b(app|admin|trustApp|trustAdmin|trustDev)\.on\(\s*\[([^\]]+)\]\s*,\s*'([^']+)'/g)) {
+    for (const verb of m[2].matchAll(/'([A-Za-z]+)'/g)) {
+      routes.add(`${verb[1].toLowerCase()} ${MOUNT[m[1]]}${m[3].replace(/:([A-Za-z_]+)/g, '{$1}')}`)
+    }
+  }
 }
 // /api/v1 的文档地址本身不进目录
 for (const r of [...routes]) if (r.split(' ')[1].startsWith('/v1')) routes.delete(r)
