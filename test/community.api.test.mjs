@@ -23,10 +23,13 @@ const epaySign = (params, secret) =>
     )
     .digest('hex')
 
-// 假 LINUX DO Credit：只记录转账请求
+// 假 LINUX DO Credit：只记录转账请求，能按单号查单
 const distributes = []
 const seen = new Set()
+const orders = new Map() // out_trade_no → { trade_no, money }
 let failNext = 0
+let loseNext = 0 // 记下这笔但不回应（模拟到账了、回应丢了）
+let queryFailNext = 0
 const mock = http.createServer((req, res) => {
   let body = ''
   req.on('data', (d) => (body += d))
@@ -44,7 +47,24 @@ const mock = http.createServer((req, res) => {
       if (seen.has(b.out_trade_no)) return send(400, { error_msg: '订单号重复' })
       seen.add(b.out_trade_no)
       distributes.push(b)
-      return send(200, { error_msg: '', data: { trade_no: String(7000 + distributes.length) } })
+      const trade_no = String(7000 + distributes.length)
+      orders.set(b.out_trade_no, { trade_no, money: Number(b.amount).toFixed(2) })
+      if (loseNext > 0) {
+        loseNext--
+        return req.socket.destroy()
+      }
+      return send(200, { error_msg: '', data: { trade_no } })
+    }
+    if (req.url.startsWith('/epay/api.php?') && req.method === 'GET') {
+      const q = Object.fromEntries(new URL(req.url, 'http://x').searchParams)
+      if (q.act !== 'order' || q.pid !== 'ldc-test' || q.key !== 'ldc-secret') return send(400, { code: -1, msg: '凭证不对' })
+      if (queryFailNext > 0) {
+        queryFailNext--
+        return send(500, { code: -1, msg: 'LDC 维护中' })
+      }
+      const o = orders.get(q.out_trade_no)
+      if (!o) return send(404, { code: -1, msg: '订单不存在' })
+      return send(200, { code: 1, msg: '查询订单号成功！', trade_no: o.trade_no, out_trade_no: q.out_trade_no, money: o.money, status: 1 })
     }
     res.writeHead(404).end()
   })
@@ -271,6 +291,39 @@ try {
     assert.equal(distributes.length, 2)
     assert.equal((await boss.json(`/api/admin/tips/${s2.data.id}/retry`, 'POST')).data.error, 'not_retryable')
     ok('转交失败时管理员能看到并重试，转好后不能再重试（不会转两次）')
+
+    // 转交其实到账了、回应丢了：当场查单确认，记为已转，不会再转一次
+    loseNext = 1
+    const s3 = await taker.json('/api/tips', 'POST', { target: 'sharer', claim_id: c1.id, amount: 4 })
+    await notifyPaid(s3.data.url)
+    let t3 = (await taker.json(`/api/tips/${s3.data.id}`)).data.tip
+    for (let i = 0; i < 20 && t3.status !== 'forwarded'; i++) {
+      await new Promise((r) => setTimeout(r, 200))
+      t3 = (await taker.json(`/api/tips/${s3.data.id}`)).data.tip
+    }
+    assert.equal(t3.status, 'forwarded')
+    assert.equal(distributes.length, 3)
+    const row3 = (await boss.json('/api/admin/tips')).data.tips.find((x) => x.id === s3.data.id)
+    assert.equal(row3.forward_trade_no, orders.get(`fwd-${s3.data.id}`).trade_no)
+    ok('转交到账但回应丢了：查单确认已到账，记为已转')
+
+    // 回应丢了、当时查单也失败 → 先记失败；重试时 LDC 回重复单 → 查单确认 → 记为已转，钱只转了一次
+    loseNext = 1
+    queryFailNext = 1
+    const s4 = await taker.json('/api/tips', 'POST', { target: 'sharer', claim_id: c1.id, amount: 5 })
+    await notifyPaid(s4.data.url)
+    let t4 = (await taker.json(`/api/tips/${s4.data.id}`)).data.tip
+    for (let i = 0; i < 20 && t4.status !== 'forward_failed'; i++) {
+      await new Promise((r) => setTimeout(r, 200))
+      t4 = (await taker.json(`/api/tips/${s4.data.id}`)).data.tip
+    }
+    assert.equal(t4.status, 'forward_failed')
+    assert.equal(distributes.length, 4)
+    const retry4 = await boss.json(`/api/admin/tips/${s4.data.id}/retry`, 'POST')
+    assert.equal(retry4.data.status, 'forwarded', JSON.stringify(retry4.data))
+    assert.equal(distributes.length, 4)
+    assert.equal(distributes.filter((b) => b.out_trade_no === `fwd-${s4.data.id}`).length, 1)
+    ok('重试时 LDC 回重复单：查单确认已到账就记为已转，不会卡在失败')
 
     // 测试账号收不了 LDC
     const tester = new Client()

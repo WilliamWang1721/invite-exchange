@@ -36,6 +36,7 @@ export type AdminTip = {
   created_at: number
   paid_at: number | null
   forwarded_at: number | null
+  forward_trade_no: string | null
   from_username: string
   from_avatar: string | null
   to_username: string | null

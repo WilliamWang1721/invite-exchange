@@ -3,6 +3,7 @@
 import type { Context, Hono } from 'hono'
 import { createHash } from 'node:crypto'
 import type { AppEnv, Env } from './index'
+import { ldcDistribute } from './ldc'
 
 const now = () => Date.now()
 const DAY = 24 * 60 * 60 * 1000
@@ -13,8 +14,8 @@ export const TIP_MIN_CENTS = 100
 export const TIP_MAX_CENTS = 1_000_000
 /** 24 小时内最多开几张没付的打赏单 */
 const TIP_PENDING_PER_DAY = 10
-/** 转给贡献者失败后自动重试几次（之后等管理员手动重试） */
-const TIP_FORWARD_TRIES = 5
+/** 转给贡献者失败后自动重试几次（之后等管理员手动重试）。第一次转交不算在内，所以最多一共调 1 + 5 次 */
+const TIP_FORWARD_RETRIES = 5
 /** 排行榜缓存（秒）；有人改展示设置时马上清掉 */
 const BOARD_TTL_MS = 30_000
 const BOARD_SIZE = 50
@@ -142,7 +143,7 @@ export async function runTipForwards(env: Env, limit = 25, only?: string[]) {
   const out = { forwarded: 0, failed: 0 }
   if (!ldcConfigured(env)) return out
   const t = now()
-  // 上次转到一半中断的：放回 paid，用同一个单号重发，已经到账的会被 LDC 拒绝
+  // 上次转到一半中断的：放回 paid，用同一个单号重发。已经到账的会被 LDC 拒绝，ldcDistribute 查单确认后记为已转
   await env.DB.prepare("UPDATE tips SET status = 'paid', updated_at = ?1 WHERE status = 'forwarding' AND updated_at < ?2")
     .bind(t, t - 10 * 60 * 1000)
     .run()
@@ -154,16 +155,14 @@ export async function runTipForwards(env: Env, limit = 25, only?: string[]) {
        LEFT JOIN products p ON p.key = y.product_key
       WHERE y.target = 'sharer'
         AND (y.status = 'paid'
-             OR (y.status = 'forward_failed' AND y.attempts < ?1 AND y.updated_at < ?2 - y.attempts * 1800000))
+             OR (y.status = 'forward_failed' AND y.attempts <= ?1 AND y.updated_at < ?2 - y.attempts * 1800000))
         AND (?4 IS NULL OR y.id IN (SELECT value FROM json_each(?4)))
       ORDER BY y.paid_at
       LIMIT ?3`,
   )
-    .bind(only ? 1_000_000 : TIP_FORWARD_TRIES, only ? t + 1e12 : t, limit, only ? JSON.stringify(only) : null)
+    .bind(only ? 1_000_000 : TIP_FORWARD_RETRIES, only ? t + 1e12 : t, limit, only ? JSON.stringify(only) : null)
     .all<{ id: string; amount_cents: number; linuxdo_id: number; username: string; from_username: string; product: string | null }>()
 
-  const base = env.LDC_BASE || 'https://credit.linux.do'
-  const auth = 'Basic ' + btoa(`${env.LDC_CLIENT_ID}:${env.LDC_CLIENT_SECRET}`)
   for (const job of results) {
     const lock = await env.DB.prepare(
       "UPDATE tips SET status = 'forwarding', attempts = attempts + 1, updated_at = ? WHERE id = ? AND status IN ('paid', 'forward_failed')",
@@ -171,27 +170,16 @@ export async function runTipForwards(env: Env, limit = 25, only?: string[]) {
       .bind(now(), job.id)
       .run()
     if (!lock.meta.changes) continue
-    let tradeNo: string | null = null
-    let error: string | null = null
-    try {
-      const res = await fetch(new URL('/lpay/distribute', base), {
-        method: 'POST',
-        headers: { authorization: auth, 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({
-          user_id: job.linuxdo_id,
-          username: job.username,
-          amount: Number(cents(job.amount_cents)),
-          // 付款单号是 tip-…，转交用 fwd-tip-…，两边不撞
-          out_trade_no: `fwd-${job.id}`,
-          remark: `${job.from_username} 打赏了你，感谢你分享的${job.product ? ` ${job.product} ` : ''}邀请码`.slice(0, 100),
-        }),
-      })
-      const data = (await res.json().catch(() => null)) as { error_msg?: string; data?: { trade_no?: string | number } } | null
-      if (res.ok && data?.data?.trade_no !== undefined && !data.error_msg) tradeNo = String(data.data.trade_no)
-      else error = (data?.error_msg || `LDC 返回 ${res.status}`).slice(0, 300)
-    } catch (e) {
-      error = `连不上 LDC：${String(e).slice(0, 200)}`
-    }
+    const r = await ldcDistribute(env, {
+      user_id: job.linuxdo_id,
+      username: job.username,
+      amount_cents: job.amount_cents,
+      // 付款单号是 tip-…，转交用 fwd-tip-…，两边不撞
+      out_trade_no: `fwd-${job.id}`,
+      remark: `${job.from_username} 打赏了你，感谢你分享的${job.product ? ` ${job.product} ` : ''}邀请码`,
+    })
+    const tradeNo = r.tradeNo
+    const error = r.error ?? null
     const done = now()
     if (tradeNo) {
       out.forwarded++
@@ -357,7 +345,7 @@ export function mountCommunity(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
          (SELECT COUNT(*) FROM tips WHERE target = 'sharer' AND status = 'forward_failed') AS failed_count`,
     ).first()
     const { results: tips } = await c.env.DB.prepare(
-      `SELECT y.id, y.target, y.amount_cents, y.status, y.error, y.attempts, y.created_at, y.paid_at, y.forwarded_at,
+      `SELECT y.id, y.target, y.amount_cents, y.status, y.error, y.attempts, y.created_at, y.paid_at, y.forwarded_at, y.forward_trade_no,
               f.username AS from_username, f.avatar_url AS from_avatar, u.username AS to_username, u.avatar_url AS to_avatar,
               p.name AS product
          FROM tips y
