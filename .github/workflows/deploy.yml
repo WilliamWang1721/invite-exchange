@@ -1,0 +1,36 @@
+# 推到 main 或开 PR 时自动跑类型检查、构建和测试。
+# 不再自动部署：数据在 oracle，Workers 只做前门，部署步骤见 deploy/edge.md。
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck:worker
+      - run: npm run build
+      - run: npm test
+      - run: npm run test:edge
+      - run: npm run test:passkey
+      - run: npm run test:format
+      - run: npm run test:lanes

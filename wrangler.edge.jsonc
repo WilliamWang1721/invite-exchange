@@ -1,0 +1,21 @@
+// Workers 前门（edge/index.ts）：exchange.fshark.cloud 的网页由这里直接发，/api/* 转给 oracle。
+// 和 wrangler.jsonc（旧的「整站都在 Workers + D1」配置）是两个不同的 Worker，互不影响。
+// 部署：先 npm run build 生成 dist/client，再 bash scripts/deploy-edge.sh。详见 deploy/edge.md。
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "invite-exchange-edge",
+  "main": "edge/index.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  // 用「路由」而不是「自定义域名」：域名的 DNS 继续指向 oracle 的 Cloudflare Tunnel，
+  // Worker 自己转发 /api 时直接到达 Tunnel；免费额度用完时路由设成 Fail open 就绕过 Worker 直连 oracle。
+  "routes": [{ "pattern": "exchange.fshark.cloud/*", "zone_name": "fshark.cloud" }],
+  "assets": {
+    "directory": "./dist/client",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "observability": { "enabled": true }
+  // 不绑 D1、不设定时任务：数据和定时任务只在 oracle 上
+}

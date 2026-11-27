@@ -1,0 +1,21 @@
+[Unit]
+Description=invite-exchange 邀请码交换站（Node + SQLite）
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=__DIR__/current
+EnvironmentFile=__DIR__/.env
+Environment=APP_ROOT=__DIR__/current
+Environment=DB_FILE=__DIR__/data/invite-exchange.sqlite
+ExecStart=/usr/bin/env node --disable-warning=ExperimentalWarning __DIR__/current/server.mjs
+Restart=always
+RestartSec=3
+# 数据目录之外只读
+ProtectSystem=full
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
