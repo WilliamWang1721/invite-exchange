@@ -41,10 +41,15 @@ function hasSession(req: Request) {
   return new RegExp(`(?:^|;\\s*)${SESSION_COOKIE}=[^;]+`).test(cookie)
 }
 
+/** /api/v1/xxx 和 /api/xxx 是同一个接口（源站会改写），缓存和兜底按 /api/xxx 认 */
+export function apiPathOf(pathname: string) {
+  return pathname.startsWith('/api/v1/') ? '/api' + pathname.slice('/api/v1'.length) : pathname
+}
+
 /** 这个请求能不能用共享缓存；能的话缓存多久（秒） */
 export function cacheTtl(req: Request): number | null {
   if (req.method !== 'GET') return null
-  const { pathname } = new URL(req.url)
+  const pathname = apiPathOf(new URL(req.url).pathname)
   if (/^\/api\/avatars\/[^/]+$/.test(pathname)) return AVATAR_TTL
   // 带会话 Cookie 或 API 令牌（Authorization）的请求结果有个人数据，不能共享
   if (hasSession(req) || req.headers.has('authorization')) return null
@@ -56,6 +61,7 @@ export function cacheTtl(req: Request): number | null {
 
 function cacheKey(url: string | URL, path?: string) {
   const u = new URL(url)
+  u.pathname = apiPathOf(u.pathname)
   if (path) {
     u.pathname = path
     u.search = ''
@@ -156,7 +162,7 @@ async function refreshPublicProducts(url: string, env: EdgeEnv, cache: Cache) {
 
 export async function handleApi(req: Request, env: EdgeEnv, ctx: Ctx, cache: Cache | null = defaultCache()): Promise<Response> {
   const url = new URL(req.url)
-  const isProducts = req.method === 'GET' && url.pathname === '/api/products'
+  const isProducts = req.method === 'GET' && apiPathOf(url.pathname) === '/api/products'
   const ttl = cache ? cacheTtl(req) : null
 
   // 1. 能用共享缓存的先看缓存

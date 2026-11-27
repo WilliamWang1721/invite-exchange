@@ -279,6 +279,19 @@ await t('带 API 令牌（Authorization）的请求：不读也不写共享缓�
   assert.equal((await (await call('/api/products')).json()).who, 'public')
 })
 
+await t('没登录走 /api/v1：和 /api 共用同一份缓存，oracle 挂了也有兜底', async () => {
+  cache.store.clear()
+  const a = await call('/api/products')
+  assert.equal(a.headers.get('x-edge-cache'), 'MISS')
+  const b = await call('/api/v1/products')
+  assert.equal(b.headers.get('x-edge-cache'), 'HIT')
+  assert.equal(hits['/api/v1/products'], undefined)
+  cache.expire('/api/products')
+  mode = 'html530'
+  const c = await call('/api/v1/products')
+  assert.equal(c.headers.get('x-edge-cache'), 'STALE')
+})
+
 await t('非 /api 请求交给静态资源', async () => {
   let seen = ''
   const res = await edge.fetch(new Request(SITE + '/mine'), { ASSETS: { fetch: async (r) => ((seen = r.url), new Response('html')) } }, ctx)
