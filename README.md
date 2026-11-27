@@ -39,7 +39,7 @@
 `npm run build` / `npm run dev` 会先跑 `scripts/ensure-ui.mjs`：缺哪个组件就执行 `npx shadcn add …` 装哪个（需要能访问 ui.shadcn.com）。
 第一次装好后建议把 `src/components/ui/` 提交进仓库，之后构建就不用再联网。
 
-## 部署到 Cloudflare
+## 部署到 Cloudflare（旧方式，留作参考）
 
 ### 1. 在 LinuxDO 建 OAuth 应用
 
@@ -88,19 +88,9 @@ npx wrangler secret put TEST_LOGIN_SECRET
 
 ### 4. 部署
 
-**自动部署（已配好）**：推到 `main` 分支后，GitHub Actions（`.github/workflows/deploy.yml`）会依次跑类型检查、构建、接口测试，全部通过才迁移远端 D1 并 `wrangler deploy`。PR 只跑测试、不部署。也可以在仓库 Actions 页手动触发。
+> 现在的正式部署方式已经换了：数据、登录和定时任务在自己的 Linux 服务器上（见下面「部署到自己的 Linux 服务器」），Cloudflare Workers 只做前门，发网页、缓存公开列表、服务器挂了时兜底（见 `deploy/edge.md`）。`wrangler.jsonc` 只留给本地开发和测试，不再部署，`npm run deploy` 会直接报错。GitHub Actions 只跑测试，不部署。
 
-第一次用之前，要给仓库加一个密钥 `CLOUDFLARE_API_TOKEN`：
-
-1. Cloudflare 控制台 → My Profile → API Tokens → Create Token，选模板 **Edit Cloudflare Workers**。
-2. 在权限里再加一行 **Account → D1 → Edit**；Account Resources 只选你自己的账号，Zone Resources 选 `fshark.cloud`。
-3. 生成后复制令牌，在 Mac 终端运行下面这条，按提示粘贴：
-
-```bash
-gh secret set CLOUDFLARE_API_TOKEN -R WilliamWang1721/invite-exchange
-```
-
-**手动部署**：`npm run deploy`（先构建再 `wrangler deploy`）。
+前门部署：`npm run deploy:edge`（先构建，再 `wrangler deploy -c wrangler.edge.jsonc`）。
 
 ### 5. 绑定自己的域名（国内访问建议做）
 

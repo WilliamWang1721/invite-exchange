@@ -5,9 +5,10 @@
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },
-  // 网站已搬到自己的 Linux 服务器（见 README），exchange.fshark.cloud 走 Cloudflare Tunnel，不再绑在这个 Worker 上
+  // 这份配置现在只用于本地开发（npm run dev）和测试，不再部署：
+  //   - 正式网站：数据和定时任务在 oracle（Node + SQLite，见 README），网页由 Workers 前门发（wrangler.edge.jsonc，见 deploy/edge.md）
+  //   - 不设定时任务、D1 用占位编号：万一有人拿它 wrangler deploy，会直接失败，不会再去读线上 D1 花钱
   "workers_dev": false,
-  "triggers": { "crons": ["0 19 * * *", "*/10 * * * *"] },
   "assets": {
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*"]
@@ -16,7 +17,7 @@
     {
       "binding": "DB",
       "database_name": "invite-exchange",
-      "database_id": "5ed14614-5fbb-4aae-bd96-8cbedface41e",
+      "database_id": "00000000-0000-0000-0000-000000000000",
       "migrations_dir": "migrations"
     }
   ],
