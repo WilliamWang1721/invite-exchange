@@ -1193,6 +1193,48 @@ try {
     ok('多人可用码自己退还：只作废自己这次，码留给管理员判断；退还后不能再领同一个码')
   }
 
+  console.log('凭证设置')
+  {
+    const u = await new Client().devLogin('cred-normal')
+    assert.equal((await u.json('/api/admin/credentials')).status, 403)
+    assert.equal((await u.json('/api/admin/credentials/TEST_LOGIN_SECRET', 'PUT', { value: 'x' })).status, 403)
+    ok('普通用户看不到也改不了凭证')
+
+    const list = await boss.json('/api/admin/credentials')
+    assert.equal(list.status, 200)
+    assert.deepEqual(
+      list.data.credentials.map((x) => x.key),
+      ['LINUXDO_CLIENT_ID', 'LINUXDO_CLIENT_SECRET', 'LDC_CLIENT_ID', 'LDC_CLIENT_SECRET', 'TEST_LOGIN_SECRET'],
+    )
+    const raw = JSON.stringify(list.data)
+    assert.ok(!raw.includes('test-pass') && !raw.includes('test-secret') && !raw.includes('"value"'))
+    assert.equal(list.data.credentials.find((x) => x.key === 'TEST_LOGIN_SECRET').source, 'env')
+    ok('凭证列表只说有没有设，不返回值')
+
+    assert.equal((await boss.json('/api/admin/credentials/NOPE', 'PUT', { value: 'x' })).status, 404)
+    assert.equal((await boss.json('/api/admin/credentials/LDC_CLIENT_ID', 'PUT', { value: '  ' })).data.error, 'empty')
+    assert.equal((await boss.json('/api/admin/credentials/LDC_CLIENT_ID', 'PUT', { value: 'a b' })).data.error, 'bad_value')
+    ok('凭证名不对、空值、带空格都拒绝')
+
+    const put = await boss.json('/api/admin/credentials/TEST_LOGIN_SECRET', 'PUT', { value: ' new-pass-9 ' })
+    assert.equal(put.status, 200)
+    assert.ok(!JSON.stringify(put.data).includes('new-pass-9'))
+    const after = (await boss.json('/api/admin/credentials')).data.credentials.find((x) => x.key === 'TEST_LOGIN_SECRET')
+    assert.equal(after.source, 'admin')
+    assert.ok(after.updated_at)
+    assert.equal((await new Client().json('/api/auth/test-login', 'POST', { password: 'test-pass' })).status, 403)
+    assert.equal((await new Client().json('/api/auth/test-login', 'POST', { password: 'new-pass-9' })).status, 200)
+    ok('后台填的凭证立刻生效，优先于配置文件')
+
+    assert.equal((await boss.json('/api/admin/credentials/TEST_LOGIN_SECRET', 'DELETE')).status, 200)
+    assert.equal(
+      (await boss.json('/api/admin/credentials')).data.credentials.find((x) => x.key === 'TEST_LOGIN_SECRET').source,
+      'env',
+    )
+    assert.equal((await new Client().json('/api/auth/test-login', 'POST', { password: 'test-pass' })).status, 200)
+    ok('清除后台的值后回到配置文件里的')
+  }
+
   console.log(`\n全部通过：${passed} 项`)
 } catch (e) {
   console.error('\n测试失败：', e)

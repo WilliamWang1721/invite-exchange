@@ -379,6 +379,20 @@ export class ApiError extends Error {
   }
 }
 
+export type CredentialKey =
+  | 'LINUXDO_CLIENT_ID'
+  | 'LINUXDO_CLIENT_SECRET'
+  | 'LDC_CLIENT_ID'
+  | 'LDC_CLIENT_SECRET'
+  | 'TEST_LOGIN_SECRET'
+
+export type Credential = {
+  key: CredentialKey
+  /** admin = 在后台填的，env = 服务器环境变量里的，null = 没设 */
+  source: 'admin' | 'env' | null
+  updated_at: number | null
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api${path}`, {
     credentials: 'same-origin',
@@ -427,6 +441,10 @@ export const api = {
   cancelRequest: (id: string) => post<{ ok: true }>(`/product-requests/${id}`, undefined, 'DELETE'),
 
   admin: {
+    credentials: () => request<{ credentials: Credential[] }>('/admin/credentials'),
+    setCredential: (key: CredentialKey, value: string) =>
+      post<{ ok: true }>(`/admin/credentials/${key}`, { value }, 'PUT'),
+    clearCredential: (key: CredentialKey) => post<{ ok: true }>(`/admin/credentials/${key}`, undefined, 'DELETE'),
     products: () => request<{ products: AdminProduct[] }>('/admin/products'),
     createProduct: (b: ProductInput) => post<{ key: string }>('/admin/products', b),
     updateProduct: (key: string, b: Partial<ProductInput>) =>

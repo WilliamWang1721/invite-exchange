@@ -33,7 +33,7 @@ type User = {
   is_admin: boolean
 }
 
-type AppEnv = { Bindings: Env; Variables: { user: User | null } }
+type AppEnv = { Bindings: Env; Variables: { user: User | null; rawEnv: Env } }
 
 const SESSION_COOKIE = 'sid'
 const STATE_COOKIE = 'oauth_state'
@@ -147,6 +147,48 @@ async function getSettings(db: D1Database): Promise<Settings> {
 
 function ldcConfigured(env: Env) {
   return Boolean(env.LDC_CLIENT_ID && env.LDC_CLIENT_SECRET)
+}
+
+// ---------- 凭证（管理员在后台填，存在数据库里，优先于环境变量） ----------
+
+export const CREDENTIAL_KEYS = [
+  'LINUXDO_CLIENT_ID',
+  'LINUXDO_CLIENT_SECRET',
+  'LDC_CLIENT_ID',
+  'LDC_CLIENT_SECRET',
+  'TEST_LOGIN_SECRET',
+] as const
+type CredentialKey = (typeof CREDENTIAL_KEYS)[number]
+const CREDENTIALS_TTL_MS = 30_000
+let credentialCache: { at: number; values: Partial<Record<CredentialKey, string>> } | null = null
+
+async function storedCredentials(db: D1Database) {
+  if (credentialCache && Date.now() - credentialCache.at < CREDENTIALS_TTL_MS) return credentialCache.values
+  const values: Partial<Record<CredentialKey, string>> = {}
+  try {
+    const { results } = await db.prepare('SELECT key, value FROM credentials').all<{ key: string; value: string }>()
+    for (const r of results) if ((CREDENTIAL_KEYS as readonly string[]).includes(r.key)) values[r.key as CredentialKey] = r.value
+  } catch {
+    // 还没跑迁移 0009 时没有这张表，当作没填
+  }
+  credentialCache = { at: Date.now(), values }
+  return values
+}
+
+export async function withCredentials(env: Env): Promise<Env> {
+  const stored = await storedCredentials(env.DB)
+  if (!Object.keys(stored).length) return env
+  return { ...env, ...stored }
+}
+
+app.use('*', async (c, next) => {
+  c.set('rawEnv', c.env)
+  c.env = await withCredentials(c.env)
+  await next()
+})
+
+function rawEnvOf(c: Context<AppEnv>): Env {
+  return c.get('rawEnv') ?? c.env
 }
 
 // ---------- 会话 ----------
@@ -2012,6 +2054,46 @@ admin.use('*', async (c, next) => {
   await next()
 })
 
+// 凭证：只返回设没设、来源和更新时间，不返回值
+admin.get('/credentials', async (c) => {
+  const { results } = await c.env.DB.prepare('SELECT key, updated_at FROM credentials').all<{ key: string; updated_at: number }>()
+  const stored = new Map(results.map((r) => [r.key, r.updated_at]))
+  // c.env 已经合并过数据库里的值，这里要看的是原始环境变量有没有
+  const raw = rawEnvOf(c)
+  return c.json({
+    credentials: CREDENTIAL_KEYS.map((key) => ({
+      key,
+      source: stored.has(key) ? 'admin' : raw[key] ? 'env' : null,
+      updated_at: stored.get(key) ?? null,
+    })),
+  })
+})
+
+admin.put('/credentials/:key', async (c) => {
+  const key = c.req.param('key') as CredentialKey
+  if (!CREDENTIAL_KEYS.includes(key)) return fail(c, 404, 'not_found', '没有这个凭证')
+  const body = await c.req.json<{ value?: unknown }>().catch(() => ({}) as { value?: unknown })
+  const value = typeof body.value === 'string' ? body.value.trim() : ''
+  if (!value) return fail(c, 400, 'empty', '值不能为空')
+  if (value.length > 500 || /\s/.test(value)) return fail(c, 400, 'bad_value', '值里不能有空格或换行，长度不超过 500')
+  await c.env.DB.prepare(
+    `INSERT INTO credentials (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
+  )
+    .bind(key, value, now(), c.get('user')!.id)
+    .run()
+  credentialCache = null
+  return c.json({ ok: true })
+})
+
+admin.delete('/credentials/:key', async (c) => {
+  const key = c.req.param('key') as CredentialKey
+  if (!CREDENTIAL_KEYS.includes(key)) return fail(c, 404, 'not_found', '没有这个凭证')
+  await c.env.DB.prepare('DELETE FROM credentials WHERE key = ?').bind(key).run()
+  credentialCache = null
+  return c.json({ ok: true })
+})
+
 admin.get('/products', async (c) => {
   const { results } = await c.env.DB.prepare(
     `SELECT p.key, p.name, p.mode, p.max_uses, p.max_codes_per_user, p.code_pattern, p.description,
@@ -2528,7 +2610,8 @@ app.onError((err, c) => {
 export default {
   fetch: app.fetch,
   // 每 10 分钟：发到期的 LDC 奖励；每天一次：清理过期会话
-  async scheduled(e: ScheduledController, env: Env) {
+  async scheduled(e: ScheduledController, rawEnv: Env) {
+    const env = await withCredentials(rawEnv)
     if (e.cron === '0 19 * * *') {
       await env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(now()).run()
     }

@@ -33,6 +33,8 @@ import {
   timeAgo,
   timeUntil,
   type AdminCode,
+  type Credential,
+  type CredentialKey,
   type AdminDeposit,
   type DepositStatus,
   type AdminPayout,
@@ -90,6 +92,7 @@ export function AdminPage({ version, onChanged }: { version: number; onChanged: 
         <TabsTrigger value="users">用户</TabsTrigger>
         <TabsTrigger value="ldc">LDC 奖励</TabsTrigger>
         <TabsTrigger value="relay">接力押金</TabsTrigger>
+        <TabsTrigger value="credentials">凭证</TabsTrigger>
       </TabsList>
       <TabsContent value="reports">
         <ReportsPanel version={version} onChanged={onChanged} />
@@ -108,6 +111,9 @@ export function AdminPage({ version, onChanged }: { version: number; onChanged: 
       </TabsContent>
       <TabsContent value="relay">
         <RelayPanel version={version} onChanged={onChanged} />
+      </TabsContent>
+      <TabsContent value="credentials">
+        <CredentialsPanel />
       </TabsContent>
     </Tabs>
   )
@@ -1634,5 +1640,114 @@ function Field({
       <Input id={id} inputMode="decimal" value={value} onChange={(e) => onChange(e.target.value)} />
       <p className="text-xs text-muted-foreground">{hint}</p>
     </div>
+  )
+}
+
+// ---------- 凭证 ----------
+
+const CREDENTIAL_INFO: Record<CredentialKey, { title: string; hint: string; secret: boolean }> = {
+  LINUXDO_CLIENT_ID: { title: 'LinuxDO Client ID', hint: 'LinuxDO 登录用，在 connect.linux.do 你的应用里看', secret: false },
+  LINUXDO_CLIENT_SECRET: { title: 'LinuxDO Client Secret', hint: '和上面是同一个应用', secret: true },
+  LDC_CLIENT_ID: { title: 'LDC 商户 Client ID', hint: 'LINUX DO Credit 商户应用里看，发奖励和收押金用', secret: false },
+  LDC_CLIENT_SECRET: { title: 'LDC 商户 Client Secret', hint: '和上面是同一个商户应用', secret: true },
+  TEST_LOGIN_SECRET: { title: '测试账号密码', hint: '可以不填；不填就没有测试账号入口', secret: true },
+}
+
+function CredentialsPanel() {
+  const [items, setItems] = useState<Credential[] | null>(null)
+  const [drafts, setDrafts] = useState<Partial<Record<CredentialKey, string>>>({})
+  const [busy, setBusy] = useState<CredentialKey | null>(null)
+
+  const load = useCallback(() => {
+    api.admin
+      .credentials()
+      .then((r) => setItems(r.credentials))
+      .catch((e: Error) => toast.error(e.message))
+  }, [])
+  useEffect(load, [load])
+
+  const save = async (key: CredentialKey) => {
+    const value = (drafts[key] ?? '').trim()
+    if (!value) return
+    setBusy(key)
+    try {
+      await api.admin.setCredential(key, value)
+      setDrafts((d) => ({ ...d, [key]: '' }))
+      toast.success(`已保存 ${CREDENTIAL_INFO[key].title}`)
+      load()
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const clear = async (key: CredentialKey) => {
+    setBusy(key)
+    try {
+      await api.admin.clearCredential(key)
+      toast.success(`已清除后台填的 ${CREDENTIAL_INFO[key].title}`)
+      load()
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>凭证</CardTitle>
+        <CardDescription>
+          填 LinuxDO 登录和 LDC 商户的密钥。保存后只存在服务器上，这里不会再显示原值；要改就重新填一次。后台填的优先于服务器配置文件里的。
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-5">
+        {!items ? (
+          <Skeleton className="h-40 w-full" />
+        ) : (
+          items.map((it) => {
+            const info = CREDENTIAL_INFO[it.key]
+            return (
+              <div key={it.key} className="flex flex-col gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Label htmlFor={`cred-${it.key}`}>{info.title}</Label>
+                  {it.source === 'admin' ? (
+                    <Badge>已设置 · {timeAgo(it.updated_at)}</Badge>
+                  ) : it.source === 'env' ? (
+                    <Badge variant="secondary">已设置 · 服务器配置文件</Badge>
+                  ) : (
+                    <Badge variant="outline">没设</Badge>
+                  )}
+                </div>
+                <p className="text-xs text-muted-foreground">{info.hint}</p>
+                <div className="flex gap-2">
+                  <Input
+                    id={`cred-${it.key}`}
+                    type={info.secret ? 'password' : 'text'}
+                    autoComplete="off"
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    placeholder={it.source ? '填新值替换' : '填入'}
+                    value={drafts[it.key] ?? ''}
+                    onChange={(e) => setDrafts((d) => ({ ...d, [it.key]: e.target.value }))}
+                  />
+                  <Button disabled={busy === it.key || !(drafts[it.key] ?? '').trim()} onClick={() => save(it.key)}>
+                    保存
+                  </Button>
+                  {it.source === 'admin' ? (
+                    <Button variant="outline" disabled={busy === it.key} onClick={() => clear(it.key)}>
+                      清除
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+            )
+          })
+        )}
+      </CardContent>
+    </Card>
   )
 }

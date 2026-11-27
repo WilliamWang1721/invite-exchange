@@ -166,6 +166,7 @@ npm test   # 自动起本地 wrangler dev、跑 test/api.test.mjs，跑完关掉
 2. 从 D1 导出数据：`npx wrangler d1 export invite-exchange --remote --output export.sql`。
 3. 把包和导出文件传到服务器，在服务器上：`bash deploy/install.sh 包.tar.gz export.sql`（先把包解开一份拿到 `deploy/install.sh`，或者 `tar -xzf 包.tar.gz deploy/install.sh`）。第一次会导入数据、生成 `~/invite-exchange/.env`、装好 systemd 服务 `invite-exchange` 并启动，网站只监听 `127.0.0.1:8787`。以后更新只要 `bash install.sh 新包.tar.gz`，会先备份数据库再换代码。
 4. 密钥在服务器上自己输入：`~/invite-exchange/set-env.sh LINUXDO_CLIENT_SECRET`（不回显，写进 `.env`，自动重启）。`LINUXDO_CLIENT_ID`、`LDC_CLIENT_ID`、`LDC_CLIENT_SECRET`、`TEST_LOGIN_SECRET` 同理。
+   也可以直接在网站上填：用管理员登录 → 管理 → **凭证**。填的值只存在服务器数据库里，页面不会再显示原值，后台填的优先于 `.env`；点「清除」回到 `.env` 里的值。
 5. 域名：用 Cloudflare Tunnel（`cloudflared`）把 `exchange.fshark.cloud` 指到 `http://127.0.0.1:8787`，服务器不用开端口、不用证书。`.env` 里的 `PUBLIC_ORIGIN` 要是对外地址，登录回调和同源检查靠它。
 
 定时任务（发奖励、退押金、排队发码、清过期会话）由服务端进程自己每 10 分钟跑一次，不需要 crontab。
