@@ -32,8 +32,8 @@ jobs:
       - run: npm test
 
   deploy:
-    # 只有推到 main（或手动触发）才部署；PR 只跑测试
-    if: github.event_name != 'pull_request'
+    # 网站已搬到自己的 Linux 服务器，不再自动部署到 Workers；要部署只能手动触发
+    if: github.event_name == 'workflow_dispatch'
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 15

@@ -5,7 +5,7 @@
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },
-  "routes": [{ "pattern": "exchange.fshark.cloud", "custom_domain": true }],
+  // 网站已搬到自己的 Linux 服务器（见 README），exchange.fshark.cloud 走 Cloudflare Tunnel，不再绑在这个 Worker 上
   "workers_dev": false,
   "triggers": { "crons": ["0 19 * * *", "*/10 * * * *"] },
   "assets": {
