@@ -1,6 +1,6 @@
 // Passkey 登录的接口测试：绑定、登录、改名、删除，以及各种该拒绝的情况。
 // 由 scripts/test-api.sh 和 scripts/test-node.sh 在 api.test.mjs 之后跑（同一个测试库，DEV_LOGIN=1）。
-//   BASE=http://127.0.0.1:8798 node test/passkey-api.test.mjs
+//   BASE=http://127.0.0.1:8798 node test/passkey.api.test.mjs
 import assert from 'node:assert/strict'
 import { FakeAuthenticator } from './passkey-authenticator.mjs'
 

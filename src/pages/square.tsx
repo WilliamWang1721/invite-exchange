@@ -21,6 +21,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { CopyButton } from '@/components/copy-button'
 import { ReportDialog } from '@/components/report-dialog'
 import { ChainDialog } from '@/components/chain-dialog'
+import { TipDialog, type TipClaim } from '@/components/tip-dialog'
 import { prepareQueueAlerts } from '@/lib/queue-alerts'
 import {
   api,
@@ -49,6 +50,7 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare }: Prop
   const [query, setQuery] = useState('')
   const [claiming, setClaiming] = useState<string | null>(null)
   const [claim, setClaim] = useState<NewClaim | null>(null)
+  const [tipFor, setTipFor] = useState<TipClaim | null>(null)
   const [thanked, setThanked] = useState(false)
   const [reporting, setReporting] = useState<NewClaim | null>(null)
   const [requesting, setRequesting] = useState(false)
@@ -348,6 +350,17 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare }: Prop
               <Heart />
               {thanked ? '已感谢' : '感谢分享者'}
             </Button>
+            <Button
+              variant="outline"
+              onClick={() => {
+                if (!claim) return
+                setTipFor({ id: claim.id, product: claim.product, sharer_username: claim.sharer_username })
+                setClaim(null)
+              }}
+            >
+              <Coins />
+              打赏
+            </Button>
             <Button onClick={() => setClaim(null)}>好的</Button>
           </DialogFooter>
         </DialogContent>
@@ -418,6 +431,7 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare }: Prop
       </Dialog>
 
       <ChainDialog product={chainFor} onClose={() => setChainFor(null)} />
+      <TipDialog open={!!tipFor} claim={tipFor} loggedIn={Boolean(user)} onClose={() => setTipFor(null)} />
       <RequestProductDialog open={requesting} initialName={query.trim()} onClose={() => setRequesting(false)} />
     </div>
   )

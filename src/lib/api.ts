@@ -404,7 +404,7 @@ export type Credential = {
   updated_at: number | null
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api${path}`, {
     credentials: 'same-origin',
     ...init,
@@ -417,7 +417,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T
 }
 
-const post = <T>(path: string, body?: unknown, method = 'POST') =>
+export const post = <T>(path: string, body?: unknown, method = 'POST') =>
   request<T>(path, { method, body: body === undefined ? undefined : JSON.stringify(body) })
 
 export const api = {
