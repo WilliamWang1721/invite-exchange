@@ -285,6 +285,9 @@ try {
     assert.equal(list.summary.failed_count, 1)
     assert.equal(list.summary.platform_cents, 100)
     assert.equal(list.summary.forwarded_cents, 250)
+    const tipPage2 = (await boss.json('/api/admin/tips?limit=1&offset=1')).data
+    assert.equal(tipPage2.summary, undefined)
+    assert.equal(tipPage2.tips.length, 1)
     const retry = await boss.json(`/api/admin/tips/${s2.data.id}/retry`, 'POST')
     assert.equal(retry.status, 200, JSON.stringify(retry.data))
     assert.equal(retry.data.status, 'forwarded')

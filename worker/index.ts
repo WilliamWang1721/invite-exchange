@@ -19,6 +19,7 @@ import {
   trustEffects, withTrustDeposit,
 } from './trust'
 import { relayLanes, queueTurn, type Lanes } from './relay-queue'
+import { pageOf, paged } from './paging'
 
 export interface Env {
   DB: D1Database
@@ -2984,6 +2985,15 @@ admin.use('*', async (c, next) => {
   await next()
 })
 
+// 后台标签上的数字：只数个数，不拉列表
+admin.get('/summary', async (c) => {
+  const r = await c.env.DB.prepare(
+    `SELECT (SELECT COUNT(*) FROM reports WHERE status = 'open') AS open_reports,
+            (SELECT COUNT(*) FROM product_requests WHERE status = 'pending') AS pending_requests`,
+  ).first<{ open_reports: number; pending_requests: number }>()
+  return c.json({ open_reports: r?.open_reports ?? 0, pending_requests: r?.pending_requests ?? 0 })
+})
+
 // 凭证：只返回设没设、来源和更新时间，不返回值
 admin.get('/credentials', async (c) => {
   const { results } = await c.env.DB.prepare('SELECT key, updated_at FROM credentials').all<{ key: string; updated_at: number }>()
@@ -3025,6 +3035,13 @@ admin.delete('/credentials/:key', async (c) => {
 })
 
 admin.get('/products', async (c) => {
+  // lite=1：只要产品名（邀请码栏的筛选下拉框用），不算码数、领取数这些统计
+  if (c.req.query('lite') === '1') {
+    const { results } = await c.env.DB.prepare(
+      'SELECT key, name, mode, active FROM products ORDER BY active DESC, created_at DESC',
+    ).all()
+    return c.json({ products: results })
+  }
   const { results } = await c.env.DB.prepare(
     `SELECT p.key, p.name, p.mode, p.max_uses, p.max_codes_per_user, p.code_pattern, p.description,
             p.active, p.created_at, p.share_reward_cents, p.claim_reward_cents, p.relay_required,
@@ -3140,6 +3157,7 @@ admin.patch('/products/:key', async (c) => {
 })
 
 admin.get('/codes', async (c) => {
+  const page = pageOf(c.req)
   const product = c.req.query('product') ?? ''
   const q = (c.req.query('q') ?? '').trim()
   const like = q ? `%${q.replace(/[\\%_]/g, (m) => '\\' + m)}%` : ''
@@ -3149,12 +3167,13 @@ admin.get('/codes', async (c) => {
       WHERE c.status <> 'withdrawn'
         AND (?1 = '' OR c.product_key = ?1)
         AND (?2 = '' OR u.username LIKE ?2 ESCAPE '\\' OR c.code LIKE ?2 ESCAPE '\\')
-      ORDER BY c.created_at DESC
-      LIMIT 500`,
+      ORDER BY c.created_at DESC, c.id
+      LIMIT ?3 OFFSET ?4`,
   )
-    .bind(product, like)
+    .bind(product, like, page.limit + 1, page.offset)
     .all()
-  return c.json({ codes: results })
+  const { rows, has_more, next_offset } = paged(results, page)
+  return c.json({ codes: rows, has_more, next_offset })
 })
 
 // 管理员撤下一个码：没发的奖励一起取消
@@ -3175,6 +3194,7 @@ admin.delete('/codes/:id', async (c) => {
 // ----- 无效反馈 -----
 
 admin.get('/reports', async (c) => {
+  const page = pageOf(c.req)
   const status = c.req.query('status') ?? 'open'
   const { results } = await c.env.DB.prepare(
     `SELECT r.id, r.code_id, r.claim_id, r.reason, r.status, r.self_return, r.created_at, r.resolved_at,
@@ -3192,12 +3212,13 @@ admin.get('/reports', async (c) => {
        JOIN users ru ON ru.id = r.reporter_id
        JOIN users su ON su.id = r.sharer_id
       WHERE ?1 = 'all' OR r.status = ?1
-      ORDER BY r.created_at DESC
-      LIMIT 500`,
+      ORDER BY r.created_at DESC, r.id
+      LIMIT ?2 OFFSET ?3`,
   )
-    .bind(status)
+    .bind(status, page.limit + 1, page.offset)
     .all()
-  return c.json({ reports: results })
+  const { rows, has_more, next_offset } = paged(results, page)
+  return c.json({ reports: rows, has_more, next_offset })
 })
 
 // confirm：码确实不能用 → 撤下这个码、取消它没发的奖励、作废反馈人的领取（他们可以再领一个）
@@ -3249,10 +3270,12 @@ async function payoutStats(env: Env) {
 }
 
 admin.get('/settings', async (c) => {
+  // stats=0：只要设置（接力押金栏用），不算发放统计
+  const withStats = c.req.query('stats') !== '0'
   return c.json({
     settings: await getSettings(c.env.DB),
     ldc_configured: ldcConfigured(c.env),
-    stats: await payoutStats(c.env),
+    ...(withStats ? { stats: await payoutStats(c.env) } : {}),
   })
 })
 
@@ -3311,18 +3334,21 @@ admin.put('/settings', async (c) => {
 })
 
 admin.get('/payouts', async (c) => {
+  const page = pageOf(c.req)
   const status = c.req.query('status') ?? 'all'
   const { results } = await c.env.DB.prepare(
     `SELECT y.id, y.kind, y.code_id, y.amount_cents, y.status, y.due_at, y.trade_no, y.error, y.attempts,
             y.created_at, y.sent_at, p.name AS product, u.username AS sharer_username, u.avatar_url AS sharer_avatar
        FROM payouts y JOIN products p ON p.key = y.product_key JOIN users u ON u.id = y.sharer_id
       WHERE ?1 = 'all' OR y.status = ?1
-      ORDER BY y.created_at DESC
-      LIMIT 500`,
+      ORDER BY y.created_at DESC, y.id
+      LIMIT ?2 OFFSET ?3`,
   )
-    .bind(status)
+    .bind(status, page.limit + 1, page.offset)
     .all()
-  return c.json({ payouts: results, stats: await payoutStats(c.env) })
+  const { rows, has_more, next_offset } = paged(results, page)
+  // 统计只在第一页带上，翻页时不重复算
+  return c.json({ payouts: rows, has_more, next_offset, ...(page.offset === 0 ? { stats: await payoutStats(c.env) } : {}) })
 })
 
 // 立刻处理到期的奖励（定时任务每 10 分钟也会跑一次）
@@ -3390,6 +3416,9 @@ admin.post('/payouts/:id/cancel', async (c) => {
 })
 
 admin.get('/users', async (c) => {
+  const page = pageOf(c.req)
+  const q = (c.req.query('q') ?? '').trim()
+  const like = q ? `%${q.replace(/[\\%_]/g, (m) => '\\' + m)}%` : ''
   const { results } = await c.env.DB.prepare(
     `SELECT u.id, u.linuxdo_id, u.username, u.name, u.avatar_url, u.trust_level, u.created_at, u.last_login_at,
             (SELECT COUNT(*) FROM codes c WHERE c.sharer_id = u.id AND c.status <> 'withdrawn') AS codes,
@@ -3402,15 +3431,21 @@ admin.get('/users', async (c) => {
             (SELECT COALESCE(SUM(amount_cents), 0) FROM payouts y
               WHERE y.sharer_id = u.id AND y.status = 'sent') AS sent_cents
        FROM users u
-      ORDER BY u.last_login_at DESC
-      LIMIT 1000`,
-  ).all<{ username: string; linuxdo_id: number }>()
+      WHERE ?1 = '' OR u.username LIKE ?1 ESCAPE '\\' OR u.name LIKE ?1 ESCAPE '\\'
+      ORDER BY u.last_login_at DESC, u.id
+      LIMIT ?2 OFFSET ?3`,
+  )
+    .bind(like, page.limit + 1, page.offset)
+    .all<{ username: string; linuxdo_id: number }>()
+  const { rows, has_more, next_offset } = paged(results, page)
   return c.json({
-    users: results.map((u) => ({
+    users: rows.map((u) => ({
       ...u,
       is_admin: isAdmin(c.env, u.username, u.linuxdo_id),
       is_test: u.linuxdo_id < 0,
     })),
+    has_more,
+    next_offset,
   })
 })
 
@@ -3426,6 +3461,7 @@ type RequestRow = {
 }
 
 admin.get('/product-requests', async (c) => {
+  const page = pageOf(c.req)
   const status = c.req.query('status') ?? 'pending'
   const { results } = await c.env.DB.prepare(
     `SELECT ${REQUEST_COLUMNS}, u.username, u.avatar_url, ru.username AS resolved_by_username,
@@ -3435,12 +3471,13 @@ admin.get('/product-requests', async (c) => {
        JOIN users u ON u.id = r.user_id
        LEFT JOIN users ru ON ru.id = r.resolved_by
       WHERE ?1 = 'all' OR r.status = ?1
-      ORDER BY r.created_at DESC
-      LIMIT 500`,
+      ORDER BY r.created_at DESC, r.id
+      LIMIT ?2 OFFSET ?3`,
   )
-    .bind(status)
+    .bind(status, page.limit + 1, page.offset)
     .all()
-  return c.json({ requests: results })
+  const { rows, has_more, next_offset } = paged(results, page)
+  return c.json({ requests: rows, has_more, next_offset })
 })
 
 // 通过：用管理员填的产品设置（没填的用申请里的）建产品；产品已存在但下架了就重新上架
@@ -3521,6 +3558,7 @@ admin.post('/product-requests/:id/reject', async (c) => {
 })
 
 admin.get('/deposits', async (c) => {
+  const page = pageOf(c.req)
   const status = c.req.query('status') ?? 'all'
   const { results } = await c.env.DB.prepare(
     `SELECT d.id, d.amount_cents, d.status, d.trade_no, d.claim_id, d.queued, d.relay_code_id IS NOT NULL AS relayed,
@@ -3529,11 +3567,12 @@ admin.get('/deposits', async (c) => {
             (SELECT COUNT(*) FROM claims y WHERE y.code_id = d.relay_code_id) AS relay_claims
        FROM relay_deposits d JOIN products p ON p.key = d.product_key JOIN users u ON u.id = d.user_id
       WHERE d.status <> 'pending' AND (?1 = 'all' OR d.status = ?1)
-      ORDER BY d.created_at DESC LIMIT 500`,
+      ORDER BY d.created_at DESC, d.id LIMIT ?2 OFFSET ?3`,
   )
-    .bind(status)
+    .bind(status, page.limit + 1, page.offset)
     .all()
-  return c.json({ deposits: results })
+  const { rows, has_more, next_offset } = paged(results, page)
+  return c.json({ deposits: rows, has_more, next_offset })
 })
 
 admin.post('/deposits/:id/refund', async (c) => {

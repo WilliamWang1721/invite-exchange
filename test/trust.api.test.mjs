@@ -398,6 +398,14 @@ try {
     assert.equal(re.status, 200)
     assert.equal(typeof re.data.recomputed, 'number')
     assert.equal((await boss.json('/api/admin/trust/stakes?status=refunded')).data.stakes.length >= 2, true)
+    const tp1 = (await boss.json('/api/admin/trust/users?q=xt_&sort=low&limit=3')).data
+    assert.equal(tp1.users.length, 3)
+    assert.equal(tp1.has_more, true)
+    const tp2 = (await boss.json(`/api/admin/trust/users?q=xt_&sort=low&limit=3&offset=${tp1.next_offset}`)).data
+    const tAll = (await boss.json('/api/admin/trust/users?q=xt_&sort=low')).data.users
+    assert.deepEqual([...tp1.users, ...tp2.users].map((u) => u.id), tAll.slice(0, 3 + tp2.users.length).map((u) => u.id))
+    assert.equal((await boss.json('/api/admin/trust/stakes?limit=1')).data.stakes.length, 1)
+    assert.equal(typeof (await boss.json('/api/admin/trust/reviews?limit=1')).data.has_more, 'boolean')
     ok('管理员能搜、按分排序、调整（-100 到 100）、批量重算、看押金')
 
     await boss.json('/api/admin/settings', 'PUT', { relay_enabled: false, hold_hours: 24 })

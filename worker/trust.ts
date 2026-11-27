@@ -40,6 +40,7 @@ import { Hono } from 'hono'
 import type { Context } from 'hono'
 import { createHash } from 'node:crypto'
 import type { AppEnv, Env } from './index'
+import { pageOf, paged } from './paging'
 
 const DAY = 24 * 60 * 60 * 1000
 const HOUR = 60 * 60 * 1000
@@ -559,6 +560,7 @@ trustAdmin.put('/settings', async (c) => {
 
 // 用户列表（用缓存的分数；没算过的显示空，点开会重算）
 trustAdmin.get('/users', async (c) => {
+  const page = pageOf(c.req)
   const q = (c.req.query('q') ?? '').trim()
   const like = q ? `%${q.replace(/[\\%_]/g, (m) => '\\' + m)}%` : ''
   const sort = c.req.query('sort') === 'high' ? 'DESC' : 'ASC'
@@ -567,12 +569,13 @@ trustAdmin.get('/users', async (c) => {
             (SELECT COALESCE(SUM(amount_cents), 0) FROM trust_stakes s WHERE s.user_id = u.id AND s.status = 'paid') AS stake_cents
        FROM users u
       WHERE ?1 = '' OR u.username LIKE ?1 ESCAPE '\\'
-      ORDER BY u.xt_score IS NULL, u.xt_score ${sort}, u.last_login_at DESC
-      LIMIT 500`,
+      ORDER BY u.xt_score IS NULL, u.xt_score ${sort}, u.last_login_at DESC, u.id
+      LIMIT ?2 OFFSET ?3`,
   )
-    .bind(like)
+    .bind(like, page.limit + 1, page.offset)
     .all()
-  return c.json({ users: results })
+  const { rows, has_more, next_offset } = paged(results, page)
+  return c.json({ users: rows, has_more, next_offset })
 })
 
 trustAdmin.get('/users/:id', async (c) => {
@@ -618,17 +621,19 @@ trustAdmin.post('/recompute', async (c) => {
 })
 
 trustAdmin.get('/stakes', async (c) => {
+  const page = pageOf(c.req)
   const status = c.req.query('status') ?? 'all'
   const { results } = await c.env.DB.prepare(
     `SELECT s.id, s.user_id, s.amount_cents, s.status, s.trade_no, s.error, s.attempts, s.created_at, s.paid_at,
             s.release_at, s.refunded_at, u.username, u.avatar_url
        FROM trust_stakes s JOIN users u ON u.id = s.user_id
       WHERE s.status <> 'pending' AND (?1 = 'all' OR s.status = ?1)
-      ORDER BY s.created_at DESC LIMIT 500`,
+      ORDER BY s.created_at DESC, s.id LIMIT ?2 OFFSET ?3`,
   )
-    .bind(status)
+    .bind(status, page.limit + 1, page.offset)
     .all()
-  return c.json({ stakes: results })
+  const { rows, has_more, next_offset } = paged(results, page)
+  return c.json({ stakes: rows, has_more, next_offset })
 })
 
 // 提前退回 / 退款失败后重试
@@ -658,6 +663,7 @@ trustAdmin.post('/run', async (c) => c.json(await runTrustJobs(c.env)))
 
 // 协管意见：待处理的反馈里有人给过意见的
 trustAdmin.get('/reviews', async (c) => {
+  const page = pageOf(c.req)
   const { results } = await c.env.DB.prepare(
     `SELECT v.report_id, v.opinion, v.note, v.created_at, u.username, u.avatar_url,
             p.name AS product, r.reason, r.status AS report_status
@@ -665,10 +671,13 @@ trustAdmin.get('/reviews', async (c) => {
        JOIN reports r ON r.id = v.report_id
        JOIN products p ON p.key = r.product_key
        JOIN users u ON u.id = v.user_id
-      ORDER BY r.status = 'open' DESC, v.created_at DESC
-      LIMIT 300`,
-  ).all()
-  return c.json({ reviews: results })
+      ORDER BY r.status = 'open' DESC, v.created_at DESC, v.report_id, v.user_id
+      LIMIT ?1 OFFSET ?2`,
+  )
+    .bind(page.limit + 1, page.offset)
+    .all()
+  const { rows, has_more, next_offset } = paged(results, page)
+  return c.json({ reviews: rows, has_more, next_offset })
 })
 
 // ---------- 只在本地测试用（DEV_LOGIN=1）：把信用押金的到期时间提前，模拟 5 天过去 ----------

@@ -337,7 +337,7 @@ export default function App() {
           </TabsContent>
           {user?.is_admin ? (
             <TabsContent value="admin">
-              <AdminPage version={version} onChanged={refresh} />
+              <AdminPage version={version} />
             </TabsContent>
           ) : null}
         </main>

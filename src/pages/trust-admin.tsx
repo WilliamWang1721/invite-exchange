@@ -1,5 +1,5 @@
 // 管理后台「信用」：开关、用户信用列表和调整、信用押金、协管意见
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
@@ -20,6 +20,8 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 
 import { ApiError, ldc, timeAgo, timeUntil } from '@/lib/api'
+import { LoadMore } from '@/components/load-more'
+import { usePaged } from '@/lib/use-paged'
 import {
   BREAKDOWN_LABELS,
   levelPerks,
@@ -150,31 +152,25 @@ export function TrustAdminPanel({ version, onChanged }: { version: number; onCha
         </CardContent>
       </Card>
 
-      <UsersCard version={version} levels={levels} onChanged={onChanged} />
+      <UsersCard version={version} levels={levels} />
       <StakesCard version={version} />
       <ReviewsCard version={version} />
     </div>
   )
 }
 
-function UsersCard({ version, levels, onChanged }: { version: number; levels: TrustLevelInfo[]; onChanged: () => void }) {
+function UsersCard({ version, levels }: { version: number; levels: TrustLevelInfo[] }) {
   const [q, setQ] = useState('')
   const [query, setQuery] = useState('')
   const [sort, setSort] = useState<'low' | 'high'>('low')
-  const [users, setUsers] = useState<AdminTrustUser[] | null>(null)
   const [open, setOpen] = useState<AdminTrustUser | null>(null)
 
-  const load = useCallback(() => {
-    trustApi.admin
-      .users(query, sort)
-      .then((r) => setUsers(r.users))
-      .catch(() => setUsers([]))
-  }, [query, sort])
-
-  useEffect(() => {
-    setUsers(null)
-    load()
-  }, [load, version])
+  const list = usePaged<AdminTrustUser>(
+    (page) => trustApi.admin.users(query, sort, page).then((r) => ({ items: r.users, has_more: r.has_more })),
+    `${query}\n${sort}`,
+    version,
+  )
+  const users = list.items
 
   const levelName = (l: number | null) => (l === null ? '—' : (levels[l]?.name ?? String(l)))
 
@@ -244,15 +240,14 @@ function UsersCard({ version, levels, onChanged }: { version: number; levels: Tr
             </TableBody>
           </Table>
         )}
+        {users ? <LoadMore shown={users.length} hasMore={list.hasMore} loading={list.loadingMore} onMore={list.loadMore} /> : null}
       </CardContent>
       {open ? (
         <UserDialog
           user={open}
           onClose={() => setOpen(null)}
-          onSaved={() => {
-            load()
-            onChanged()
-          }}
+          // 调分只影响这张表，原地刷新这张表就够了
+          onSaved={list.reload}
         />
       ) : null}
     </Card>
@@ -352,20 +347,15 @@ function UserDialog({ user, onClose, onSaved }: { user: AdminTrustUser; onClose:
 
 function StakesCard({ version }: { version: number }) {
   const [status, setStatus] = useState<'all' | StakeStatus>('all')
-  const [stakes, setStakes] = useState<AdminStake[] | null>(null)
   const [confirm, setConfirm] = useState<{ s: AdminStake; kind: 'refund' | 'forfeit' } | null>(null)
 
-  const load = useCallback(() => {
-    trustApi.admin
-      .stakes(status)
-      .then((r) => setStakes(r.stakes))
-      .catch(() => setStakes([]))
-  }, [status])
-
-  useEffect(() => {
-    setStakes(null)
-    load()
-  }, [load, version])
+  const list = usePaged<AdminStake>(
+    (page) => trustApi.admin.stakes(status, page).then((r) => ({ items: r.stakes, has_more: r.has_more })),
+    status,
+    version,
+  )
+  const stakes = list.items
+  const load = list.reload
 
   const run = async () => {
     try {
@@ -468,6 +458,7 @@ function StakesCard({ version }: { version: number }) {
             </TableBody>
           </Table>
         )}
+        {stakes ? <LoadMore shown={stakes.length} hasMore={list.hasMore} loading={list.loadingMore} onMore={list.loadMore} /> : null}
       </CardContent>
       <Dialog open={Boolean(confirm)} onOpenChange={(o) => !o && setConfirm(null)}>
         <DialogContent>
@@ -493,13 +484,12 @@ function StakesCard({ version }: { version: number }) {
 }
 
 function ReviewsCard({ version }: { version: number }) {
-  const [reviews, setReviews] = useState<AdminReview[] | null>(null)
-  useEffect(() => {
-    trustApi.admin
-      .reviews()
-      .then((r) => setReviews(r.reviews))
-      .catch(() => setReviews([]))
-  }, [version])
+  const list = usePaged<AdminReview>(
+    (page) => trustApi.admin.reviews(page).then((r) => ({ items: r.reviews, has_more: r.has_more })),
+    '',
+    version,
+  )
+  const reviews = list.items
 
   return (
     <Card>
@@ -544,6 +534,7 @@ function ReviewsCard({ version }: { version: number }) {
             </TableBody>
           </Table>
         )}
+        {reviews ? <LoadMore shown={reviews.length} hasMore={list.hasMore} loading={list.loadingMore} onMore={list.loadMore} /> : null}
       </CardContent>
     </Card>
   )

@@ -1,5 +1,5 @@
 // Exchange Trust 信用机制的前端接口（后端在 worker/trust.ts）
-import { ApiError } from '@/lib/api'
+import { ApiError, pageQs, type Page, type Paged } from '@/lib/api'
 
 export type TrustLevelInfo = {
   level: number
@@ -134,17 +134,19 @@ export const trustApi = {
   admin: {
     settings: () => request<{ enforce: boolean; levels: TrustLevelInfo[]; ldc_configured: boolean }>('/admin/trust/settings'),
     setEnforce: (enforce: boolean) => send<{ enforce: boolean }>('/admin/trust/settings', { enforce }, 'PUT'),
-    users: (q = '', sort: 'low' | 'high' = 'low') =>
-      request<{ users: AdminTrustUser[] }>(`/admin/trust/users?q=${encodeURIComponent(q)}&sort=${sort}`),
+    users: (q = '', sort: 'low' | 'high' = 'low', page?: Page) =>
+      request<{ users: AdminTrustUser[] } & Paged>(`/admin/trust/users?q=${encodeURIComponent(q)}&sort=${sort}${pageQs(page)}`),
     user: (id: number) => request<{ trust: TrustReport; stakes: Stake[] }>(`/admin/trust/users/${id}`),
     adjust: (id: number, adjust: number, note: string) =>
       send<{ trust: TrustReport }>(`/admin/trust/users/${id}`, { adjust, note }, 'PUT'),
     recompute: () => send<{ recomputed: number; left: number }>('/admin/trust/recompute'),
-    stakes: (status = 'all') => request<{ stakes: AdminStake[] }>(`/admin/trust/stakes?status=${status}`),
+    stakes: (status = 'all', page?: Page) =>
+      request<{ stakes: AdminStake[] } & Paged>(`/admin/trust/stakes?status=${status}${pageQs(page)}`),
     refundStake: (id: string) => send<{ ok: true }>(`/admin/trust/stakes/${id}/refund`),
     forfeitStake: (id: string) => send<{ ok: true }>(`/admin/trust/stakes/${id}/forfeit`),
     run: () => send<{ refunded: number; failed: number; held: number; recomputed: number }>('/admin/trust/run'),
-    reviews: () => request<{ reviews: AdminReview[] }>('/admin/trust/reviews'),
+    reviews: (page?: Page) =>
+      request<{ reviews: AdminReview[] } & Paged>(`/admin/trust/reviews?${pageQs(page).slice(1)}`),
   },
 }
 

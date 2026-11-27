@@ -527,6 +527,12 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T
 }
 
+/** 管理后台列表分页：一页多少条、从第几条开始 */
+export type Page = { limit: number; offset: number }
+/** 分页列表都会带上：后面还有没有、下一页从哪开始 */
+export type Paged = { has_more: boolean; next_offset: number }
+export const pageQs = (p?: Page) => (p ? `&limit=${p.limit}&offset=${p.offset}` : '')
+
 export const post = <T>(path: string, body?: unknown, method = 'POST') =>
   request<T>(path, { method, body: body === undefined ? undefined : JSON.stringify(body) })
 
@@ -585,34 +591,45 @@ export const api = {
       post<{ ok: true }>(`/admin/credentials/${key}`, { value }, 'PUT'),
     clearCredential: (key: CredentialKey) => post<{ ok: true }>(`/admin/credentials/${key}`, undefined, 'DELETE'),
     products: () => request<{ products: AdminProduct[] }>('/admin/products'),
+    /** 只要产品名（不算统计），给筛选下拉框用 */
+    productNames: () =>
+      request<{ products: Pick<AdminProduct, 'key' | 'name' | 'mode' | 'active'>[] }>('/admin/products?lite=1'),
+    /** 后台标签上的数字（只数个数） */
+    summary: () => request<{ open_reports: number; pending_requests: number }>('/admin/summary'),
     createProduct: (b: ProductInput) => post<{ key: string }>('/admin/products', b),
     updateProduct: (key: string, b: Partial<ProductInput>) =>
       post<{ ok: true }>(`/admin/products/${encodeURIComponent(key)}`, b, 'PATCH'),
-    codes: (product = '', q = '') =>
-      request<{ codes: AdminCode[] }>(
-        `/admin/codes?product=${encodeURIComponent(product)}&q=${encodeURIComponent(q)}`,
+    codes: (product = '', q = '', page?: Page) =>
+      request<{ codes: AdminCode[] } & Paged>(
+        `/admin/codes?product=${encodeURIComponent(product)}&q=${encodeURIComponent(q)}${pageQs(page)}`,
       ),
     removeCode: (id: string) => post<{ ok: true }>(`/admin/codes/${id}`, undefined, 'DELETE'),
-    users: () => request<{ users: AdminUser[] }>('/admin/users'),
-    productRequests: (status = 'pending') =>
-      request<{ requests: AdminProductRequest[] }>(`/admin/product-requests?status=${status}`),
+    users: (q = '', page?: Page) =>
+      request<{ users: AdminUser[] } & Paged>(`/admin/users?q=${encodeURIComponent(q)}${pageQs(page)}`),
+    productRequests: (status = 'pending', page?: Page) =>
+      request<{ requests: AdminProductRequest[] } & Paged>(`/admin/product-requests?status=${status}${pageQs(page)}`),
     approveRequest: (id: string, b: ProductInput & { admin_note?: string | null }) =>
       post<{ key: string; reactivated: boolean }>(`/admin/product-requests/${id}/approve`, b),
     rejectRequest: (id: string, note: string) =>
       post<{ ok: true }>(`/admin/product-requests/${id}/reject`, { note }),
-    reports: (status = 'open') => request<{ reports: Report[] }>(`/admin/reports?status=${status}`),
+    reports: (status = 'open', page?: Page) =>
+      request<{ reports: Report[] } & Paged>(`/admin/reports?status=${status}${pageQs(page)}`),
     resolveReport: (id: string, action: 'confirm' | 'dismiss') =>
       post<{ ok: true }>(`/admin/reports/${id}/resolve`, { action }),
     settings: () => request<{ settings: Settings; ldc_configured: boolean; stats: PayoutStats }>('/admin/settings'),
+    /** 只要设置，不算发放统计 */
+    settingsOnly: () => request<{ settings: Settings; ldc_configured: boolean }>('/admin/settings?stats=0'),
     saveSettings: (s: Partial<Settings>) => post<{ settings: Settings }>('/admin/settings', s, 'PUT'),
-    payouts: (status = 'all') =>
-      request<{ payouts: AdminPayout[]; stats: PayoutStats }>(`/admin/payouts?status=${status}`),
+    /** 统计（stats）只在第一页带 */
+    payouts: (status = 'all', page?: Page) =>
+      request<{ payouts: AdminPayout[]; stats?: PayoutStats } & Paged>(`/admin/payouts?status=${status}${pageQs(page)}`),
     runPayouts: () => post<RunResult>('/admin/payouts/run'),
     retryPayout: (id: string) => post<{ ok: true }>(`/admin/payouts/${id}/retry`),
     cancelPayout: (id: string) => post<{ ok: true }>(`/admin/payouts/${id}/cancel`),
     sendPayoutNow: (id: string) => post<RunResult>(`/admin/payouts/${id}/send-now`),
     sendUserNow: (userId: number) => post<RunResult>(`/admin/users/${userId}/send-now`),
-    deposits: (status = 'all') => request<{ deposits: AdminDeposit[] }>(`/admin/deposits?status=${status}`),
+    deposits: (status = 'all', page?: Page) =>
+      request<{ deposits: AdminDeposit[] } & Paged>(`/admin/deposits?status=${status}${pageQs(page)}`),
     runRefunds: () => post<{ refunded: number; failed: number }>('/admin/deposits/run'),
     refundDeposit: (id: string) => post<{ ok: true }>(`/admin/deposits/${id}/refund`),
     refundableDeposits: () => request<RefundableDeposits>('/admin/deposits/refundable'),

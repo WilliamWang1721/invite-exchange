@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useState } from 'react'
 import { RotateCw } from 'lucide-react'
 import { toast } from 'sonner'
 
@@ -10,6 +10,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 
 import { ApiError, ldc, timeAgo } from '@/lib/api'
+import { LoadMore } from '@/components/load-more'
+import { usePaged } from '@/lib/use-paged'
 import { communityApi, type AdminTip, type AdminTipSummary, type TipStatus } from '@/lib/community-api'
 
 const STATUS: Record<TipStatus, { label: string; variant: 'default' | 'secondary' | 'outline' | 'destructive' }> = {
@@ -34,20 +36,22 @@ function Who({ name, avatar }: { name: string; avatar: string | null }) {
 
 // 管理员：感谢打赏。打赏服务商的直接进站长商户；打赏贡献者的付款后自动转给分享者，转交失败的可以在这里重试。
 export function AdminTipsPanel({ version }: { version: number }) {
-  const [data, setData] = useState<{ summary: AdminTipSummary; tips: AdminTip[]; configured: boolean } | null>(null)
+  const [summary, setSummary] = useState<AdminTipSummary | null>(null)
+  const [configured, setConfigured] = useState<boolean | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
 
-  const load = useCallback(
-    () =>
-      communityApi
-        .adminTips()
-        .then(setData)
-        .catch(() => toast.error('打赏记录没加载出来')),
-    [],
+  // 统计只跟着第一页来，翻页不重复算
+  const list = usePaged<AdminTip>(
+    (page) =>
+      communityApi.adminTips(page).then((r) => {
+        if (r.summary) setSummary(r.summary)
+        setConfigured(r.configured)
+        return { items: r.tips, has_more: r.has_more }
+      }),
+    '',
+    version,
   )
-  useEffect(() => {
-    load()
-  }, [load, version])
+  const tips = list.items
 
   const retry = async (id: string) => {
     setBusy(id)
@@ -55,7 +59,7 @@ export function AdminTipsPanel({ version }: { version: number }) {
       const r = await communityApi.adminRetryTip(id)
       if (r.status === 'forwarded') toast('已转给贡献者')
       else toast.error(r.error ?? '还是没转成功')
-      await load()
+      list.reload()
     } catch (e) {
       toast.error(e instanceof ApiError ? e.message : '重试失败')
     } finally {
@@ -63,10 +67,10 @@ export function AdminTipsPanel({ version }: { version: number }) {
     }
   }
 
-  const s = data?.summary
+  const s = summary
   return (
     <div className="flex flex-col gap-4">
-      {data && !data.configured ? (
+      {configured === false ? (
         <Alert>
           <AlertTitle>还没接上 LINUX DO Credit</AlertTitle>
           <AlertDescription>在「凭证」里填好 LDC 商户的 Client ID 和 Secret 后，用户才能打赏。</AlertDescription>
@@ -103,7 +107,7 @@ export function AdminTipsPanel({ version }: { version: number }) {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          {!data?.tips.length ? (
+          {!tips?.length ? (
             <p className="py-6 text-center text-sm text-muted-foreground">还没有人打赏</p>
           ) : (
             <Table>
@@ -118,7 +122,7 @@ export function AdminTipsPanel({ version }: { version: number }) {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {data.tips.map((t) => (
+                {tips.map((t) => (
                   <TableRow key={t.id}>
                     <TableCell>
                       <Who name={t.from_username} avatar={t.from_avatar} />
@@ -156,6 +160,7 @@ export function AdminTipsPanel({ version }: { version: number }) {
               </TableBody>
             </Table>
           )}
+          {tips ? <LoadMore shown={tips.length} hasMore={list.hasMore} loading={list.loadingMore} onMore={list.loadMore} /> : null}
         </CardContent>
       </Card>
     </div>

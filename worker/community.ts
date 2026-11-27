@@ -4,6 +4,7 @@ import type { Context, Hono } from 'hono'
 import { createHash } from 'node:crypto'
 import type { AppEnv, Env } from './index'
 import { ldcDistribute } from './ldc'
+import { pageOf, paged } from './paging'
 
 const now = () => Date.now()
 const DAY = 24 * 60 * 60 * 1000
@@ -334,7 +335,9 @@ export function mountCommunity(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
 
   // 管理员：打赏统计、最近的打赏、重试转交
   admin.get('/tips', async (c) => {
-    const summary = await c.env.DB.prepare(
+    const page = pageOf(c.req)
+    // 统计只在第一页算，翻页时不重复算
+    const summary = page.offset > 0 ? undefined : await c.env.DB.prepare(
       `SELECT
          (SELECT COALESCE(SUM(amount_cents), 0) FROM tips WHERE target = 'platform' AND status = 'paid') AS platform_cents,
          (SELECT COUNT(*) FROM tips WHERE target = 'platform' AND status = 'paid') AS platform_count,
@@ -353,10 +356,13 @@ export function mountCommunity(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
          LEFT JOIN users u ON u.id = y.to_user_id
          LEFT JOIN products p ON p.key = y.product_key
         WHERE y.status <> 'pending'
-        ORDER BY CASE WHEN y.status = 'forward_failed' THEN 0 ELSE 1 END, COALESCE(y.paid_at, y.created_at) DESC
-        LIMIT 200`,
-    ).all()
-    return c.json({ summary, tips, configured: ldcConfigured(c.env) })
+        ORDER BY CASE WHEN y.status = 'forward_failed' THEN 0 ELSE 1 END, COALESCE(y.paid_at, y.created_at) DESC, y.id
+        LIMIT ?1 OFFSET ?2`,
+    )
+      .bind(page.limit + 1, page.offset)
+      .all()
+    const { rows, has_more, next_offset } = paged(tips, page)
+    return c.json({ summary, tips: rows, has_more, next_offset, configured: ldcConfigured(c.env) })
   })
 
   admin.post('/tips/:id/retry', async (c) => {
