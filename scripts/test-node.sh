@@ -26,4 +26,9 @@ for _ in $(seq 1 30); do
   sleep 0.5
 done
 
-BASE="http://127.0.0.1:$PORT" node test/api.test.mjs
+# 主测试先跑，其他功能的测试（test/*.api.test.mjs）接着在同一个服务器上跑
+for f in test/api.test.mjs test/*.api.test.mjs; do
+  [ -e "$f" ] || continue
+  echo "== $f"
+  BASE="http://127.0.0.1:$PORT" node "$f"
+done

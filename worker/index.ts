@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import type { Context } from 'hono'
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie'
 import { createHash } from 'node:crypto'
+import { handleTipNotify, mountCommunity, runTipForwards } from './community'
 
 export interface Env {
   DB: D1Database
@@ -33,7 +34,7 @@ type User = {
   is_admin: boolean
 }
 
-type AppEnv = { Bindings: Env; Variables: { user: User | null; rawEnv: Env } }
+export type AppEnv = { Bindings: Env; Variables: { user: User | null; rawEnv: Env } }
 
 const SESSION_COOKIE = 'sid'
 const STATE_COOKIE = 'oauth_state'
@@ -1424,6 +1425,8 @@ app.get('/ldc/notify', async (c) => {
   if ((q.sign ?? '').toLowerCase() !== want) return bad('sign')
   if (q.pid !== c.env.LDC_CLIENT_ID) return bad('pid')
   if (q.trade_status !== 'TRADE_SUCCESS') return bad('status')
+  // 感谢打赏的付款单（tip- 开头）由 community.ts 处理
+  if ((q.out_trade_no ?? '').startsWith('tip-')) return handleTipNotify(c, q, waitUntilOf(c))
   const d = await c.env.DB.prepare('SELECT * FROM relay_deposits WHERE id = ?')
     .bind(q.out_trade_no ?? '')
     .first<DepositRow>()
@@ -2645,6 +2648,9 @@ admin.post('/deposits/:id/forfeit', async (c) => {
   return c.json({ ok: true })
 })
 
+// 新手引导、贡献排行榜、感谢打赏（worker/community.ts）
+mountCommunity(app, admin)
+
 app.route('/admin', admin)
 
 app.notFound((c) => c.json({ error: 'not_found', message: '没有这个接口' }, 404))
@@ -2665,5 +2671,6 @@ export default {
     await serveAllQueues(env)
     await runPayouts(env)
     await runRefunds(env)
+    await runTipForwards(env)
   },
 } satisfies ExportedHandler<Env>
