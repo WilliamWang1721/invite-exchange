@@ -22,6 +22,9 @@ const tokens = {}
 // 假 LINUX DO Credit：只记录请求，不会发出真的 LDC
 const ldcCalls = []
 const ldcSeen = new Set()
+const ldcOrders = new Map() // out_trade_no → { trade_no, money }
+let ldcLoseNext = 0 // 记下这笔但不回应（模拟到账了、回应丢了）
+let ldcQueryFailNext = 0
 const refundCalls = []
 // 这些 LDC 单号退款时假装失败，测重试
 const refundFail = new Set()
@@ -50,7 +53,25 @@ const mock = http.createServer((req, res) => {
       if (b.username === 'poor') return send(400, { error_msg: '用户不存在' })
       ldcSeen.add(b.out_trade_no)
       ldcCalls.push(b)
-      return send(200, { error_msg: '', data: { trade_no: String(9000 + ldcCalls.length), out_trade_no: b.out_trade_no } })
+      const trade_no = String(9000 + ldcCalls.length)
+      ldcOrders.set(b.out_trade_no, { trade_no, money: Number(b.amount).toFixed(2) })
+      if (ldcLoseNext > 0) {
+        ldcLoseNext--
+        return req.socket.destroy()
+      }
+      return send(200, { error_msg: '', data: { trade_no, out_trade_no: b.out_trade_no } })
+    }
+    if (req.url.startsWith('/epay/api.php?') && req.method === 'GET') {
+      const q = Object.fromEntries(new URL(req.url, 'http://x').searchParams)
+      const send = (status, obj) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(obj))
+      if (q.act !== 'order' || q.pid !== 'ldc-test' || q.key !== 'ldc-secret') return send(400, { code: -1, msg: '凭证不对' })
+      if (ldcQueryFailNext > 0) {
+        ldcQueryFailNext--
+        return send(500, { code: -1, msg: 'LDC 维护中' })
+      }
+      const o = ldcOrders.get(q.out_trade_no)
+      if (!o) return send(404, { code: -1, msg: '订单不存在' })
+      return send(200, { code: 1, msg: '查询订单号成功！', trade_no: o.trade_no, out_trade_no: q.out_trade_no, money: o.money, status: 1 })
     }
     if (req.url === '/epay/api.php' && req.method === 'POST') {
       const p = Object.fromEntries(new URLSearchParams(body))
@@ -714,6 +735,50 @@ try {
     assert.equal(off.status, 409)
     assert.equal(off.data.error, 'ldc_disabled')
     ok('LDC 奖励关闭时不能立即发放')
+  }
+
+  console.log('LDC 回应丢失、重复单（假 LDC 服务）')
+  {
+    await boss.json('/api/admin/products', 'POST', { name: 'Lost', mode: 'single' })
+    await boss.json('/api/admin/settings', 'PUT', {
+      ldc_enabled: true,
+      share_reward_cents: 100,
+      claim_reward_cents: 0,
+      daily_cap_cents: 1_000_000,
+      hold_hours: 0,
+    })
+    const sharer = await new Client().devLogin('lost-sharer')
+    await sharer.json('/api/codes', 'POST', { product_key: 'lost', codes: 'L-1' })
+    const r1 = await (await new Client().devLogin('ltaker0')).json('/api/claim', 'POST', { product_key: 'lost' })
+    assert.equal(r1.status, 200, JSON.stringify(r1.data))
+    const mine = async () => (await boss.json('/api/admin/payouts')).data.payouts.filter((p) => p.product === 'Lost')
+    const before = ldcCalls.length
+    ldcLoseNext = 1
+    const run1 = (await boss.json('/api/admin/payouts/run', 'POST')).data
+    assert.equal(run1.sent, 1, JSON.stringify(run1))
+    const p1 = (await mine())[0]
+    assert.equal(p1.status, 'sent')
+    assert.equal(p1.trade_no, ldcOrders.get(p1.id).trade_no)
+    assert.equal(ldcCalls.length, before + 1)
+    ok('奖励到账但 LDC 回应丢了：查单确认已到账，记为已发')
+
+    await sharer.json('/api/codes', 'POST', { product_key: 'lost', codes: 'L-2' })
+    const r2 = await (await new Client().devLogin('ltaker1')).json('/api/claim', 'POST', { product_key: 'lost' })
+    assert.equal(r2.status, 200, JSON.stringify(r2.data))
+    ldcLoseNext = 1
+    ldcQueryFailNext = 1
+    assert.equal((await boss.json('/api/admin/payouts/run', 'POST')).data.failed, 1)
+    const p2 = (await mine()).find((p) => p.status === 'failed')
+    assert.ok(p2 && /连不上 LDC/.test(p2.error), JSON.stringify(p2))
+    assert.equal(ldcCalls.length, before + 2)
+    assert.equal((await boss.json(`/api/admin/payouts/${p2.id}/retry`, 'POST')).status, 200)
+    assert.equal((await boss.json('/api/admin/payouts/run', 'POST')).data.sent, 1)
+    assert.equal((await mine()).find((p) => p.id === p2.id).status, 'sent')
+    assert.equal(ldcCalls.length, before + 2)
+    assert.equal(ldcCalls.filter((b) => b.out_trade_no === p2.id).length, 1)
+    ok('重试时 LDC 回重复单：查单确认已到账就记为已发，钱只发了一次')
+
+    await boss.json('/api/admin/settings', 'PUT', { ldc_enabled: false })
   }
 
   console.log('申请新产品')

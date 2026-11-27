@@ -11,6 +11,7 @@ import {
   SUPPORTED_ALGS,
   type Alg,
 } from './webauthn'
+import { ldcDistribute } from './ldc'
 import { handleTipNotify, mountCommunity, runTipForwards } from './community'
 import { checkAgainstFormat, formatFromPattern, formatHint, looksLikeUrl, parseFormat, storedFormat } from './code-format'
 import {
@@ -1545,7 +1546,8 @@ export async function runPayouts(env: Env, limit = 25, only?: string[]) {
   if (!out.configured || !s.ldc_enabled) return out
   const t = now()
 
-  // 上次发到一半中断的：放回 pending。用同一个 out_trade_no 重发，已经到账的会被 LDC 拒绝，不会重复。
+  // 上次发到一半中断的：放回 pending。用同一个 out_trade_no 重发，已经到账的会被 LDC 拒绝（不会重复到账），
+  // 这时 ldcDistribute 会查单确认，查到已到账就记为已发。
   await env.DB.prepare(
     "UPDATE payouts SET status = 'pending', updated_at = ?1 WHERE status = 'sending' AND updated_at < ?2",
   )
@@ -1563,8 +1565,6 @@ export async function runPayouts(env: Env, limit = 25, only?: string[]) {
     .bind(t, limit, only ? JSON.stringify(only) : null)
     .all<PayoutJob>()
 
-  const base = env.LDC_BASE || 'https://credit.linux.do'
-  const auth = 'Basic ' + btoa(`${env.LDC_CLIENT_ID}:${env.LDC_CLIENT_SECRET}`)
   for (const job of results) {
     const lock = await env.DB.prepare(
       `UPDATE payouts SET status = 'sending', attempts = attempts + 1, updated_at = ?1
@@ -1578,28 +1578,15 @@ export async function runPayouts(env: Env, limit = 25, only?: string[]) {
       out.waiting++
       continue
     }
-    let tradeNo: string | null = null
-    let error: string | null = null
-    try {
-      const res = await fetch(new URL('/lpay/distribute', base), {
-        method: 'POST',
-        headers: { authorization: auth, 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({
-          user_id: job.linuxdo_id,
-          username: job.username,
-          amount: Number(cents(job.amount_cents)),
-          out_trade_no: job.id,
-          remark: `${job.kind === 'share' ? '分享' : '有人领取了'} ${job.product} 邀请码的奖励`.slice(0, 100),
-        }),
-      })
-      const data = (await res.json().catch(() => null)) as
-        | { error_msg?: string; data?: { trade_no?: string | number } }
-        | null
-      if (res.ok && data?.data?.trade_no !== undefined && !data.error_msg) tradeNo = String(data.data.trade_no)
-      else error = (data?.error_msg || `LDC 返回 ${res.status}`).slice(0, 300)
-    } catch (e) {
-      error = `连不上 LDC：${String(e).slice(0, 200)}`
-    }
+    const r = await ldcDistribute(env, {
+      user_id: job.linuxdo_id,
+      username: job.username,
+      amount_cents: job.amount_cents,
+      out_trade_no: job.id,
+      remark: `${job.kind === 'share' ? '分享' : '有人领取了'} ${job.product} 邀请码的奖励`,
+    })
+    const tradeNo = r.tradeNo
+    const error = r.error ?? null
     const done = now()
     if (tradeNo) {
       out.sent++
