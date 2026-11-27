@@ -20,6 +20,7 @@ import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { trustApi } from '@/lib/trust-api'
 import { TrustAdminPanel } from '@/pages/trust-admin'
 import { Textarea } from '@/components/ui/textarea'
 import { CodeFormatEditor } from '@/components/code-format-editor'
@@ -1574,6 +1575,23 @@ function RelayPanel({ version, onChanged }: { version: number; onChanged: () => 
     }
   }
 
+  // 付了钱、但回调没被认下的押金单：问 LDC，付了的记为已付，用户就能正常领码（不发起付款或退款）
+  const reconcile = async () => {
+    try {
+      const r = await trustApi.admin.reconcile()
+      const odd = r.found.filter((f) => f.mismatch).length
+      toast(
+        r.found.length
+          ? `找到 ${r.users} 人 ${r.found.length} 笔已付款没记上的押金，共 ${ldc(r.paid_cents)} LDC，已补记 ${r.settled} 笔` +
+              (odd ? `；${odd} 笔实付和下单金额对不上，没有补记，需要人工处理` : '')
+          : `查了 ${r.checked} 笔待付款的单，没有漏记的`,
+      )
+      load()
+    } catch (e) {
+      toast.error(errMsg(e, '没查成'))
+    }
+  }
+
   const doConfirm = async () => {
     if (!confirm) return
     const { d, kind } = confirm
@@ -1670,6 +1688,9 @@ function RelayPanel({ version, onChanged }: { version: number; onChanged: () => 
           <CardAction className="flex flex-wrap justify-end gap-2">
             <Button size="sm" variant="outline" onClick={run}>
               立即退到期的
+            </Button>
+            <Button size="sm" variant="outline" onClick={reconcile}>
+              补认已付款的单
             </Button>
             <Button size="sm" variant="outline" onClick={() => setBulk('pick')}>
               按状态退回

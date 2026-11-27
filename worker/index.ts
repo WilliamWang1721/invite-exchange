@@ -11,12 +11,12 @@ import {
   SUPPORTED_ALGS,
   type Alg,
 } from './webauthn'
-import { ldcDistribute } from './ldc'
+import { ldcDistribute, ldcOrderPaid, moneyCents } from './ldc'
 import { handleTipNotify, mountCommunity, runTipForwards } from './community'
 import { mountSearch } from './search'
 import { checkAgainstFormat, formatFromPattern, formatHint, looksLikeUrl, parseFormat, storedFormat } from './code-format'
 import {
-  handleStakeNotify, restrictedMessage, rewardPctFor, runTrustJobs, scaledLimit, trustAdmin, trustApp, trustDev,
+  handleStakeNotify, restrictedMessage, settleStake, rewardPctFor, runTrustJobs, scaledLimit, trustAdmin, trustApp, trustDev,
   trustEffects, withTrustDeposit,
 } from './trust'
 import { relayLanes, queueTurn, type Lanes } from './relay-queue'
@@ -1860,18 +1860,70 @@ app.get('/ldc/notify', async (c) => {
     .bind(q.out_trade_no ?? '')
     .first<DepositRow>()
   if (!d) return bad('order')
-  if (q.money !== cents(d.amount_cents)) return bad('money')
-  const t = now()
-  await c.env.DB.prepare(
-    "UPDATE relay_deposits SET status = 'paid', trade_no = ?, paid_at = ?, updated_at = ? WHERE id = ? AND status = 'pending'",
-  )
-    .bind(q.trade_no ?? null, t, t, d.id)
-    .run()
-  // 排队押金付好了：如果刚好有码、又轮到排队，马上发
-  if (d.queued) await serveQueue(c.env, d.product_key, waitUntilOf(c))
+  // 金额按数值比，以下单时存在押金单上的数为准（LDC 回 "2.5" 和下单时的 "2.50" 是同一笔）
+  if (moneyCents(q.money) !== d.amount_cents) return bad('money')
+  await settleDeposit(c.env, d, q.trade_no ?? null, waitUntilOf(c))
   dropProductsCache(c)
   return c.text('success')
 })
+
+// 押金单付款成功：记为已付（金额已经由调用方核对过，和下单时押金单上的一致）
+async function settleDeposit(
+  env: Env,
+  d: Pick<DepositRow, 'id' | 'queued' | 'product_key'>,
+  tradeNo: string | null,
+  wait?: (p: Promise<unknown>) => void,
+) {
+  const t = now()
+  const r = await env.DB.prepare(
+    "UPDATE relay_deposits SET status = 'paid', trade_no = ?, paid_at = ?, updated_at = ? WHERE id = ? AND status = 'pending'",
+  )
+    .bind(tradeNo, t, t, d.id)
+    .run()
+  // 排队押金付好了：如果刚好有码、又轮到排队，马上发
+  if (r.meta.changes && d.queued) await serveQueue(env, d.product_key, wait)
+  return r.meta.changes > 0
+}
+
+// 补认：LDC 已经收了钱、但回调没被认下（以前按字符串比金额，"2.5" 和 "2.50" 对不上就拒了）的押金单。
+// 定时任务每次查一小批还在「待付款」的单（最近 7 天、下单超过 2 分钟），按单号问 LDC：付了就记为已付。
+// 只有 LDC 记的金额和下单金额一致才补记；对不上的只列出来（mismatch），交给管理员决定。
+// 只查询，不发起任何付款或退款。dryRun 时只列出来，不改库。
+export async function reconcilePendingPayments(env: Env, opts: { limit?: number; dryRun?: boolean; days?: number } = {}) {
+  const limit = opts.limit ?? 30
+  const t = now()
+  const since = t - (opts.days ?? 7) * DAY
+  const found: { kind: 'deposit' | 'stake'; id: string; user_id: number; username: string; product: string | null; ordered_cents: number; paid_cents: number; mismatch: boolean; created_at: number }[] = []
+  if (!ldcConfigured(env)) return { checked: 0, found, settled: 0 }
+  const { results } = await env.DB.prepare(
+    `SELECT * FROM (
+       SELECT 'deposit' AS kind, d.id AS id, d.user_id AS user_id, u.username AS username, p.name AS product,
+              d.amount_cents AS amount_cents, d.queued AS queued, d.product_key AS product_key, d.created_at AS created_at
+         FROM relay_deposits d JOIN users u ON u.id = d.user_id LEFT JOIN products p ON p.key = d.product_key
+        WHERE d.status = 'pending' AND d.created_at > ?1 AND d.created_at < ?2
+       UNION ALL
+       SELECT 'stake', s.id, s.user_id, u.username, NULL, s.amount_cents, 0, NULL, s.created_at
+         FROM trust_stakes s JOIN users u ON u.id = s.user_id
+        WHERE s.status = 'pending' AND s.created_at > ?1 AND s.created_at < ?2
+     ) ORDER BY created_at LIMIT ?3`,
+  )
+    .bind(since, t - 2 * 60 * 1000, opts.dryRun ? 500 : limit)
+    .all<{ kind: 'deposit' | 'stake'; id: string; user_id: number; username: string; product: string | null; amount_cents: number; queued: number; product_key: string | null; created_at: number }>()
+  let settled = 0
+  for (const r of results) {
+    const paid = await ldcOrderPaid(env, r.id)
+    if (!paid) continue
+    const mismatch = paid.cents !== r.amount_cents
+    found.push({ kind: r.kind, id: r.id, user_id: r.user_id, username: r.username, product: r.product, ordered_cents: r.amount_cents, paid_cents: paid.cents, mismatch, created_at: r.created_at })
+    if (opts.dryRun || mismatch) continue
+    const ok =
+      r.kind === 'deposit'
+        ? await settleDeposit(env, { id: r.id, queued: r.queued, product_key: r.product_key! }, paid.tradeNo)
+        : await settleStake(env, r.id, paid.tradeNo)
+    if (ok) settled++
+  }
+  return { checked: results.length, found, settled }
+}
 
 app.get('/my/deposits', async (c) => {
   const user = requireUser(c)
@@ -2626,10 +2678,11 @@ app.post('/claim', async (c) => {
   const t = now()
   const maxClaims = scaledLimit(num(c.env.MAX_CLAIMS_PER_DAY, 5), xt)
 
-  // 要接力的产品：先付押金
+  // 要接力的产品：先付押金。
+  // 已经付过的押金单直接用，金额以下单时那张单上的为准：信用等级后来变了（押金减免变多或变少）也照样能领。
   const depositCents = rules.deposit
-  let deposit: { id: string } | null = null
-  if (depositCents) {
+  let deposit: { id: string; amount_cents: number } | null = null
+  if (rules.base !== null) {
     const claimed = await c.env.DB.prepare(
       'SELECT 1 FROM claims WHERE user_id = ? AND product_key = ? AND void_at IS NULL',
     )
@@ -2637,11 +2690,11 @@ app.post('/claim', async (c) => {
       .first()
     if (claimed) return fail(c, 409, 'already_claimed', '这个产品你已经领过一个了')
     deposit = await c.env.DB.prepare(
-      "SELECT id FROM relay_deposits WHERE user_id = ? AND product_key = ? AND status = 'paid' ORDER BY queued, paid_at LIMIT 1",
+      "SELECT id, amount_cents FROM relay_deposits WHERE user_id = ? AND product_key = ? AND status = 'paid' ORDER BY queued, paid_at LIMIT 1",
     )
       .bind(user.id, key)
-      .first<{ id: string }>()
-    if (!deposit) {
+      .first<{ id: string; amount_cents: number }>()
+    if (!deposit && depositCents) {
       return fail(c, 402, 'deposit_required', `领这个产品要先付 ${cents(depositCents)} LDC 押金，放回你自己的码并被别人领走后退回`)
     }
   }
@@ -2676,7 +2729,7 @@ app.post('/claim', async (c) => {
         // 建议在这个时间前完成兑换（只提醒，不强制）；null = 不提醒
         redeem_by: row.redeem_by,
         ...info,
-        deposit_cents: deposit ? depositCents : null,
+        deposit_cents: deposit ? deposit.amount_cents : null,
       },
     })
   }
@@ -3678,6 +3731,19 @@ admin.post('/deposits/bulk-refund', async (c) => {
   return c.json({ results })
 })
 
+// 补认付了钱、但回调没被认下的押金单（含信用押金）。dry_run = true 时只列出来，不改库。只查 LDC，不发起付款或退款。
+admin.post('/deposits/reconcile', async (c) => {
+  const body = await c.req.json<{ dry_run?: unknown; days?: unknown }>().catch(() => null)
+  const days = intIn(body?.days ?? 7, 1, 30) ?? 7
+  const r = await reconcilePendingPayments(c.env, { dryRun: body?.dry_run === true, days, limit: 500 })
+  if (!body?.dry_run && r.settled) dropProductsCache(c)
+  return c.json({
+    ...r,
+    users: new Set(r.found.map((f) => f.user_id)).size,
+    paid_cents: r.found.reduce((n, f) => n + f.paid_cents, 0),
+  })
+})
+
 admin.post('/deposits/run', async (c) => {
   return c.json(await runRefunds(c.env))
 })
@@ -3836,5 +3902,6 @@ export default {
     await runRefunds(env)
     await runTipForwards(env)
     await runTrustJobs(env)
+    await reconcilePendingPayments(env)
   },
 } satisfies ExportedHandler<Env>
