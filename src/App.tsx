@@ -40,6 +40,8 @@ import { SearchPage } from '@/pages/search'
 import { OnboardingDialog } from '@/components/onboarding-dialog'
 import { TipDialog } from '@/components/tip-dialog'
 import { communityApi, type Prefs } from '@/lib/community-api'
+import { MAPP, sdk } from '@/lib/mapp'
+import { MappQueueNotice } from '@/components/mapp-queue-notice'
 
 type Tab = 'square' | 'share' | 'mine' | 'rank' | 'trust' | 'admin' | 'search'
 const TABS: Tab[] = ['square', 'share', 'mine', 'rank', 'trust', 'admin', 'search']
@@ -168,8 +170,26 @@ export default function App() {
 
   const go = (t: string) => {
     setTab(t as Tab)
-    window.history.replaceState(null, '', `#${t}`)
+    try {
+      window.history.replaceState(null, '', `#${t}`)
+    } catch {
+      // 微应用容器里可能不让改地址，标签已经切过去了
+    }
   }
+
+  // LINUX DO 微应用：首屏出来后告诉平台；在网页版付完款回来时刷新
+  useEffect(() => {
+    if (MAPP && ready) sdk().lifecycle.ready().catch(() => {})
+  }, [ready])
+  useEffect(() => {
+    if (!MAPP) return
+    const onPaid = () => {
+      loadMe().catch(() => {})
+      refresh()
+    }
+    window.addEventListener('mapp:refresh', onPaid)
+    return () => window.removeEventListener('mapp:refresh', onPaid)
+  }, [loadMe, refresh])
 
   const loginAsTest = async () => {
     setTestBusy(true)
@@ -204,7 +224,7 @@ export default function App() {
 
   // 用 LinuxDO 登录后、还没绑 Passkey 时，提示一次（每个浏览器每个账号只提示一次）
   useEffect(() => {
-    if (!user || user.linuxdo_id < 0 || !passkeySupported()) return
+    if (MAPP || !user || user.linuxdo_id < 0 || !passkeySupported()) return
     const key = `passkey_nudged_${user.id}`
     try {
       if (localStorage.getItem(key)) return
@@ -275,16 +295,22 @@ export default function App() {
                     <DropdownMenuItem onSelect={() => go('mine')}>我的邀请码</DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => go('trust')}>我的信用</DropdownMenuItem>
                     {user.is_admin ? <DropdownMenuItem onSelect={() => go('admin')}>管理员</DropdownMenuItem> : null}
-                    <DropdownMenuItem onSelect={() => setPasskeyOpen(true)}>
-                      <KeyRound />
-                      Passkey 登录
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onSelect={logout}>
-                      <LogOut />
-                      退出登录
-                    </DropdownMenuItem>
+                    {MAPP ? null : (
+                      <>
+                        <DropdownMenuItem onSelect={() => setPasskeyOpen(true)}>
+                          <KeyRound />
+                          Passkey 登录
+                        </DropdownMenuItem>
+                        <DropdownMenuItem onSelect={logout}>
+                          <LogOut />
+                          退出登录
+                        </DropdownMenuItem>
+                      </>
+                    )}
                   </DropdownMenuContent>
                 </DropdownMenu>
+              ) : MAPP ? (
+                <span className="text-sm text-muted-foreground">登录论坛后可领取和分享</span>
               ) : (
                 <div className="flex items-center gap-2">
                   {testLogin ? (
@@ -336,6 +362,7 @@ export default function App() {
             <SharePage user={user} limits={limits} version={version} onShared={() => { refresh(); go('mine') }} />
           </TabsContent>
           <TabsContent value="mine">
+            {MAPP && user ? <MappQueueNotice /> : null}
             <MinePage user={user} version={version} onChanged={refresh} />
           </TabsContent>
           <TabsContent value="rank">

@@ -16,6 +16,7 @@ DB_FILE="$DATA/test.sqlite" MIGRATIONS_DIR=migrations CLIENT_DIR="$DATA/no-clien
   MIN_TRUST_LEVEL=1 MAX_CLAIMS_PER_DAY=5 MAX_SHARES_PER_DAY=30 DEV_LOGIN=1 ADMIN_USERNAMES=admin \
   LINUXDO_CLIENT_ID=test-client LINUXDO_CLIENT_SECRET=test-secret LINUXDO_BASE=http://127.0.0.1:8800 \
   LDC_CLIENT_ID=ldc-test LDC_CLIENT_SECRET=ldc-secret LDC_BASE=http://127.0.0.1:8800 TEST_LOGIN_SECRET=test-pass \
+  MAPP_APP_ID=019a2a58-0000-7000-8000-00000000abcd MAPP_FORUM_BASE=http://127.0.0.1:8802 MAPP_AUDIENCE=https://exchange.test \
   node --disable-warning=ExperimentalWarning dist/server/server.mjs >"$DATA/server.log" 2>&1 &
 PID=$!
 trap 'kill $PID 2>/dev/null || true' EXIT
@@ -30,5 +31,5 @@ done
 for f in test/api.test.mjs test/*.api.test.mjs; do
   [ -e "$f" ] || continue
   echo "== $f"
-  BASE="http://127.0.0.1:$PORT" node "$f"
+  BASE="http://127.0.0.1:$PORT" DB_FILE="$DATA/test.sqlite" node "$f"
 done

@@ -16,6 +16,7 @@ import { Label } from '@/components/ui/label'
 
 import { ApiError } from '@/lib/api'
 import { communityApi, TIP_MAX, TIP_MIN, type TipTarget } from '@/lib/community-api'
+import { goPay, MAPP } from '@/lib/mapp'
 
 const QUICK = ['1', '5', '10', '50']
 
@@ -65,7 +66,11 @@ export function TipDialog({
         claim_id: target === 'sharer' ? claim?.id : undefined,
         amount: amount.trim(),
       })
-      window.location.href = r.url
+      await goPay(r)
+      if (MAPP) {
+        setBusy(false)
+        onClose()
+      }
     } catch (e) {
       toast.error(e instanceof ApiError ? e.message : '没能发起打赏，稍后再试')
       setBusy(false)

@@ -30,6 +30,7 @@ import {
   type MyTrust,
   type ReviewReport,
 } from '@/lib/trust-api'
+import { goPay, MAPP } from '@/lib/mapp'
 
 const errMsg = (e: unknown, d: string) => (e instanceof ApiError ? e.message : d)
 
@@ -77,7 +78,8 @@ export function TrustPage({ user, version }: { user: User | null; version: numbe
     setBusy(true)
     try {
       const res = await trustApi.stake(cents)
-      window.location.href = res.url
+      await goPay(res)
+      if (MAPP) setBusy(false)
     } catch (e) {
       toast.error(errMsg(e, '没能生成付款链接'))
       setBusy(false)

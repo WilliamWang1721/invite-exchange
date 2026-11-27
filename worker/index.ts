@@ -21,6 +21,7 @@ import {
 } from './trust'
 import { relayLanes, queueTurn, type Lanes } from './relay-queue'
 import { pageOf, paged } from './paging'
+import { deliverQueueTurnNotices, mountMapp, mountMappEntry, mountMappRoutes } from './mapp'
 
 export interface Env {
   DB: D1Database
@@ -222,6 +223,9 @@ function rawEnvOf(c: Context<AppEnv>): Env {
   return c.get('rawEnv') ?? c.env
 }
 
+// LINUX DO 微应用入口（跨域 + 平台 JWT），要在会话和同源检查之前
+mountMappEntry(app)
+
 // ---------- 会话 ----------
 
 app.use('*', async (c, next) => {
@@ -239,6 +243,9 @@ app.use('*', async (c, next) => {
   }
   await next()
 })
+
+// 微应用转发来的请求用平台 JWT 对应的用户
+mountMapp(app)
 
 // 写操作只接受同源请求（Cookie 是 SameSite=Lax，这里再加一道）
 app.use('*', async (c, next) => {
@@ -3875,6 +3882,7 @@ admin.route('/trust', trustAdmin)
 // 新手引导、贡献排行榜、感谢打赏（worker/community.ts）
 mountCommunity(app, admin)
 mountSearch(app, admin)
+mountMappRoutes(app)
 
 app.route('/admin', admin)
 app.route('/trust', trustApp)
@@ -3903,5 +3911,6 @@ export default {
     await runTipForwards(env)
     await runTrustJobs(env)
     await reconcilePendingPayments(env)
+    await deliverQueueTurnNotices(env)
   },
 } satisfies ExportedHandler<Env>

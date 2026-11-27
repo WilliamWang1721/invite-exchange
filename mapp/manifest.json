@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "id": "00000000-0000-7000-8000-000000000000",
+  "name": "邀请码交换",
+  "tags": ["工具", "邀请码"],
+  "version": "1.0.0",
+  "entry": "index.html",
+  "script": "app.js",
+  "style": "app.css",
+  "permissions": [
+    "user.read",
+    "theme.read",
+    "storage.read",
+    "storage.write",
+    "network.request",
+    "links.open",
+    "clipboard.write",
+    "notifications",
+    "launch.read"
+  ],
+  "endpoints": {
+    "api": { "url": "%SITE%/api/mapp/rpc", "method": "POST", "auth": "auto" }
+  },
+  "links": ["%SITE%/api/mapp/pay"],
+  "notifications": {
+    "queueTurn": {
+      "title": "%app_name%：排到你了",
+      "body": "你排队的 %product% 轮到你了，%minutes% 分钟内回来领取。",
+      "examples": { "product": "Some AI", "minutes": "30" }
+    }
+  }
+}

@@ -36,6 +36,7 @@ import {
   type Totals,
   type User,
 } from '@/lib/api'
+import { goPay, MAPP } from '@/lib/mapp'
 
 type Props = {
   user: User | null
@@ -109,7 +110,11 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
     setPaying(true)
     try {
       const r = await api.payDeposit(depositFor.key)
-      window.location.href = r.url
+      await goPay(r)
+      if (MAPP) {
+        setPaying(false)
+        setDepositFor(null)
+      }
     } catch (e) {
       setPaying(false)
       if (e instanceof ApiError && e.code === 'has_deposit') {
@@ -127,7 +132,11 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
     setPaying(true)
     try {
       const r = await api.payDeposit(queueFor.key, true)
-      window.location.href = r.url
+      await goPay(r)
+      if (MAPP) {
+        setPaying(false)
+        setQueueFor(null)
+      }
     } catch (e) {
       setPaying(false)
       if (e instanceof ApiError && ['has_deposit', 'not_empty'].includes(e.code)) {

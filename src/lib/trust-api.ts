@@ -1,5 +1,6 @@
 // Exchange Trust 信用机制的前端接口（后端在 worker/trust.ts）
 import { ApiError, pageQs, type Page, type Paged } from '@/lib/api'
+import { MAPP, mappRequest } from '@/lib/mapp'
 
 export type TrustLevelInfo = {
   level: number
@@ -113,6 +114,12 @@ export type AdminReview = {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  if (MAPP) {
+    const r = await mappRequest(path, init)
+    const d = (r.body ?? {}) as { error?: string; message?: string }
+    if (r.status < 200 || r.status >= 300) throw new ApiError(r.status, d.error ?? 'unknown', d.message ?? '请求失败，稍后再试')
+    return r.body as T
+  }
   const res = await fetch(`/api${path}`, {
     credentials: 'same-origin',
     ...init,
