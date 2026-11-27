@@ -242,7 +242,8 @@ app.use('*', async (c, next) => {
 
 // 写操作只接受同源请求（Cookie 是 SameSite=Lax，这里再加一道）
 app.use('*', async (c, next) => {
-  if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
+  // LDC 付款回调是 LDC 服务器直接调的，没有 Origin，靠验签把关
+  if (c.req.method !== 'GET' && c.req.method !== 'HEAD' && c.req.path !== '/api/ldc/notify') {
     const origin = c.req.header('origin')
     if (!origin || origin !== new URL(c.req.url).origin) {
       return fail(c, 403, 'bad_origin', '请求来源不对')
@@ -1704,8 +1705,8 @@ async function refundDeposit(env: Env, id: string, from: string[]) {
         money: cents(d!.amount_cents),
       }),
     })
-    const data = (await res.json().catch(() => null)) as { code?: number; msg?: string } | null
-    if (data?.code !== 1) error = (data?.msg || `LDC 返回 ${res.status}`).slice(0, 300)
+    const data = (await res.json().catch(() => null)) as { code?: number | string; msg?: string } | null
+    if (Number(data?.code) !== 1) error = (data?.msg || `LDC 返回 ${res.status}`).slice(0, 300)
   } catch (e) {
     error = `连不上 LDC：${String(e).slice(0, 200)}`
   }
@@ -1771,6 +1772,8 @@ app.post('/products/:key/deposit', async (c) => {
   if (await db.prepare('SELECT 1 FROM claims WHERE user_id = ? AND product_key = ? AND void_at IS NULL').bind(user.id, key).first()) {
     return fail(c, 409, 'already_claimed', '这个产品你已经领过一个了')
   }
+  // 之前开的单可能已经付了、只是 LDC 回调没到：先问 LDC 补记，免得再开一张让人重复付
+  await reconcileUserDeposits(c.env, user.id, key, waitUntilOf(c))
   if (
     await db
       .prepare("SELECT 1 FROM relay_deposits WHERE user_id = ? AND product_key = ? AND status = 'paid'")
@@ -1840,9 +1843,15 @@ app.post('/products/:key/deposit', async (c) => {
   })
 })
 
-// LINUX DO Credit 付款成功的异步通知（GET）。验签、核对商户号和金额后记为已付。必须回纯文本 success。
-app.get('/ldc/notify', async (c) => {
-  const q = Object.fromEntries(new URL(c.req.url).searchParams)
+// LINUX DO Credit 付款成功的异步通知。易支付惯例是 GET 带参数，也接受 POST 表单（参数在请求体里），两边合并。
+// 验签、核对商户号和金额后记为已付。必须回纯文本 success。每次收到都记一行日志，方便查回调到没到。
+app.on(['GET', 'POST'], '/ldc/notify', async (c) => {
+  const q: Record<string, string> = Object.fromEntries(new URL(c.req.url).searchParams)
+  if (c.req.method === 'POST') {
+    const body = await c.req.text().catch(() => '')
+    for (const [k, v] of new URLSearchParams(body)) if (!(k in q)) q[k] = v
+  }
+  console.log('ldc notify received:', c.req.method, q.out_trade_no ?? '-', q.money ?? '-', q.trade_status ?? '-')
   const bad = (why: string) => {
     console.warn('ldc notify rejected:', why, q.out_trade_no)
     return c.text('fail', 400)
@@ -1862,7 +1871,8 @@ app.get('/ldc/notify', async (c) => {
   if (!d) return bad('order')
   // 金额按数值比，以下单时存在押金单上的数为准（LDC 回 "2.5" 和下单时的 "2.50" 是同一笔）
   if (moneyCents(q.money) !== d.amount_cents) return bad('money')
-  await settleDeposit(c.env, d, q.trade_no ?? null, waitUntilOf(c))
+  const fresh = await settleDeposit(c.env, d, q.trade_no || null, waitUntilOf(c))
+  console.log('ldc notify accepted:', d.id, fresh ? 'paid' : `already ${d.status}`)
   dropProductsCache(c)
   return c.text('success')
 })
@@ -1883,6 +1893,35 @@ async function settleDeposit(
   // 排队押金付好了：如果刚好有码、又轮到排队，马上发
   if (r.meta.changes && d.queued) await serveQueue(env, d.product_key, wait)
   return r.meta.changes > 0
+}
+
+// 某个人在某个产品上还在「待付款」的押金单：按单号问 LDC，已经付了（金额和下单时一致）就马上记为已付。
+// 领码、再下押金单时调用：LDC 回调没到（网络、防火墙、回调被拦）也不会让付了钱的人领不到码或重复付。
+// 只查询，不发起付款或退款。最多查最近 3 张、7 天内的单。返回补记了几张。
+async function reconcileUserDeposits(env: Env, userId: number, productKey: string, wait?: (p: Promise<unknown>) => void) {
+  if (!ldcConfigured(env)) return 0
+  const t = now()
+  const { results } = await env.DB.prepare(
+    `SELECT id, queued, product_key, amount_cents FROM relay_deposits
+      WHERE user_id = ? AND product_key = ? AND status = 'pending' AND created_at > ?
+      ORDER BY created_at DESC LIMIT 3`,
+  )
+    .bind(userId, productKey, t - 7 * DAY)
+    .all<Pick<DepositRow, 'id' | 'queued' | 'product_key' | 'amount_cents'>>()
+  let settled = 0
+  for (const d of results) {
+    const paid = await ldcOrderPaid(env, d.id)
+    if (!paid) continue
+    if (paid.cents !== d.amount_cents) {
+      console.warn('ldc order amount mismatch:', d.id, paid.cents, d.amount_cents)
+      continue
+    }
+    if (await settleDeposit(env, d, paid.tradeNo, wait)) {
+      console.log('ldc order reconciled on demand:', d.id)
+      settled++
+    }
+  }
+  return settled
 }
 
 // 补认：LDC 已经收了钱、但回调没被认下（以前按字符串比金额，"2.5" 和 "2.50" 对不上就拒了）的押金单。
@@ -2694,6 +2733,14 @@ app.post('/claim', async (c) => {
     )
       .bind(user.id, key)
       .first<{ id: string; amount_cents: number }>()
+    // 没有已付的押金单：可能是付了钱但 LDC 回调没到，先按单号问一下 LDC 再说
+    if (!deposit && (await reconcileUserDeposits(c.env, user.id, key, waitUntilOf(c)))) {
+      deposit = await c.env.DB.prepare(
+        "SELECT id, amount_cents FROM relay_deposits WHERE user_id = ? AND product_key = ? AND status = 'paid' ORDER BY queued, paid_at LIMIT 1",
+      )
+        .bind(user.id, key)
+        .first<{ id: string; amount_cents: number }>()
+    }
     if (!deposit && depositCents) {
       return fail(c, 402, 'deposit_required', `领这个产品要先付 ${cents(depositCents)} LDC 押金，放回你自己的码并被别人领走后退回`)
     }
