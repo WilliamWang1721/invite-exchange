@@ -18,6 +18,8 @@
 - **贡献排行榜**：按分享的码被别人领走的次数排名（作废的领取不算），可看全部或近 30 天，前 50 名。只展示自己同意展示的用户（引导最后一页或排行榜页里选，默认不展示），取消后马上从榜上消失。
 - **感谢打赏**：贡献者在「我的 → 我分享的 → 接受打赏」开启并填写自己的 LDC 在线收款链接（`https://credit.linux.do/paying/online?token=…`）。默认关闭，关闭时领取弹窗和「我领到的」都不显示贡献者打赏入口；开启后领取者直接去贡献者的 LDC 收款页付款，金额以该页为准，不经过站长账户，本站不确认付款状态。收款链接由贡献者自行确认归属，本站不收取其商户密钥。打赏服务商仍使用本站商户，金额 1–10000 LDC，回调 `/api/ldc/notify`、单号 `tip-…`。升级前的历史中转打赏继续转交和重试，管理员仍能处理。测试账号不能开启接受打赏。
 
+- **网站反馈**：右上角「问题反馈」可提交错误报告和问题建议，需要登录，每人每 24 小时最多 5 条；管理员在「管理 → 网站反馈」分页查看并标记已处理，内容不公开。
+
 - 前端：React + Vite + shadcn/ui 官方组件（黑白灰 neutral 主题）
 - 后端：Cloudflare Worker（Hono），和前端在同一个 Worker 里，`/api/*` 走接口，其他走静态页面
 - 数据库：Cloudflare D1
@@ -261,6 +263,10 @@ npm test   # 自动起本地 wrangler dev、跑 test/api.test.mjs，跑完关掉
 5. 域名：用 Cloudflare Tunnel（`cloudflared`）把 `exchange.fshark.cloud` 指到 `http://127.0.0.1:8787`，服务器不用开端口、不用证书。`.env` 里的 `PUBLIC_ORIGIN` 要是对外地址，登录回调和同源检查靠它。
 
 定时任务（发奖励、退押金、排队发码、清过期会话）由服务端进程自己每 10 分钟跑一次，不需要 crontab。
+
+服务使用 systemd/cgroup v2 做资源隔离，安装脚本会检查 cpu、memory、pids 控制器：CPU 最多半个逻辑核；内存超过主机 20% 时回收，25% 为硬上限；不允许使用交换空间；最多 128 个任务、4096 个文件句柄。达到内存上限时只终止本站服务及子进程，10 秒后重启；5 分钟内启动失败 5 次后停止自动重启，避免崩溃风暴。日志限制每 30 秒 200 条。这限制的是本站服务，其他服务仍需各自设置资源上限，不能保证宿主机永不故障。
+
+更新安装包后运行现有 `install.sh` 才会应用这些限制。可用 `systemctl show invite-exchange -p CPUQuotaPerSecUSec -p MemoryHigh -p MemoryMax -p MemorySwapMax -p TasksMax -p OOMPolicy` 检查实际值；需要调整时用 `sudo systemctl edit invite-exchange` 添加 `[Service]` 下的覆盖，再重启服务。连续失败后排查日志，再运行 `sudo systemctl reset-failed invite-exchange && sudo systemctl start invite-exchange` 恢复。
 
 - 测试 Node 版本：`npm run test:node`（同一套接口测试，跑在 Node + SQLite 上）
 - 日志：`journalctl -u invite-exchange -f`

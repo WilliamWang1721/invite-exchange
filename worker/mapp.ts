@@ -57,6 +57,7 @@ const ALLOW: [string, RegExp][] = [
   ['POST', /^\/queue-offers\/[^/]+\/claim$/],
   ['POST', /^\/my\/notices\/[^/]+\/read$/],
   ['POST', /^\/product-requests$/],
+  ['POST', /^\/feedback$/],
   ['DELETE', /^\/product-requests\/[^/]+$/],
   ['POST', /^\/tips$/],
   ['GET', /^\/tips\/[^/]+$/],

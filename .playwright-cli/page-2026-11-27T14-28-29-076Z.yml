@@ -1,0 +1,38 @@
+- generic [ref=f17e3]:
+  - generic [ref=f17e4]:
+    - banner [ref=f17e5]:
+      - generic [ref=f17e6]:
+        - link "邀请码交换" [ref=f17e7] [cursor=pointer]:
+          - /url: "#square"
+        - generic [ref=f17e11]:
+          - button "站内搜索" [ref=f17e12]
+          - button "使用指南" [ref=f17e13]
+      - tablist [ref=f17e15]:
+        - tab "广场" [selected] [ref=f17e16]
+        - tab "分享" [ref=f17e17]
+        - tab "我的" [ref=f17e18]
+        - tab "排行" [ref=f17e19]
+        - tab "信用" [ref=f17e20]
+    - main [ref=f17e21]:
+      - tabpanel "广场" [ref=f17e22]:
+        - generic [ref=f17e23]:
+          - generic [ref=f17e24]:
+            - heading "有多的邀请码，就留给需要的人" [level=1] [ref=f17e25]
+            - paragraph [ref=f17e26]: 用 LinuxDO 账号登录，每个产品领一个，系统随机轮流发给你，让每个分享者都能被用到。码池里的码对所有人隐藏，只有领取人和分享者能看到。
+          - generic [ref=f17e27]:
+            - generic [ref=f17e29]:
+              - generic [ref=f17e30]: 池中可领
+              - generic [ref=f17e31]: "0"
+            - generic [ref=f17e33]:
+              - generic [ref=f17e34]: 已送出
+              - generic [ref=f17e35]: "0"
+            - generic [ref=f17e37]:
+              - generic [ref=f17e38]: 分享者
+              - generic [ref=f17e39]: "0"
+          - generic [ref=f17e41]:
+            - textbox "搜索产品，比如 Muse" [ref=f17e43]
+            - button "分享邀请码" [ref=f17e44]
+  - contentinfo [ref=f17e49]:
+    - generic [ref=f17e50]: 码池里的邀请码对所有人隐藏，只有领取人和分享者能看到。码用不了可以在「我的 → 我领到的」里反馈。
+    - button "打赏服务商" [ref=f17e51]
+  - region "Notifications alt+T"

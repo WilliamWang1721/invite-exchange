@@ -14,6 +14,7 @@ import {
 import { ldcDistribute, ldcOrderPaid, moneyCents } from './ldc'
 import { handleTipNotify, mountCommunity, runTipForwards } from './community'
 import { mountSearch } from './search'
+import { mountFeedback } from './feedback'
 import { checkAgainstFormat, formatFromPattern, formatHint, looksLikeUrl, parseFormat, storedFormat } from './code-format'
 import {
   handleStakeNotify, restrictedMessage, settleStake, rewardPctFor, runTrustJobs, scaledLimit, trustAdmin, trustApp, trustDev,
@@ -4038,6 +4039,7 @@ admin.route('/trust', trustAdmin)
 // 新手引导、贡献排行榜、感谢打赏（worker/community.ts）
 mountCommunity(app, admin)
 mountSearch(app, admin)
+mountFeedback(app, admin)
 // 个人 API 令牌和 /api/v1 文档（worker/api-tokens.ts）
 mountApiTokens(app)
 mountMappRoutes(app)

@@ -10,6 +10,11 @@ NODE_MAJOR=$(node -p 'process.versions.node.split(".")[0]')
 NODE_MINOR=$(node -p 'process.versions.node.split(".")[1]')
 if (( NODE_MAJOR < 22 || (NODE_MAJOR == 22 && NODE_MINOR < 13) )); then echo "需要 Node 22.13 以上，现在是 $(node -v)"; exit 1; fi
 
+if [ ! -r /sys/fs/cgroup/cgroup.controllers ] || ! grep -qw memory /sys/fs/cgroup/cgroup.controllers || ! grep -qw cpu /sys/fs/cgroup/cgroup.controllers || ! grep -qw pids /sys/fs/cgroup/cgroup.controllers; then
+  echo "需要 systemd + cgroup v2 的 cpu、memory、pids 控制器，确保服务资源上限生效"
+  exit 1
+fi
+
 mkdir -p "$DIR/releases" "$DIR/data" "$DIR/backups"
 REL="$DIR/releases/$(date -u +%Y%m%d-%H%M%S)"
 mkdir -p "$REL"

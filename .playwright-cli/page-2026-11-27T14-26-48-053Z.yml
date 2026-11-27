@@ -1,0 +1,604 @@
+- generic [ref=e3]:
+  - generic [ref=e4]:
+    - banner [ref=e5]:
+      - generic [ref=e6]:
+        - link "邀请码交换" [ref=e7] [cursor=pointer]:
+          - /url: "#square"
+        - tablist [ref=e11]:
+          - tab "广场" [selected] [ref=e12]
+          - tab "分享邀请码" [ref=e13]
+          - tab "我的" [ref=e14]
+          - tab "排行榜" [ref=e15]
+          - tab "信用" [ref=e16]
+        - generic [ref=e17]:
+          - button "站内搜索" [ref=e18]
+          - button "使用指南" [ref=e19]
+          - generic [ref=e20]:
+            - button "用 Passkey 登录" [ref=e21]:
+              - generic [ref=e22]: Passkey
+            - link "用 LINUX DO 登录" [ref=e23] [cursor=pointer]:
+              - /url: /api/auth/login
+    - main [ref=e24]:
+      - tabpanel "广场" [active] [ref=e25]:
+        - generic [ref=e26]:
+          - generic [ref=e27]:
+            - heading "有多的邀请码，就留给需要的人" [level=1] [ref=e28]
+            - paragraph [ref=e29]: 用 LinuxDO 账号登录，每个产品领一个，系统随机轮流发给你，让每个分享者都能被用到。码池里的码对所有人隐藏，只有领取人和分享者能看到。
+          - generic [ref=e30]:
+            - generic [ref=e32]:
+              - generic [ref=e33]: 池中可领
+              - generic [ref=e34]: "40"
+            - generic [ref=e36]:
+              - generic [ref=e37]: 已送出
+              - generic [ref=e38]: "93"
+            - generic [ref=e40]:
+              - generic [ref=e41]: 分享者
+              - generic [ref=e42]: "41"
+            - generic [ref=e44]:
+              - generic [ref=e45]: 已奖励 LDC
+              - generic [ref=e46]: "9.4"
+          - generic [ref=e47]:
+            - generic [ref=e48]:
+              - textbox "搜索产品，比如 Muse" [ref=e50]
+              - button "分享邀请码" [ref=e51]
+            - generic [ref=e52]:
+              - generic [ref=e53]:
+                - generic [ref=e54]:
+                  - generic [ref=e55]: TrustFrac
+                  - generic [ref=e56]: 最近分享于 3 分钟前
+                  - generic [ref=e57]: 可领 1
+                - generic [ref=e59]:
+                  - generic [ref=e60]:
+                    - generic [ref=e61]: 一次性码
+                    - generic [ref=e62]: 需 1 级
+                  - generic [ref=e63]: 已送出 3
+                - link "登录后领取" [ref=e68] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e69]:
+                - generic [ref=e70]:
+                  - generic [ref=e71]: TrustRelay
+                  - generic [ref=e72]: 最近分享于 3 分钟前
+                  - generic [ref=e73]: 可领 4
+                - generic [ref=e75]:
+                  - generic [ref=e76]:
+                    - generic [ref=e77]: 一次性码
+                    - generic [ref=e78]: 需 1 级
+                  - generic [ref=e79]: 已送出 5
+                - link "登录后领取" [ref=e84] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e85]:
+                - generic [ref=e86]:
+                  - generic [ref=e87]: 搜索测试专用产品
+                  - generic [ref=e88]: 月亮与六便士
+                  - generic [ref=e89]: 可领 1
+                - generic [ref=e91]:
+                  - generic [ref=e92]:
+                    - generic [ref=e93]: 一次性码
+                    - generic [ref=e94]: 需 1 级
+                  - generic [ref=e95]: 已送出 1
+                - link "登录后领取" [ref=e100] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e101]:
+                - generic [ref=e102]:
+                  - generic [ref=e103]: DepFlow
+                  - generic [ref=e104]: 最近分享于 3 分钟前
+                  - generic [ref=e105]: 可领 7
+                - generic [ref=e107]:
+                  - generic [ref=e108]:
+                    - generic [ref=e109]: 一次性码
+                    - generic [ref=e110]: 需 1 级
+                  - generic [ref=e111]: 已送出 2
+                - link "登录后领取" [ref=e116] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e117]:
+                - generic [ref=e118]:
+                  - generic [ref=e119]: TokenProd
+                  - generic [ref=e120]: 最近分享于 3 分钟前
+                  - generic [ref=e121]: 可领 2
+                - generic [ref=e123]:
+                  - generic [ref=e124]:
+                    - generic [ref=e125]: 一次性码
+                    - generic [ref=e126]: 需 1 级
+                  - generic [ref=e127]: 已送出 0
+                - link "登录后领取" [ref=e132] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e133]:
+                - generic [ref=e134]:
+                  - generic [ref=e135]: OldRe
+                  - generic [ref=e136]: 改说明
+                  - generic [ref=e137]: 可领 2
+                - generic [ref=e139]:
+                  - generic [ref=e140]:
+                    - generic [ref=e141]: 一次性码
+                    - generic [ref=e142]: 需 1 级
+                  - generic [ref=e143]: 已送出 0
+                - link "登录后领取" [ref=e148] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e149]:
+                - generic [ref=e150]:
+                  - generic [ref=e151]: UrlOnly
+                  - generic [ref=e152]: 最近分享于 3 分钟前
+                  - generic [ref=e153]: 剩 2 次
+                - generic [ref=e155]:
+                  - generic [ref=e156]:
+                    - generic [ref=e157]: 每人一个码 · 每码 3 人可用
+                    - generic [ref=e158]: 需 1 级
+                    - generic [ref=e159]: 1 位分享者轮流发
+                  - generic [ref=e160]: 已送出 1
+                - link "登录后领取" [ref=e165] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e166]:
+                - generic [ref=e167]:
+                  - generic [ref=e168]: Fmt6
+                  - generic [ref=e169]: 最近分享于 3 分钟前
+                  - generic [ref=e170]: 可领 2
+                - generic [ref=e172]:
+                  - generic [ref=e173]:
+                    - generic [ref=e174]: 一次性码
+                    - generic [ref=e175]: 需 1 级
+                  - generic [ref=e176]: 已送出 0
+                - link "登录后领取" [ref=e181] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e182]:
+                - generic [ref=e183]:
+                  - generic [ref=e184]: 小豆2
+                  - generic [ref=e185]: 最近分享于 3 分钟前
+                  - generic [ref=e186]: 可领 1
+                - generic [ref=e188]:
+                  - generic [ref=e189]:
+                    - generic [ref=e190]: 一次性码
+                    - generic [ref=e191]: 需 1 级
+                  - generic [ref=e192]: 已送出 0
+                - link "登录后领取" [ref=e197] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e198]:
+                - generic [ref=e199]:
+                  - generic [ref=e200]: Twice
+                  - generic [ref=e201]: 最近分享于 3 分钟前
+                  - generic [ref=e202]: 可领 1
+                - generic [ref=e204]:
+                  - generic [ref=e205]:
+                    - generic [ref=e206]: 一次性码
+                    - generic [ref=e207]: 需 1 级
+                  - generic [ref=e208]: 已送出 2
+                - link "登录后领取" [ref=e213] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e214]:
+                - generic [ref=e215]:
+                  - generic [ref=e216]: BulkRelay
+                  - generic [ref=e217]: 最近分享于 3 分钟前
+                  - generic [ref=e218]: 可领 1
+                - generic [ref=e220]:
+                  - generic [ref=e221]:
+                    - generic [ref=e222]: 一次性码
+                    - generic [ref=e223]: 需 1 级
+                  - generic [ref=e224]: 已送出 1
+                - link "登录后领取" [ref=e229] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e230]:
+                - generic [ref=e231]:
+                  - generic [ref=e232]: RetMulti
+                  - generic [ref=e233]: 最近分享于 3 分钟前
+                  - generic [ref=e234]: 剩 1 次
+                - generic [ref=e236]:
+                  - generic [ref=e237]:
+                    - generic [ref=e238]: 每人一个码 · 每码 3 人可用
+                    - generic [ref=e239]: 需 1 级
+                    - generic [ref=e240]: 1 位分享者轮流发
+                  - generic [ref=e241]: 已送出 2
+                - link "登录后领取" [ref=e246] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e247]:
+                - generic [ref=e248]:
+                  - generic [ref=e249]: Dup
+                  - generic [ref=e250]: 最近分享于 3 分钟前
+                  - generic [ref=e251]: 可领 1
+                - generic [ref=e253]:
+                  - generic [ref=e254]:
+                    - generic [ref=e255]: 一次性码
+                    - generic [ref=e256]: 需 1 级
+                  - generic [ref=e257]: 已送出 1
+                - link "登录后领取" [ref=e262] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e263]:
+                - generic [ref=e264]:
+                  - generic [ref=e265]: OfferGuard
+                  - generic [ref=e266]: 最近分享于 3 分钟前
+                  - generic [ref=e267]: 可领 1
+                - generic [ref=e269]:
+                  - generic [ref=e270]:
+                    - generic [ref=e271]: 一次性码
+                    - generic [ref=e272]: 需 1 级
+                  - generic [ref=e273]: 已送出 2
+                - link "登录后领取" [ref=e278] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e279]:
+                - generic [ref=e280]:
+                  - generic [ref=e281]: IdleDep
+                  - generic [ref=e282]: 最近分享于 3 分钟前
+                  - generic [ref=e283]: 可领 1
+                - generic [ref=e285]:
+                  - generic [ref=e286]:
+                    - generic [ref=e287]: 一次性码
+                    - generic [ref=e288]: 需 1 级
+                  - generic [ref=e289]: 已送出 0
+                - link "登录后领取" [ref=e294] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e295]:
+                - generic [ref=e296]:
+                  - generic [ref=e297]: Queue
+                  - generic [ref=e298]: 最近分享于 3 分钟前
+                  - generic [ref=e299]: 可领 2
+                - generic [ref=e301]:
+                  - generic [ref=e302]:
+                    - generic [ref=e303]: 一次性码
+                    - generic [ref=e304]: 需 1 级
+                  - generic [ref=e305]: 已送出 5
+                - link "登录后领取" [ref=e310] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e311]:
+                - generic [ref=e312]:
+                  - generic [ref=e313]: Tiered
+                  - generic [ref=e314]: 最近分享于 3 分钟前
+                  - generic [ref=e315]: 可领 1
+                - generic [ref=e317]:
+                  - generic [ref=e318]:
+                    - generic [ref=e319]: 一次性码
+                    - generic [ref=e320]: 需 2 级
+                  - generic [ref=e321]: 已送出 2
+                - link "登录后领取" [ref=e326] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e327]:
+                - generic [ref=e328]:
+                  - generic [ref=e329]: P6
+                  - generic [ref=e330]: 最近分享于 3 分钟前
+                  - generic [ref=e331]: 可领 2
+                - generic [ref=e333]:
+                  - generic [ref=e334]:
+                    - generic [ref=e335]: 一次性码
+                    - generic [ref=e336]: 需 1 级
+                  - generic [ref=e337]: 已送出 0
+                - link "登录后领取" [ref=e342] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e343]:
+                - generic [ref=e344]:
+                  - generic [ref=e345]: P4
+                  - generic [ref=e346]: 最近分享于 3 分钟前
+                  - generic [ref=e347]: 可领 1
+                - generic [ref=e349]:
+                  - generic [ref=e350]:
+                    - generic [ref=e351]: 一次性码
+                    - generic [ref=e352]: 需 1 级
+                  - generic [ref=e353]: 已送出 1
+                - link "登录后领取" [ref=e358] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e359]:
+                - generic [ref=e360]:
+                  - generic [ref=e361]: P5
+                  - generic [ref=e362]: 最近分享于 3 分钟前
+                  - generic [ref=e363]: 可领 1
+                - generic [ref=e365]:
+                  - generic [ref=e366]:
+                    - generic [ref=e367]: 一次性码
+                    - generic [ref=e368]: 需 1 级
+                  - generic [ref=e369]: 已送出 1
+                - link "登录后领取" [ref=e374] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e375]:
+                - generic [ref=e376]:
+                  - generic [ref=e377]: P3
+                  - generic [ref=e378]: 最近分享于 3 分钟前
+                  - generic [ref=e379]: 可领 1
+                - generic [ref=e381]:
+                  - generic [ref=e382]:
+                    - generic [ref=e383]: 一次性码
+                    - generic [ref=e384]: 需 1 级
+                  - generic [ref=e385]: 已送出 1
+                - link "登录后领取" [ref=e390] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e391]:
+                - generic [ref=e392]:
+                  - generic [ref=e393]: P2
+                  - generic [ref=e394]: 最近分享于 3 分钟前
+                  - generic [ref=e395]: 可领 1
+                - generic [ref=e397]:
+                  - generic [ref=e398]:
+                    - generic [ref=e399]: 一次性码
+                    - generic [ref=e400]: 需 1 级
+                  - generic [ref=e401]: 已送出 1
+                - link "登录后领取" [ref=e406] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e407]:
+                - generic [ref=e408]:
+                  - generic [ref=e409]: P1
+                  - generic [ref=e410]: 最近分享于 3 分钟前
+                  - generic [ref=e411]: 可领 1
+                - generic [ref=e413]:
+                  - generic [ref=e414]:
+                    - generic [ref=e415]: 一次性码
+                    - generic [ref=e416]: 需 1 级
+                  - generic [ref=e417]: 已送出 1
+                - link "登录后领取" [ref=e422] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e423]:
+                - generic [ref=e424]:
+                  - generic [ref=e425]: ChatterFly
+                  - generic [ref=e426]: 最近分享于 3 分钟前
+                  - generic [ref=e427]: 可领 2
+                - generic [ref=e429]:
+                  - generic [ref=e430]:
+                    - generic [ref=e431]: 一次性码
+                    - generic [ref=e432]: 需 1 级
+                  - generic [ref=e433]: 已送出 1
+                - link "登录后领取" [ref=e438] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e439]:
+                - generic [ref=e440]:
+                  - generic [ref=e441]: TrustPlain
+                  - generic [ref=e442]: 最近分享于 3 分钟前
+                  - generic [ref=e443]: 已领完
+                - generic [ref=e445]:
+                  - generic [ref=e446]:
+                    - generic [ref=e447]: 一次性码
+                    - generic [ref=e448]: 需 1 级
+                  - generic [ref=e449]: 已送出 4
+                - link "登录后领取" [ref=e454] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e455]:
+                - generic [ref=e456]:
+                  - generic [ref=e457]: CmProd
+                  - generic [ref=e458]: 最近分享于 3 分钟前
+                  - generic [ref=e459]: 已领完
+                - generic [ref=e461]:
+                  - generic [ref=e462]:
+                    - generic [ref=e463]: 一次性码
+                    - generic [ref=e464]: 需 1 级
+                  - generic [ref=e465]: 已送出 4
+                - link "登录后领取" [ref=e470] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e471]:
+                - generic [ref=e472]:
+                  - generic [ref=e473]: Capped
+                  - generic [ref=e474]: 最近分享于 3 分钟前
+                  - generic [ref=e475]: 已领完
+                - generic [ref=e477]:
+                  - generic [ref=e478]:
+                    - generic [ref=e479]: 一次性码
+                    - generic [ref=e480]: 需 1 级
+                  - generic [ref=e481]: 已送出 1
+                - link "登录后领取" [ref=e486] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e487]:
+                - generic [ref=e488]:
+                  - generic [ref=e489]: NoWindow
+                  - generic [ref=e490]: 最近分享于 3 分钟前
+                  - generic [ref=e491]: 已领完
+                - generic [ref=e493]:
+                  - generic [ref=e494]:
+                    - generic [ref=e495]: 一次性码
+                    - generic [ref=e496]: 需 1 级
+                  - generic [ref=e497]: 已送出 1
+                - link "登录后领取" [ref=e502] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e503]:
+                - generic [ref=e504]:
+                  - generic [ref=e505]: Window90
+                  - generic [ref=e506]: 最近分享于 3 分钟前
+                  - generic [ref=e507]: 已领完
+                - generic [ref=e509]:
+                  - generic [ref=e510]:
+                    - generic [ref=e511]: 一次性码
+                    - generic [ref=e512]: 需 1 级
+                  - generic [ref=e513]: 已送出 1
+                - link "登录后领取" [ref=e518] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e519]:
+                - generic [ref=e520]:
+                  - generic [ref=e521]: Ret
+                  - generic [ref=e522]: 最近分享于 3 分钟前
+                  - generic [ref=e523]: 已领完
+                - generic [ref=e525]:
+                  - generic [ref=e526]:
+                    - generic [ref=e527]: 一次性码
+                    - generic [ref=e528]: 需 1 级
+                  - generic [ref=e529]: 已送出 6
+                - link "登录后领取" [ref=e534] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e535]:
+                - generic [ref=e536]:
+                  - generic [ref=e537]: DeadChain
+                  - generic [ref=e538]: 最近分享于 3 分钟前
+                  - generic [ref=e539]: 已领完
+                - generic [ref=e541]:
+                  - generic [ref=e542]:
+                    - generic [ref=e543]: 一次性码
+                    - generic [ref=e544]: 需 1 级
+                  - generic [ref=e545]: 已送出 2
+                - link "登录后领取" [ref=e550] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e551]:
+                - generic [ref=e552]:
+                  - generic [ref=e553]: OpenLow
+                  - generic [ref=e554]: 最近分享于 3 分钟前
+                  - generic [ref=e555]: 已领完
+                - generic [ref=e557]:
+                  - generic [ref=e558]: 一次性码
+                  - generic [ref=e560]: 已送出 1
+                - link "登录后领取" [ref=e565] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e566]:
+                - generic [ref=e567]:
+                  - generic [ref=e568]: Chain
+                  - generic [ref=e569]: 最近分享于 3 分钟前
+                  - generic [ref=e570]: 已领完
+                - generic [ref=e572]:
+                  - generic [ref=e573]:
+                    - generic [ref=e574]: 一次性码
+                    - generic [ref=e575]: 需 1 级
+                  - generic [ref=e576]: 已送出 3
+                - link "登录后领取" [ref=e581] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e582]:
+                - generic [ref=e583]:
+                  - generic [ref=e584]: Relay
+                  - generic [ref=e585]: 最近分享于 3 分钟前
+                  - generic [ref=e586]: 已领完
+                - generic [ref=e588]:
+                  - generic [ref=e589]:
+                    - generic [ref=e590]: 一次性码
+                    - generic [ref=e591]: 需 1 级
+                  - generic [ref=e592]: 已送出 3
+                - link "登录后领取" [ref=e597] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e598]:
+                - generic [ref=e599]:
+                  - generic [ref=e600]: Lost
+                  - generic [ref=e601]: 最近分享于 3 分钟前
+                  - generic [ref=e602]: 已领完
+                - generic [ref=e604]:
+                  - generic [ref=e605]:
+                    - generic [ref=e606]: 一次性码
+                    - generic [ref=e607]: 需 1 级
+                  - generic [ref=e608]: 已送出 2
+                - link "登录后领取" [ref=e613] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e614]:
+                - generic [ref=e615]:
+                  - generic [ref=e616]: Quick
+                  - generic [ref=e617]: 最近分享于 3 分钟前
+                  - generic [ref=e618]: 已领完
+                - generic [ref=e620]:
+                  - generic [ref=e621]:
+                    - generic [ref=e622]: 一次性码
+                    - generic [ref=e623]: 需 1 级
+                  - generic [ref=e624]: 已送出 4
+                - link "登录后领取" [ref=e629] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e630]:
+                - generic [ref=e631]:
+                  - generic [ref=e632]: Echo
+                  - generic [ref=e633]: 最近分享于 3 分钟前
+                  - generic [ref=e634]: 已领完
+                - generic [ref=e636]:
+                  - generic [ref=e637]:
+                    - generic [ref=e638]: 一次性码
+                    - generic [ref=e639]: 需 1 级
+                  - generic [ref=e640]: 已送出 7
+                - link "登录后领取" [ref=e645] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e646]:
+                - generic [ref=e647]:
+                  - generic [ref=e648]: Fox
+                  - generic [ref=e649]: 最近分享于 3 分钟前
+                  - generic [ref=e650]: 已领完
+                - generic [ref=e652]:
+                  - generic [ref=e653]:
+                    - generic [ref=e654]: 每人一个码 · 每码 3 人可用
+                    - generic [ref=e655]: 需 1 级
+                  - generic [ref=e656]: 已送出 4
+                - link "登录后领取" [ref=e661] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e662]:
+                - generic [ref=e663]:
+                  - generic [ref=e664]: Delta
+                  - generic [ref=e665]: 最近分享于 3 分钟前
+                  - generic [ref=e666]: 已领完
+                - generic [ref=e668]:
+                  - generic [ref=e669]:
+                    - generic [ref=e670]: 每人一个码 · 每码 5 人可用
+                    - generic [ref=e671]: 需 1 级
+                  - generic [ref=e672]: 已送出 5
+                - link "登录后领取" [ref=e677] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e678]:
+                - generic [ref=e679]:
+                  - generic [ref=e680]: 小豆
+                  - generic [ref=e681]: 最近分享于 3 分钟前
+                  - generic [ref=e682]: 已领完
+                - generic [ref=e684]:
+                  - generic [ref=e685]:
+                    - generic [ref=e686]: 一次性码
+                    - generic [ref=e687]: 需 1 级
+                  - generic [ref=e688]: 已送出 5
+                - link "登录后领取" [ref=e693] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e694]:
+                - generic [ref=e695]:
+                  - generic [ref=e696]: Muse
+                  - generic [ref=e697]: 新说明
+                  - generic [ref=e698]: 已领完
+                - generic [ref=e700]:
+                  - generic [ref=e701]:
+                    - generic [ref=e702]: 每人一个码 · 每码 3 人可用
+                    - generic [ref=e703]: 需 1 级
+                  - generic [ref=e704]: 已送出 6
+                - link "登录后领取" [ref=e709] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e710]:
+                - generic [ref=e711]:
+                  - generic [ref=e712]: Bulk
+                  - generic [ref=e713]: 还没有人分享，来当第一个
+                  - generic [ref=e714]: 已领完
+                - generic [ref=e716]:
+                  - generic [ref=e717]:
+                    - generic [ref=e718]: 一次性码
+                    - generic [ref=e719]: 需 1 级
+                  - generic [ref=e720]: 已送出 0
+                - link "登录后领取" [ref=e725] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e726]:
+                - generic [ref=e727]:
+                  - generic [ref=e728]: Gamma
+                  - generic [ref=e729]: 还没有人分享，来当第一个
+                  - generic [ref=e730]: 已领完
+                - generic [ref=e732]:
+                  - generic [ref=e733]:
+                    - generic [ref=e734]: 每人一个码 · 每码 5 人可用
+                    - generic [ref=e735]: 需 1 级
+                  - generic [ref=e736]: 已送出 1
+                - link "登录后领取" [ref=e741] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e742]:
+                - generic [ref=e743]:
+                  - generic [ref=e744]: LockedOne
+                  - generic [ref=e745]: 再改说明
+                  - generic [ref=e746]: 登录后查看
+                - generic [ref=e748]: 这个产品的库存和领取情况，登录后才能看到。
+                - link "登录后查看" [ref=e750] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e751]:
+                - generic [ref=e752]:
+                  - generic [ref=e753]: OpenOne
+                  - generic [ref=e754]: 还没有人分享，来当第一个
+                  - generic [ref=e755]: 已领完
+                - generic [ref=e757]:
+                  - generic [ref=e758]:
+                    - generic [ref=e759]: 一次性码
+                    - generic [ref=e760]: 需 1 级
+                  - generic [ref=e761]: 已送出 0
+                - link "登录后领取" [ref=e766] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e767]:
+                - generic [ref=e768]:
+                  - generic [ref=e769]: Zed AI
+                  - generic [ref=e770]: 注册时填码，双方都加额度
+                  - generic [ref=e771]: 已领完
+                - generic [ref=e773]:
+                  - generic [ref=e774]:
+                    - generic [ref=e775]: 每人一个码 · 每码 10 人可用
+                    - generic [ref=e776]: 需 1 级
+                  - generic [ref=e777]: 已送出 0
+                - link "登录后领取" [ref=e782] [cursor=pointer]:
+                  - /url: /api/auth/login
+              - generic [ref=e783]:
+                - generic [ref=e784]:
+                  - generic [ref=e785]: 锁住的搜索产品
+                  - generic [ref=e786]: 登录才给看的说明
+                  - generic [ref=e787]: 登录后查看
+                - generic [ref=e789]: 这个产品的库存和领取情况，登录后才能看到。
+                - link "登录后查看" [ref=e791] [cursor=pointer]:
+                  - /url: /api/auth/login
+  - contentinfo [ref=e792]:
+    - generic [ref=e793]: 码池里的邀请码对所有人隐藏，只有领取人和分享者能看到。码用不了可以在「我的 → 我领到的」里反馈。
+    - button "打赏服务商" [ref=e794]
+  - region "Notifications alt+T"

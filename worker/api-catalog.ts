@@ -85,6 +85,25 @@ const productFields = (nameRequired: boolean): ApiField[] => [
 // ---------- 目录 ----------
 
 export const API_OPS: ApiOp[] = [
+  {
+    method: 'post', path: '/feedback', tag: '社区', summary: '提交网站反馈', auth: 'user',
+    description: '错误报告或问题建议，仅管理员可见。每人每 24 小时最多 5 条，请求体最多 16 KiB。',
+    body: [
+      { name: 'kind', type: 'string', required: true, enum: ['bug', 'suggestion'], description: 'bug = 错误报告，suggestion = 问题建议' },
+      { name: 'title', type: 'string', required: true, description: '标题，去除首尾空白后 1–100 字' },
+      { name: 'content', type: 'string', required: true, description: '详细说明，去除首尾空白后 10–2000 字，请勿填写密码或令牌' },
+    ],
+    returns: '201 返回 id（反馈编号）。',
+  },
+  {
+    method: 'get', path: '/admin/feedback', tag: '管理后台', summary: '网站反馈列表', auth: 'admin', paged: true,
+    params: [...PAGE, { name: 'status', in: 'query', type: 'string', enum: ['open', 'resolved', 'all'], description: '默认 open = 待处理；resolved = 已处理；all = 全部' }],
+    returns: `返回 feedback（id、user_id、username、kind、title、content、status、created_at、resolved_at），${PAGED_RETURNS}。`,
+  },
+  {
+    method: 'post', path: '/admin/feedback/{id}/resolve', tag: '管理后台', summary: '标记网站反馈已处理', auth: 'admin',
+    params: [path('id', '反馈编号')], returns: '返回 ok: true；不存在或已处理返回 404。',
+  },
   // ===== 账号 =====
   {
     method: 'get',

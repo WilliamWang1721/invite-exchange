@@ -184,6 +184,14 @@ try {
     ok('登录、Passkey、付款回调、路径穿越都转不过去；别的网站来源拒绝')
   }
 
+  {
+    const r = await rpc(tok(), 'POST', '/feedback', { kind: 'suggestion', title: '微应用体验建议', content: '希望在微应用里也能方便地提交网站反馈。' })
+    assert.equal(r.status, 201, JSON.stringify(r.data))
+    assert.ok(r.data.id)
+    assert.equal((await rpc(tok(), 'GET', '/admin/feedback')).status, 404)
+    ok('微应用可提交网站反馈，不能访问管理员反馈列表')
+  }
+
   // 付款：微应用拿不到付款链接，改成去网页版付
   let stakeId
   {

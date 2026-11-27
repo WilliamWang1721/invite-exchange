@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Bot, CircleHelp, Coins, FlaskConical, KeyRound, LogIn, LogOut, Search, Ticket } from 'lucide-react'
+import { Bot, CircleHelp, Coins, FlaskConical, KeyRound, LogIn, LogOut, MessageSquare, Search, Ticket } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
@@ -43,6 +43,7 @@ import { TipDialog } from '@/components/tip-dialog'
 import { communityApi, type Prefs } from '@/lib/community-api'
 import { MAPP, sdk } from '@/lib/mapp'
 import { MappQueueNotice } from '@/components/mapp-queue-notice'
+import { FeedbackDialog } from '@/components/feedback-dialog'
 
 type Tab = 'square' | 'share' | 'mine' | 'rank' | 'trust' | 'admin' | 'search'
 const TABS: Tab[] = ['square', 'share', 'mine', 'rank', 'trust', 'admin', 'search']
@@ -98,6 +99,7 @@ export default function App() {
   const [prefs, setPrefs] = useState<Prefs | null>(null)
   const [guideOpen, setGuideOpen] = useState(false)
   const [tipOpen, setTipOpen] = useState(false)
+  const [feedbackOpen, setFeedbackOpen] = useState(false)
   // 从搜索结果点开产品：回广场并把产品名填进广场的筛选框
   const [squareQuery, setSquareQuery] = useState<{ text: string } | null>(null)
 
@@ -271,6 +273,9 @@ export default function App() {
               {user?.is_admin ? <TabsTrigger value="admin">管理</TabsTrigger> : null}
             </TabsList>
             <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
+              <Button variant="ghost" size="icon" title="问题反馈" aria-label="问题反馈" onClick={() => setFeedbackOpen(true)}>
+                <MessageSquare />
+              </Button>
               <Button variant="ghost" size="icon" title="站内搜索" aria-label="站内搜索" onClick={() => go('search')}>
                 <Search />
               </Button>
@@ -413,6 +418,7 @@ export default function App() {
         </Button>
       </footer>
       <TipDialog open={tipOpen} loggedIn={Boolean(user)} onClose={() => setTipOpen(false)} />
+      {feedbackOpen ? <FeedbackDialog loggedIn={Boolean(user)} onClose={() => setFeedbackOpen(false)} /> : null}
       <OnboardingDialog
         open={guideOpen}
         loggedIn={Boolean(user)}

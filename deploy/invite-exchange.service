@@ -2,6 +2,8 @@
 Description=invite-exchange 邀请码交换站（Node + SQLite）
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -11,8 +13,23 @@ EnvironmentFile=__DIR__/.env
 Environment=APP_ROOT=__DIR__/current
 Environment=DB_FILE=__DIR__/data/invite-exchange.sqlite
 ExecStart=/usr/bin/env node --disable-warning=ExperimentalWarning __DIR__/current/server.mjs
-Restart=always
-RestartSec=3
+Restart=on-failure
+RestartSec=10
+# 将本站及其子进程限制在同一 cgroup，给宿主机其他服务保留资源。
+CPUAccounting=true
+CPUQuota=50%
+MemoryAccounting=true
+MemoryHigh=20%
+MemoryMax=25%
+MemorySwapMax=0
+TasksAccounting=true
+TasksMax=128
+LimitNOFILE=4096
+OOMPolicy=kill
+KillMode=control-group
+TimeoutStopSec=15
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=200
 # 数据目录之外只读
 ProtectSystem=full
 NoNewPrivileges=true
