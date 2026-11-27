@@ -13,6 +13,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { RequestProductDialog } from '@/components/request-product-dialog'
 
 import { api, ApiError, ldc, loginUrl, type Limits, type Product, type User } from '@/lib/api'
+import { checkAgainstFormat } from '../../worker/code-format'
 
 type Props = { user: User | null; limits: Limits | null; version: number; onShared: () => void }
 
@@ -38,6 +39,12 @@ export function SharePage({ user, limits, version, onShared }: Props) {
   const left =
     product && product.max_codes_per_user !== null ? Math.max(0, product.max_codes_per_user - product.mine_codes) : null
   const blocked = !!product && ((multi && product.mine_codes > 0) || left === 0)
+  // 一次性码可以选每个码用 1 次还是 2 次（管理员允许时）
+  const singleChoice = !!product && !multi && product.max_uses > 1
+  // 提交前先按格式查一遍，不对的直接标出来
+  const badLine = product?.code_format
+    ? lines.map((l) => ({ l, why: checkAgainstFormat(product.code_format!, l) })).find((x) => x.why)
+    : undefined
 
   if (!user) {
     return (
@@ -70,7 +77,7 @@ export function SharePage({ user, limits, version, onShared }: Props) {
         product_key: product.key,
         codes: multi ? codes.trim() : codes,
         note,
-        uses: multi && uses.trim() ? Number(uses) : undefined,
+        uses: (multi || singleChoice) && uses.trim() ? Number(uses) : undefined,
       })
       if (r.added === 0) {
         toast.error('这些码已经在池子里了')
@@ -135,7 +142,11 @@ export function SharePage({ user, limits, version, onShared }: Props) {
                 <AlertTitle className="flex flex-wrap items-center gap-2">
                   {product.name}
                   <Badge variant="outline">
-                    {multi ? `每人一个码 · 每码最多 ${product.max_uses} 人用` : '一次性码'}
+                    {multi
+                      ? `每人一个码 · 每码最多 ${product.max_uses} 人用`
+                      : singleChoice
+                        ? `一次性码 · 每码可用 1–${product.max_uses} 次`
+                        : '一次性码'}
                   </Badge>
                 </AlertTitle>
                 <AlertDescription>
@@ -144,9 +155,13 @@ export function SharePage({ user, limits, version, onShared }: Props) {
                     {multi
                       ? '每人只能放一个码。填上还能用几次，每被领一次自动减一，你也可以随时在「我的」里改。'
                       : left !== null
-                        ? `每个码只发给一个人。每人最多放 ${product.max_codes_per_user} 个，你还能放 ${left} 个。`
-                        : '每个码只发给一个人，可以一次放多个。'}
+                        ? `每个码${singleChoice ? '按你选的次数发' : '只发给一个人'}。每人最多放 ${product.max_codes_per_user} 个，你还能放 ${left} 个。`
+                        : `每个码${singleChoice ? '按你选的次数发' : '只发给一个人'}，可以一次放多个。`}
                   </p>
+                  {product.format_hint ? <p>格式：{product.format_hint}</p> : null}
+                  {product.redeem_window_minutes > 0 ? (
+                    <p>领到的人会被提醒在 {windowText(product.redeem_window_minutes)}内兑换。</p>
+                  ) : null}
                   {product.share_reward_cents || product.claim_reward_cents ? (
                     <p className="flex items-center gap-1 text-foreground">
                       <Coins className="size-4" />
@@ -177,7 +192,7 @@ export function SharePage({ user, limits, version, onShared }: Props) {
                       onChange={(e) => setCodes(e.target.value)}
                       placeholder="邀请码或邀请链接"
                       className="font-mono"
-                      maxLength={200}
+                      maxLength={1000}
                       required
                     />
                   </div>
@@ -202,16 +217,46 @@ export function SharePage({ user, limits, version, onShared }: Props) {
                     id="codes"
                     value={codes}
                     onChange={(e) => setCodes(e.target.value)}
-                    placeholder={'一行一个，每个码都是独立的\nABCD-1234\nEFGH-5678'}
+                    placeholder={
+                      product.code_format?.accept === 'url'
+                        ? '一行一个邀请链接\nhttps://…'
+                        : '一行一个，每个码都是独立的\nABCD-1234\nEFGH-5678'
+                    }
                     className="min-h-32 font-mono"
                     required
                   />
                   <p className="text-xs text-muted-foreground">
                     识别到 {lines.length} 个。24 小时内最多分享 {limits?.maxSharesPerDay ?? 30} 个。
-                    {product.has_pattern ? ' 格式不对的码会被拒绝。' : ''}
+                    {product.has_pattern && !product.code_format ? ' 格式不对的码会被拒绝。' : ''}
                   </p>
+                  {singleChoice ? (
+                    <div className="flex flex-col gap-2">
+                      <Label>每个码能用几次</Label>
+                      <div className="flex flex-wrap gap-2">
+                        {Array.from({ length: product.max_uses }, (_, i) => String(i + 1)).map((n) => (
+                          <Button
+                            key={n}
+                            type="button"
+                            size="sm"
+                            variant={(uses || '1') === n ? 'default' : 'outline'}
+                            onClick={() => setUses(n)}
+                          >
+                            {n} 次
+                          </Button>
+                        ))}
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        选 {uses || '1'} 次：这批码每个会发给 {uses || '1'} 个不同的人。
+                      </p>
+                    </div>
+                  ) : null}
                 </div>
               )}
+              {badLine && !blocked ? (
+                <p className="text-sm text-destructive">
+                  「{badLine.l.length > 40 ? `${badLine.l.slice(0, 40)}…` : badLine.l}」不符合格式：{badLine.why}
+                </p>
+              ) : null}
 
               {blocked ? null : (
                 <div className="flex flex-col gap-2">
@@ -230,7 +275,7 @@ export function SharePage({ user, limits, version, onShared }: Props) {
         </CardContent>
         {product && !blocked ? (
           <CardFooter className="mt-6">
-            <Button type="submit" className="w-full" disabled={busy || lines.length === 0}>
+            <Button type="submit" className="w-full" disabled={busy || lines.length === 0 || !!badLine}>
               {busy ? '提交中…' : multi ? '放入码池' : `放入码池（${lines.length} 个）`}
             </Button>
           </CardFooter>
@@ -239,4 +284,10 @@ export function SharePage({ user, limits, version, onShared }: Props) {
       <RequestProductDialog open={requesting} onClose={() => setRequesting(false)} />
     </Card>
   )
+}
+
+function windowText(min: number) {
+  if (min % 1440 === 0) return `${min / 1440} 天`
+  if (min % 60 === 0) return `${min / 60} 小时`
+  return `${min} 分钟`
 }

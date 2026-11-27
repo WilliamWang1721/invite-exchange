@@ -1331,6 +1331,123 @@ try {
     await boss.json('/api/admin/settings', 'PUT', { relay_enabled: false, hold_hours: 24 })
   }
 
+  console.log('一次性码可用次数、兑换时限、提交格式选项')
+  {
+    const mkp = (b) => boss.json('/api/admin/products', 'POST', b)
+    const prod = async (key) => (await new Client().json('/api/products')).data.products.find((p) => p.key === key)
+    const adminProd = async (key) => (await boss.json('/api/admin/products')).data.products.find((p) => p.key === key)
+
+    // 1. 一次性码每个码可以用 1 或 2 次
+    const tk = (await mkp({ name: 'Twice', mode: 'single', max_uses: 2 })).data.key
+    assert.equal((await prod(tk)).max_uses, 2)
+    const capped = (await mkp({ name: 'Capped', mode: 'single', max_uses: 5 })).data.key
+    assert.equal((await prod(capped)).max_uses, 2)
+    const ts = await new Client().devLogin('twice-sharer')
+    assert.equal((await ts.json('/api/codes', 'POST', { product_key: tk, codes: 'TW-X', uses: 3 })).data.error, 'bad_uses')
+    assert.equal((await ts.json('/api/codes', 'POST', { product_key: tk, codes: 'TW-1', uses: 2 })).data.added, 1)
+    assert.equal((await prod(tk)).available, 2)
+    const u = []
+    for (const n of ['tw-a', 'tw-b', 'tw-c']) u.push(await new Client().devLogin(n))
+    const a = (await u[0].json('/api/claim', 'POST', { product_key: tk })).data.claim
+    const b = (await u[1].json('/api/claim', 'POST', { product_key: tk })).data.claim
+    assert.equal(a.code, 'TW-1')
+    assert.equal(b.code, 'TW-1')
+    assert.equal(a.code_uses, 2)
+    assert.equal((await u[2].json('/api/claim', 'POST', { product_key: tk })).data.error, 'empty')
+    const sc = (await ts.json('/api/my/shared')).data.codes.find((x) => x.code === 'TW-1')
+    assert.equal(sc.used, 2)
+    assert.equal(sc.status, 'claimed')
+    assert.equal((await ts.json('/api/codes', 'POST', { product_key: tk, codes: 'TW-2' })).data.added, 1)
+    assert.equal((await ts.json('/api/my/shared')).data.codes.find((x) => x.code === 'TW-2').max_uses, 1)
+    const xd = (await mkp({ name: '小豆2', mode: 'single' })).data.key
+    await ts.json('/api/codes', 'POST', { product_key: xd, codes: 'XD-1', uses: 2 })
+    assert.equal((await ts.json('/api/my/shared')).data.codes.find((x) => x.code === 'XD-1').max_uses, 1)
+    ok('一次性码：管理员允许后分享者可选每码用 1 或 2 次，发给两个不同的人；不填是 1 次，没开的产品始终 1 次，上限 2')
+
+    // 2. 兑换时限
+    assert.equal((await boss.json('/api/admin/settings')).data.settings.redeem_window_minutes, 30)
+    const near = (x, want) => assert.ok(Math.abs(x - want) < 5000, `${x} vs ${want}`)
+    near(a.redeem_by, a.claimed_at + 30 * 60_000)
+    const mc = (await u[0].json('/api/my/claimed')).data.claims.find((x) => x.id === a.id)
+    assert.equal(mc.redeem_by, a.redeem_by)
+    const wk = (await mkp({ name: 'Window90', mode: 'single', redeem_window_minutes: 90 })).data.key
+    const nk = (await mkp({ name: 'NoWindow', mode: 'single', redeem_window_minutes: 0 })).data.key
+    assert.equal((await mkp({ name: 'BadWin', mode: 'single', redeem_window_minutes: -1 })).data.error, 'bad_redeem_window')
+    assert.equal((await prod(wk)).redeem_window_minutes, 90)
+    assert.equal((await prod(nk)).redeem_window_minutes, 0)
+    assert.equal((await prod(tk)).redeem_window_minutes, 30)
+    await ts.json('/api/codes', 'POST', { product_key: wk, codes: 'W-1' })
+    await ts.json('/api/codes', 'POST', { product_key: nk, codes: 'N-1' })
+    const w = (await u[2].json('/api/claim', 'POST', { product_key: wk })).data.claim
+    near(w.redeem_by, w.claimed_at + 90 * 60_000)
+    const nw = (await u[2].json('/api/claim', 'POST', { product_key: nk })).data.claim
+    assert.equal(nw.redeem_by, null)
+    assert.equal((await boss.json('/api/admin/settings', 'PUT', { redeem_window_minutes: -5 })).status, 400)
+    assert.equal((await boss.json('/api/admin/settings', 'PUT', { redeem_window_minutes: 10 })).status, 200)
+    assert.equal((await prod(tk)).redeem_window_minutes, 10)
+    await ts.json('/api/codes', 'POST', { product_key: capped, codes: 'C-1' })
+    const c10 = (await u[2].json('/api/claim', 'POST', { product_key: capped })).data.claim
+    near(c10.redeem_by, c10.claimed_at + 10 * 60_000)
+    near((await u[0].json('/api/my/claimed')).data.claims.find((x) => x.id === a.id).redeem_by, a.claimed_at + 30 * 60_000)
+    await boss.json('/api/admin/settings', 'PUT', { redeem_window_minutes: 30 })
+    ok('兑换时限：领码时算好截止时间，全站默认 30 分钟可改，产品可单独设，0 不提醒；改设置不影响已经领到的')
+
+    // 3. 提交格式选项
+    const fk = (
+      await mkp({
+        name: 'Fmt6',
+        mode: 'single',
+        code_format: { accept: 'code', min_len: 6, max_len: 6, letter_case: 'upper', symbols: false },
+      })
+    ).data.key
+    const fp = await prod(fk)
+    assert.equal(fp.format_hint, '邀请码：6 位，只能有数字、大写字母')
+    assert.equal(fp.code_format.min_len, 6)
+    const fs = await new Client().devLogin('fmt-sharer')
+    const bad1 = await fs.json('/api/codes', 'POST', { product_key: fk, codes: 'ABC123\nabc123' })
+    assert.equal(bad1.data.error, 'bad_format')
+    assert.match(bad1.data.message, /abc123.*大写/)
+    assert.equal((await fs.json('/api/codes', 'POST', { product_key: fk, codes: 'ABC12' })).data.error, 'bad_format')
+    assert.equal((await fs.json('/api/codes', 'POST', { product_key: fk, codes: 'ABC123\nXYZ789' })).data.added, 2)
+    ok('格式选项：位数、大写等按选项检查，不对的整批拒绝并说清哪个码哪里不对')
+
+    const bad = await mkp({ name: 'BadFmt', mode: 'single', code_format: { require_digit: true, digits: false } })
+    assert.equal(bad.status, 400)
+    assert.equal(bad.data.error, 'bad_format_options')
+    ok('格式选项自相矛盾时拒绝保存')
+
+    const uk = (await mkp({ name: 'UrlOnly', mode: 'multi', max_uses: 3, code_format: { accept: 'url', url_hosts: ['example.com'] } }))
+      .data.key
+    assert.equal((await fs.json('/api/codes', 'POST', { product_key: uk, codes: 'ABC123' })).data.error, 'bad_format')
+    assert.equal((await fs.json('/api/codes', 'POST', { product_key: uk, codes: 'https://evil.com/i/1' })).data.error, 'bad_format')
+    const longUrl = 'https://app.example.com/invite?code=' + 'x'.repeat(300)
+    const okUrl = await fs.json('/api/codes', 'POST', { product_key: uk, codes: longUrl })
+    assert.equal(okUrl.data.added, 1, JSON.stringify(okUrl.data))
+    const got = (await u[1].json('/api/claim', 'POST', { product_key: uk })).data.claim
+    assert.equal(got.code, longUrl)
+    ok('可以只收邀请链接并限定域名；链接比普通码长也能放')
+
+    const pk = (await mkp({ name: 'OldRe', mode: 'single', code_pattern: '[A-Z0-9]{8}' })).data.key
+    let ap = await adminProd(pk)
+    assert.equal(ap.code_format, null)
+    assert.equal(ap.format_from_pattern.min_len, 8)
+    assert.equal(ap.format_from_pattern.letter_case, 'upper')
+    assert.equal((await fs.json('/api/codes', 'POST', { product_key: pk, codes: 'abc' })).data.error, 'bad_format')
+    assert.equal((await fs.json('/api/codes', 'POST', { product_key: pk, codes: 'ABCD1234' })).data.added, 1)
+    const cf = (await adminProd('chatterfly'))
+    assert.equal(cf.format_from_pattern, null)
+    assert.equal(cf.code_pattern, 'CF-[A-Z0-9]{4}')
+    const pt = await boss.json(`/api/admin/products/${pk}`, 'PATCH', { code_format: { ...ap.format_from_pattern, accept: 'both' } })
+    assert.equal(pt.status, 200, JSON.stringify(pt.data))
+    ap = await adminProd(pk)
+    assert.equal(ap.code_pattern, null)
+    assert.equal(ap.code_format.accept, 'both')
+    assert.equal((await fs.json('/api/codes', 'POST', { product_key: pk, codes: 'https://x.org/a' })).data.added, 1)
+    assert.equal((await boss.json(`/api/admin/products/${pk}`, 'PATCH', { description: '改说明' })).status, 200)
+    assert.equal((await adminProd(pk)).code_format.accept, 'both')
+    ok('旧正则照旧生效；能看懂的给出对应选项，保存选项后旧正则清掉；只改别的设置不会丢格式')
+  }
+
   console.log(`\n全部通过：${passed} 项`)
 } catch (e) {
   console.error('\n测试失败：', e)

@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { CopyButton } from '@/components/copy-button'
+import { RedeemCountdown } from '@/components/redeem-countdown'
 import { api, type QueueServed, type User } from '@/lib/api'
 import { chime, unlockAudio } from '@/lib/queue-alerts'
 
@@ -132,6 +133,7 @@ export function QueueWatcher({
           <Input readOnly value={current?.code ?? ''} className="font-mono" onFocus={(e) => e.target.select()} />
           <CopyButton value={current?.code ?? ''} />
         </div>
+        <RedeemCountdown by={current?.redeem_by ?? null} variant="alert" />
         <Alert>
           <Repeat />
           <AlertTitle>记得接力，押金才能退回</AlertTitle>

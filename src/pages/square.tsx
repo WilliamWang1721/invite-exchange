@@ -21,6 +21,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { CopyButton } from '@/components/copy-button'
 import { ReportDialog } from '@/components/report-dialog'
 import { ChainDialog } from '@/components/chain-dialog'
+import { RedeemCountdown } from '@/components/redeem-countdown'
 import { prepareQueueAlerts } from '@/lib/queue-alerts'
 import {
   api,
@@ -303,7 +304,9 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare }: Prop
             <DialogDescription>
               {claim?.mode === 'multi'
                 ? `这是 ${claim?.sharer_username} 的邀请码，可以多人使用。`
-                : '这个码现在只属于你，已从广场移除。'}
+                : (claim?.code_uses ?? 1) > 1
+                  ? `这个码能给 ${claim?.code_uses} 个人用，你是其中一个。`
+                  : '这个码现在只属于你，已从广场移除。'}
               随时可以在「我的 → 我领到的」里找回。
             </DialogDescription>
           </DialogHeader>
@@ -311,6 +314,14 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare }: Prop
             <Input readOnly value={claim?.code ?? ''} className="font-mono" onFocus={(e) => e.target.select()} />
             <CopyButton value={claim?.code ?? ''} />
           </div>
+          {claim && /^https?:\/\//i.test(claim.code) ? (
+            <Button asChild variant="outline" size="sm" className="self-start">
+              <a href={claim.code} target="_blank" rel="noopener noreferrer nofollow">
+                打开邀请链接
+              </a>
+            </Button>
+          ) : null}
+          <RedeemCountdown by={claim?.redeem_by ?? null} variant="alert" />
           {claim?.note ? <p className="text-sm text-muted-foreground">分享者留言：{claim.note}</p> : null}
           {claim?.deposit_cents ? (
             <Alert>
