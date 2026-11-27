@@ -46,7 +46,7 @@ const origin = http.createServer((req, res) => {
     res.writeHead(status, { 'content-type': 'application/json', ...headers })
     res.end(JSON.stringify(body))
   }
-  const loggedIn = /(?:^|;\s*)sid=/.test(req.headers.cookie ?? '')
+  const loggedIn = /(?:^|;\s*)sid=/.test(req.headers.cookie ?? '') || Boolean(req.headers.authorization)
   if (path === '/api/products') return json(200, { who: loggedIn ? 'me' : 'public', n: hits[path] })
   if (path === '/api/products/muse/chains') return json(200, { chains: [], who: loggedIn ? 'me' : 'public' })
   // 「未登录不可查看」的产品：没登录回 401 + x-login-required；某个 401 不带这个标记（比如别的登录检查）
@@ -264,6 +264,19 @@ await t('一次都没拿到过列表时 oracle 挂了：广场也回 503', async
   mode = 'html530'
   const r = await call('/api/products')
   assert.equal(r.status, 503)
+})
+
+await t('带 API 令牌（Authorization）的请求：不读也不写共享缓存，/api/v1 原样转给源站', async () => {
+  cache.store.clear()
+  const tok = { headers: { authorization: 'Bearer iex_test' } }
+  await call('/api/products') // 先放一份没登录的公共副本
+  const a = await call('/api/products', tok)
+  assert.equal((await a.json()).who, 'me')
+  assert.equal(a.headers.get('x-edge-cache'), null)
+  const b = await call('/api/v1/products', tok)
+  assert.equal(b.headers.get('x-edge-cache'), null)
+  assert.equal(hits['/api/v1/products'], 1)
+  assert.equal((await (await call('/api/products')).json()).who, 'public')
 })
 
 await t('非 /api 请求交给静态资源', async () => {

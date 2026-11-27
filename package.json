@@ -20,6 +20,7 @@
     "lint": "oxlint",
     "build:server": "esbuild server/index.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/server/server.mjs --external:node:* \"--banner:js=import{createRequire as __cr}from'module';const require=__cr(import.meta.url);\"",
     "test:node": "bash scripts/test-node.sh",
+    "test:catalog": "node --experimental-strip-types --disable-warning=ExperimentalWarning test/api-catalog.test.mjs",
     "test:lanes": "node --experimental-strip-types --disable-warning=ExperimentalWarning test/relay-lanes.test.mjs"
   },
   "dependencies": {
