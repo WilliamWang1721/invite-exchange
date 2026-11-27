@@ -121,7 +121,7 @@ export function AdminPage({ version }: { version: number }) {
         <h1 className="text-2xl font-semibold tracking-tight">管理员</h1>
         <p className="text-sm text-muted-foreground">管理产品和产品申请、查看所有人分享的码、处理无效反馈、设置 LDC 奖励。</p>
       </div>
-      <TabsList className="flex-wrap">
+      <TabsList className="h-auto! max-w-full flex-wrap">
         <TabsTrigger value="reports">
           无效反馈
           {openReports ? <Badge variant="destructive">{openReports}</Badge> : null}

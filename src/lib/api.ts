@@ -149,6 +149,7 @@ export type Claim = {
   /** 1 = 我自己退还的 */
   self_returned: number | null
   sharer_username: string
+  sharer_accepts_tips: number
   sharer_avatar: string | null
   deposit_id: string | null
   deposit_status: DepositStatus | null
@@ -227,6 +228,7 @@ export type NewClaim = {
   /** 这个码一共能给几个人用 */
   code_uses: number
   sharer_username: string
+  sharer_accepts_tips: number
   deposit_cents: number | null
 }
 

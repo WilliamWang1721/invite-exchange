@@ -2784,12 +2784,14 @@ app.post('/queue-offers/:id/claim', async (c) => {
   dropProductsCache(c)
   const qs = await getQueueSettings(c.env.DB)
   const info = await c.env.DB.prepare(
-    `SELECT c.note, p.name AS product, p.mode, u.username AS sharer_username
+    `SELECT c.note, p.name AS product, p.mode, u.username AS sharer_username,
+            COALESCE(pr.accept_tips, 0) AS sharer_accepts_tips
        FROM codes c JOIN products p ON p.key = c.product_key JOIN users u ON u.id = c.sharer_id
+       LEFT JOIN user_prefs pr ON pr.user_id = u.id AND u.linuxdo_id > 0
       WHERE c.id = ?`,
   )
     .bind(row.code_id)
-    .first<{ note: string | null; product: string; mode: Mode; sharer_username: string }>()
+    .first<{ note: string | null; product: string; mode: Mode; sharer_username: string; sharer_accepts_tips: number }>()
   return c.json({
     claim: { id: row.id, code: row.code, claimed_at: row.claimed_at, redeem_by: row.redeem_by, ...info, queued: true },
     redeem_extra_minutes: qs.queue_redeem_extra_minutes,
@@ -2858,12 +2860,14 @@ app.post('/claim', async (c) => {
       .run()
     await serveQueue(c.env, key, waitUntilOf(c))
     const info = await c.env.DB.prepare(
-      `SELECT c.note, p.name AS product, p.mode, c.max_uses AS code_uses, u.username AS sharer_username
+      `SELECT c.note, p.name AS product, p.mode, c.max_uses AS code_uses, u.username AS sharer_username,
+              COALESCE(pr.accept_tips, 0) AS sharer_accepts_tips
          FROM codes c JOIN products p ON p.key = c.product_key JOIN users u ON u.id = c.sharer_id
+         LEFT JOIN user_prefs pr ON pr.user_id = u.id AND u.linuxdo_id > 0
         WHERE c.id = ?`,
     )
       .bind(row.code_id)
-      .first<{ note: string | null; product: string; mode: Mode; code_uses: number; sharer_username: string }>()
+      .first<{ note: string | null; product: string; mode: Mode; code_uses: number; sharer_username: string; sharer_accepts_tips: number }>()
     return c.json({
       claim: {
         id: row.id,
@@ -3188,6 +3192,7 @@ app.get('/my/claimed', async (c) => {
   const { results } = await c.env.DB.prepare(
     `SELECT x.id, x.product_key, p.name AS product, p.mode, x.code, c.note, x.claimed_at, x.redeem_by, x.thanked_at, x.void_at,
             u.username AS sharer_username, u.avatar_url AS sharer_avatar,
+            COALESCE(pr.accept_tips, 0) AS sharer_accepts_tips,
             r.status AS report_status, r.self_return AS self_returned,
             d.id AS deposit_id, d.status AS deposit_status, d.amount_cents AS deposit_cents,
             d.relay_code_id IS NOT NULL AS relayed, d.refund_due_at
@@ -3195,6 +3200,7 @@ app.get('/my/claimed', async (c) => {
        JOIN products p ON p.key = x.product_key
        JOIN codes c ON c.id = x.code_id
        JOIN users u ON u.id = x.sharer_id
+       LEFT JOIN user_prefs pr ON pr.user_id = u.id AND u.linuxdo_id > 0
        LEFT JOIN reports r ON r.claim_id = x.id
        LEFT JOIN relay_deposits d ON d.claim_id = x.id
       WHERE x.user_id = ?

@@ -2,6 +2,7 @@
 // 用自己的用户名和产品，不依赖前面测试留下的数据。打赏全程用假的 LINUX DO Credit，不会有真的 LDC 付款。
 import http from 'node:http'
 import { createHash } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 
 const BASE = process.env.BASE ?? 'http://127.0.0.1:8799'
@@ -11,6 +12,15 @@ const ok = (name) => {
   passed++
   console.log(`  ✓ ${name}`)
 }
+
+// 和微应用测试一样，直接插入升级前已创建的旧打赏单，继续验证历史资金的转交。
+const d1 = process.env.DB_FILE
+  ? async (sql) => {
+      const { DatabaseSync } = await import('node:sqlite')
+      const db = new DatabaseSync(process.env.DB_FILE)
+      try { db.exec(sql) } finally { db.close() }
+    }
+  : async (sql) => execFileSync('npx', ['wrangler', 'd1', 'execute', 'invite-exchange', '--local', '-c', 'test/wrangler.test.jsonc', '--persist-to', '.wrangler-test', '--command', sql], { stdio: 'pipe' })
 
 const epaySign = (params, secret) =>
   createHash('md5')
@@ -139,13 +149,13 @@ try {
   {
     assert.equal((await new Client().json('/api/my/prefs')).status, 401)
     const p0 = await giver.json('/api/my/prefs')
-    assert.deepEqual(p0.data, { onboarded: false, show_on_leaderboard: false })
+    assert.deepEqual(p0.data, { onboarded: false, show_on_leaderboard: false, accept_tips: false, tip_url: null })
     ok('新用户还没看过引导，默认不上排行榜')
 
     const p1 = await giver.json('/api/my/prefs', 'POST', { onboarded: true })
-    assert.deepEqual(p1.data, { onboarded: true, show_on_leaderboard: false })
+    assert.deepEqual(p1.data, { onboarded: true, show_on_leaderboard: false, accept_tips: false, tip_url: null })
     const p2 = await giver.json('/api/my/prefs', 'POST', { show_on_leaderboard: true })
-    assert.deepEqual(p2.data, { onboarded: true, show_on_leaderboard: true })
+    assert.deepEqual(p2.data, { onboarded: true, show_on_leaderboard: true, accept_tips: false, tip_url: null })
     ok('看完引导记一次，之后改展示设置不会把引导状态清掉')
 
     const bad = await giver.raw('/api/my/prefs', {
@@ -172,6 +182,7 @@ try {
       const r = await c.json('/api/claim', 'POST', { product_key: key })
       assert.equal(r.status, 200, JSON.stringify(r.data))
       claimRes.push(r.data.claim)
+      assert.equal(r.data.claim.sharer_accepts_tips, 0)
     }
     const board = (await new Client().json('/api/leaderboard')).data
     const names = board.entries.map((e) => e.username)
@@ -212,6 +223,48 @@ try {
     const mine = (await taker.json('/api/my/claimed')).data.claims.find((x) => x.id === c1.id)
     assert.ok(mine)
     const sharer = mine.sharer_username
+    const contributor = sharer === 'cm_giver' ? giver : quiet
+
+    assert.equal(mine.sharer_accepts_tips, 0)
+    assert.equal((await taker.json('/api/tips', 'POST', { target: 'sharer', claim_id: c1.id })).data.error, 'tips_disabled')
+    assert.equal((await contributor.json('/api/my/prefs', 'POST', { accept_tips: true })).data.error, 'tip_url_required')
+    assert.equal((await contributor.json('/api/my/prefs', 'POST', { accept_tips: 'true' })).status, 400)
+    for (const tip_url of ['', 'javascript:alert(1)', 'https://evil.example/paying/online?token=x',
+      'https://credit.linux.do.evil.example/paying/online?token=x', 'https://user@credit.linux.do/paying/online?token=x',
+      'https://credit.linux.do/home?token=x', 'https://credit.linux.do/paying/online',
+      'https://credit.linux.do/paying/online?token=x&return_url=https://evil.example',
+      'https://credit.linux.do/paying/online?token=x&token=y']) {
+      assert.equal((await contributor.json('/api/my/prefs', 'POST', { accept_tips: true, tip_url })).data.error, 'bad_tip_url', tip_url)
+    }
+    const tipUrl = 'https://credit.linux.do/paying/online?token=contributor-test'
+    const enabled = await contributor.json('/api/my/prefs', 'POST', { accept_tips: true, tip_url: tipUrl })
+    assert.equal(enabled.status, 200, JSON.stringify(enabled.data))
+    assert.equal(enabled.data.accept_tips, true)
+    assert.equal(enabled.data.tip_url, tipUrl)
+    await contributor.json('/api/my/prefs', 'POST', { onboarded: true, show_on_leaderboard: true })
+    assert.equal((await contributor.json('/api/my/prefs')).data.tip_url, tipUrl)
+    assert.equal((await taker.json('/api/my/prefs')).data.tip_url, null)
+    assert.equal((await taker.json('/api/my/claimed')).data.claims.find((x) => x.id === c1.id).sharer_accepts_tips, 1)
+    const beforeDirect = (await boss.json('/api/admin/tips')).data.tips.length
+    const direct = await taker.json('/api/tips', 'POST', { target: 'sharer', claim_id: c1.id })
+    assert.deepEqual(direct.data, { url: tipUrl, id: `direct-tip-${c1.id}`, direct: true })
+    assert.equal((await taker.json(`/api/tips/${direct.data.id}`)).status, 404)
+    assert.equal((await boss.json('/api/admin/tips')).data.tips.length, beforeDirect)
+    assert.equal(distributes.length, 0)
+    await contributor.json('/api/my/prefs', 'POST', { accept_tips: false })
+    assert.equal((await taker.json('/api/my/claimed')).data.claims.find((x) => x.id === c1.id).sharer_accepts_tips, 0)
+    assert.equal((await taker.json('/api/tips', 'POST', { target: 'sharer', claim_id: c1.id })).data.error, 'tips_disabled')
+    ok('默认关闭；开启必须有合法 LDC 链接；直付不建站长收款单、不分发、不伪报已付；关闭马上生效')
+
+    const legacyTip = async (amount) => {
+      const id = `tip-${crypto.randomUUID()}`
+      const amount_cents = Math.round(Number(amount) * 100)
+      const t = Date.now()
+      await d1(`INSERT INTO tips (id, from_user_id, target, to_user_id, claim_id, product_key, amount_cents, status, created_at, updated_at)
+        SELECT '${id}', user_id, 'sharer', sharer_id, id, product_key, ${amount_cents}, 'pending', ${t}, ${t} FROM claims WHERE id = '${c1.id}'`)
+      const q = new URLSearchParams({ out_trade_no: id, money: (amount_cents / 100).toFixed(2), name: '历史贡献者打赏' })
+      return { data: { id, amount_cents, url: `http://127.0.0.1:8800/epay/pay/submit.php?${q}` } }
+    }
 
     assert.equal((await new Client().json('/api/tips', 'POST', { target: 'platform', amount: 5 })).status, 401)
     for (const amount of [0.99, '0', 'abc', '1.234', -3]) {
@@ -248,9 +301,8 @@ try {
     assert.equal(distributes.length, 0)
     ok('回调验签、核对金额后记为已付；重复回调不出错；给服务商的不会转给任何人')
 
-    // 打赏贡献者
-    const s = await taker.json('/api/tips', 'POST', { target: 'sharer', claim_id: c1.id, amount: '2.5' })
-    assert.equal(s.status, 200, JSON.stringify(s.data))
+    // 升级前已创建的打赏：即使贡献者现在没开启，也要继续转交历史已付款项
+    const s = await legacyTip('2.5')
     assert.equal(new URL(s.data.url).searchParams.get('money'), '2.50')
     assert.equal(s.data.amount_cents, 250)
     assert.equal((await notifyPaid(s.data.url)).text, 'success')
@@ -267,11 +319,11 @@ try {
     assert.equal(distributes[0].amount, 2.5)
     assert.equal(distributes[0].out_trade_no, `fwd-${s.data.id}`)
     assert.match(distributes[0].remark, /cm_taker 打赏了你/)
-    ok('打赏贡献者：付款成功后从站长商户把同样金额转给分享者，单号不和付款单撞')
+    ok('历史打赏继续转给分享者，单号不和付款单撞；不受新接受打赏开关影响')
 
     // 转交失败 → 管理员重试
     failNext = 1
-    const s2 = await taker.json('/api/tips', 'POST', { target: 'sharer', claim_id: c1.id, amount: 3 })
+    const s2 = await legacyTip(3)
     await notifyPaid(s2.data.url)
     let t2 = (await taker.json(`/api/tips/${s2.data.id}`)).data.tip
     for (let i = 0; i < 20 && t2.status !== 'forward_failed'; i++) {
@@ -297,7 +349,7 @@ try {
 
     // 转交其实到账了、回应丢了：当场查单确认，记为已转，不会再转一次
     loseNext = 1
-    const s3 = await taker.json('/api/tips', 'POST', { target: 'sharer', claim_id: c1.id, amount: 4 })
+    const s3 = await legacyTip(4)
     await notifyPaid(s3.data.url)
     let t3 = (await taker.json(`/api/tips/${s3.data.id}`)).data.tip
     for (let i = 0; i < 20 && t3.status !== 'forwarded'; i++) {
@@ -313,7 +365,7 @@ try {
     // 回应丢了、当时查单也失败 → 先记失败；重试时 LDC 回重复单 → 查单确认 → 记为已转，钱只转了一次
     loseNext = 1
     queryFailNext = 1
-    const s4 = await taker.json('/api/tips', 'POST', { target: 'sharer', claim_id: c1.id, amount: 5 })
+    const s4 = await legacyTip(5)
     await notifyPaid(s4.data.url)
     let t4 = (await taker.json(`/api/tips/${s4.data.id}`)).data.tip
     for (let i = 0; i < 20 && t4.status !== 'forward_failed'; i++) {
@@ -331,6 +383,7 @@ try {
     // 测试账号收不了 LDC
     const tester = new Client()
     assert.equal((await tester.json('/api/auth/test-login', 'POST', { password: 'test-pass' })).status, 200)
+    assert.equal((await tester.json('/api/my/prefs', 'POST', { accept_tips: true, tip_url: tipUrl })).data.error, 'not_ldc_user')
     assert.equal((await tester.json('/api/codes', 'POST', { product_key: key, codes: 'CM-T1' })).status, 200)
     const tk = await new Client().devLogin('cm_taker3')
     const tc = await tk.json('/api/claim', 'POST', { product_key: key })

@@ -34,7 +34,7 @@ function Who({ name, avatar }: { name: string; avatar: string | null }) {
   )
 }
 
-// 管理员：感谢打赏。打赏服务商的直接进站长商户；打赏贡献者的付款后自动转给分享者，转交失败的可以在这里重试。
+// 管理员：服务商打赏和历史中转打赏；贡献者的新直付打赏不经过本站。
 export function AdminTipsPanel({ version }: { version: number }) {
   const [summary, setSummary] = useState<AdminTipSummary | null>(null)
   const [configured, setConfigured] = useState<boolean | null>(null)
@@ -103,7 +103,7 @@ export function AdminTipsPanel({ version }: { version: number }) {
         <CardHeader>
           <CardTitle>最近的打赏</CardTitle>
           <CardDescription>
-            打赏贡献者的 LDC 先付到站长商户，付款成功后自动原样转给分享者；转交失败会自动重试几次，也可以手动重试。
+            贡献者的新打赏直接付到其 LDC 账户，不在此记账。这里保留服务商打赏和历史中转订单；历史转交失败仍会自动重试，也可手动重试。
           </CardDescription>
         </CardHeader>
         <CardContent>

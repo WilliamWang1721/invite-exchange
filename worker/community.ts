@@ -53,14 +53,39 @@ export function parseTipAmount(v: unknown): number | null {
 
 // ---------- 偏好（引导看过没、是否上排行榜） ----------
 
-type Prefs = { onboarded: boolean; show_on_leaderboard: boolean }
+type Prefs = { onboarded: boolean; show_on_leaderboard: boolean; accept_tips: boolean; tip_url: string | null }
+
+export function validTipUrl(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 500) return null
+  try {
+    const u = new URL(value.trim())
+    if (u.origin !== 'https://credit.linux.do' || u.username || u.password || u.hash || u.pathname !== '/paying/online') return null
+    const token = u.searchParams.get('token')
+    if (!token || !/^[A-Za-z0-9_-]{1,200}$/.test(token) || [...u.searchParams].length !== 1) return null
+    return u.toString()
+  } catch {
+    return null
+  }
+}
+
+/** 只向领取者提供仍接受打赏的真实分享者的链接；不生成本站收款订单。 */
+export async function contributorTipUrl(db: D1Database, userId: number, claimId: string): Promise<string | null> {
+  const row = await db.prepare(
+    `SELECT pr.tip_url FROM claims x
+       JOIN users u ON u.id = x.sharer_id JOIN user_prefs pr ON pr.user_id = u.id
+      WHERE x.id = ? AND x.user_id = ? AND x.void_at IS NULL
+        AND x.sharer_id <> x.user_id AND u.linuxdo_id > 0 AND pr.accept_tips = 1`,
+  ).bind(claimId, userId).first<{ tip_url: string | null }>()
+  return validTipUrl(row?.tip_url)
+}
 
 async function getPrefs(db: D1Database, userId: number): Promise<Prefs> {
   const row = await db
-    .prepare('SELECT onboarded_at, show_on_leaderboard FROM user_prefs WHERE user_id = ?')
+    .prepare('SELECT onboarded_at, show_on_leaderboard, accept_tips, tip_url FROM user_prefs WHERE user_id = ?')
     .bind(userId)
-    .first<{ onboarded_at: number | null; show_on_leaderboard: number }>()
-  return { onboarded: Boolean(row?.onboarded_at), show_on_leaderboard: row?.show_on_leaderboard === 1 }
+    .first<{ onboarded_at: number | null; show_on_leaderboard: number; accept_tips: number; tip_url: string | null }>()
+  return { onboarded: Boolean(row?.onboarded_at), show_on_leaderboard: row?.show_on_leaderboard === 1,
+    accept_tips: row?.accept_tips === 1, tip_url: row?.tip_url ?? null }
 }
 
 // ---------- 排行榜 ----------
@@ -212,20 +237,31 @@ export function mountCommunity(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
   app.post('/my/prefs', async (c) => {
     const user = c.get('user')
     if (!user) return fail(c, 401, 'login_required', '请先登录')
-    const b = await c.req.json<{ onboarded?: unknown; show_on_leaderboard?: unknown }>().catch(() => null)
+    const b = await c.req.json<{ onboarded?: unknown; show_on_leaderboard?: unknown; accept_tips?: unknown; tip_url?: unknown }>().catch(() => null)
     if (!b) return fail(c, 400, 'bad_body', '请求格式不对')
     const onboarded = b.onboarded === true
     const show = typeof b.show_on_leaderboard === 'boolean' ? (b.show_on_leaderboard ? 1 : 0) : null
+    if (b.accept_tips !== undefined && typeof b.accept_tips !== 'boolean') return fail(c, 400, 'bad_tipping', '接受打赏开关必须是布尔值')
+    const accept = typeof b.accept_tips === 'boolean' ? Number(b.accept_tips) : null
+    const tipUrl = b.tip_url === undefined ? undefined : validTipUrl(b.tip_url)
+    if (b.tip_url !== undefined && !tipUrl) return fail(c, 400, 'bad_tip_url', '请填写 LDC 在线收款链接：https://credit.linux.do/paying/online?token=…')
+    if (accept === 1 || tipUrl !== undefined) {
+      if (user.linuxdo_id <= 0) return fail(c, 409, 'not_ldc_user', '只有 LinuxDO 账号可以接受 LDC 打赏')
+      const prefs = await getPrefs(c.env.DB, user.id)
+      if (accept === 1 && !(tipUrl ?? prefs.tip_url)) return fail(c, 400, 'tip_url_required', '开启接受打赏前，请先填写自己的 LDC 收款链接')
+    }
     const t = now()
     await c.env.DB.prepare(
-      `INSERT INTO user_prefs (user_id, onboarded_at, show_on_leaderboard, updated_at)
-       VALUES (?1, CASE WHEN ?2 THEN ?4 END, COALESCE(?3, 0), ?4)
+      `INSERT INTO user_prefs (user_id, onboarded_at, show_on_leaderboard, updated_at, accept_tips, tip_url)
+       VALUES (?1, CASE WHEN ?2 THEN ?4 END, COALESCE(?3, 0), ?4, COALESCE(?5, 0), ?6)
        ON CONFLICT(user_id) DO UPDATE SET
          onboarded_at = CASE WHEN ?2 THEN COALESCE(onboarded_at, ?4) ELSE onboarded_at END,
          show_on_leaderboard = COALESCE(?3, show_on_leaderboard),
+         accept_tips = COALESCE(?5, accept_tips),
+         tip_url = COALESCE(?6, tip_url),
          updated_at = ?4`,
     )
-      .bind(user.id, onboarded ? 1 : 0, show, t)
+      .bind(user.id, onboarded ? 1 : 0, show, t, accept, tipUrl ?? null)
       .run()
     // 不想展示了要马上生效
     if (show !== null) boardCache = {}
@@ -250,42 +286,38 @@ export function mountCommunity(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
     return c.json({ range, entries, me })
   })
 
-  // 发起打赏：生成 LINUX DO Credit 付款链接，浏览器跳过去付，付完 LDC 回调 /api/ldc/notify
+  // 贡献者直接用自己的链接；服务商建本站商户订单，付完 LDC 回调 /api/ldc/notify。
   app.post('/tips', async (c) => {
     const user = c.get('user')
     if (!user) return fail(c, 401, 'login_required', '请先登录')
     const b = await c.req.json<{ target?: unknown; claim_id?: unknown; amount?: unknown }>().catch(() => null)
     const target = b?.target === 'sharer' ? 'sharer' : b?.target === 'platform' ? 'platform' : null
     if (!target) return fail(c, 400, 'bad_target', '要选打赏给贡献者还是服务商')
+    const db = c.env.DB
+    if (target === 'sharer') {
+      const claimId = typeof b?.claim_id === 'string' ? b.claim_id : ''
+      const cl = await db
+        .prepare(
+          `SELECT x.sharer_id, x.void_at, u.linuxdo_id
+             FROM claims x JOIN users u ON u.id = x.sharer_id
+            WHERE x.id = ? AND x.user_id = ?`,
+        )
+        .bind(claimId, user.id)
+        .first<{ sharer_id: number; void_at: number | null; linuxdo_id: number }>()
+      if (!cl) return fail(c, 404, 'no_claim', '只能打赏你领到的码的分享者')
+      if (cl.void_at) return fail(c, 409, 'claim_void', '这次领取已作废，不能打赏分享者')
+      if (cl.sharer_id === user.id) return fail(c, 409, 'self', '不能打赏自己')
+      if (cl.linuxdo_id <= 0) return fail(c, 409, 'not_ldc_user', '这位分享者不是 LinuxDO 账号，收不了 LDC')
+      const url = await contributorTipUrl(db, user.id, claimId)
+      if (!url) return fail(c, 409, 'tips_disabled', '这位贡献者尚未开启接受打赏')
+      return c.json({ url, id: `direct-tip-${claimId}`, direct: true })
+    }
+
     const amount = parseTipAmount(b?.amount)
     if (amount === null) return fail(c, 400, 'bad_amount', '金额要是数字，最多两位小数')
     if (amount < TIP_MIN_CENTS) return fail(c, 400, 'too_small', `打赏不能少于 ${cents(TIP_MIN_CENTS)} LDC`)
     if (amount > TIP_MAX_CENTS) return fail(c, 400, 'too_large', `单次打赏最多 ${cents(TIP_MAX_CENTS)} LDC`)
     if (!ldcConfigured(c.env)) return fail(c, 409, 'ldc_not_configured', '站点还没接上 LINUX DO Credit，暂时不能打赏')
-
-    const db = c.env.DB
-    let toUserId: number | null = null
-    let claimId: string | null = null
-    let productKey: string | null = null
-    let label = '感谢打赏：邀请码交换'
-    if (target === 'sharer') {
-      claimId = typeof b?.claim_id === 'string' ? b.claim_id : ''
-      const cl = await db
-        .prepare(
-          `SELECT x.sharer_id, x.product_key, x.void_at, u.linuxdo_id, u.username, p.name AS product
-             FROM claims x JOIN users u ON u.id = x.sharer_id JOIN products p ON p.key = x.product_key
-            WHERE x.id = ? AND x.user_id = ?`,
-        )
-        .bind(claimId, user.id)
-        .first<{ sharer_id: number; product_key: string; void_at: number | null; linuxdo_id: number; username: string; product: string }>()
-      if (!cl) return fail(c, 404, 'no_claim', '只能打赏你领到的码的分享者')
-      if (cl.void_at) return fail(c, 409, 'claim_void', '这次领取已作废，不能打赏分享者')
-      if (cl.sharer_id === user.id) return fail(c, 409, 'self', '不能打赏自己')
-      if (cl.linuxdo_id <= 0) return fail(c, 409, 'not_ldc_user', '这位分享者不是 LinuxDO 账号，收不了 LDC')
-      toUserId = cl.sharer_id
-      productKey = cl.product_key
-      label = `感谢 ${cl.username} 分享的 ${cl.product} 邀请码`
-    }
 
     const t = now()
     const recent = await db
@@ -301,13 +333,13 @@ export function mountCommunity(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
         `INSERT INTO tips (id, from_user_id, target, to_user_id, claim_id, product_key, amount_cents, status, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
       )
-      .bind(id, user.id, target, toUserId, claimId, productKey, amount, t, t)
+      .bind(id, user.id, target, null, null, null, amount, t, t)
       .run()
     const origin = new URL(c.req.url).origin
     const params: Record<string, string> = {
       pid: c.env.LDC_CLIENT_ID!,
       type: 'epay',
-      name: label.slice(0, 60),
+      name: '感谢打赏：邀请码交换',
       money: cents(amount),
       out_trade_no: id,
       notify_url: `${origin}/api/ldc/notify`,

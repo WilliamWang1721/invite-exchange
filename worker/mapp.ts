@@ -11,6 +11,7 @@
 // 私信提醒：用户在微应用里点「排到时私信提醒我」，平台给一次性 token，存到 mapp_notify_permits；
 // 排队轮到 TA（relay_queue_offers 出现 offered）时，由服务器把 token 交给论坛，论坛发私信。
 import { clientIp } from './client-ip'
+import { contributorTipUrl, validTipUrl } from './community'
 import type { Context, Hono } from 'hono'
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie'
 import { importMappKey, MappAuthError, verifyMappRequest, type MappClaims, type MappJwk } from './mapp-jwt'
@@ -295,7 +296,8 @@ function ldcPayPrefix(env: Env) {
 async function captureFlowPay(c: Context<AppEnv>, user: User | null, body: unknown, cfg: { audience: string }) {
   if (!user || !body || typeof body !== 'object') return body
   const b = body as Record<string, unknown>
-  if (typeof b.url !== 'string' || !b.url.startsWith(ldcPayPrefix(c.env)) || typeof b.id !== 'string') return body
+  if (typeof b.url !== 'string' || typeof b.id !== 'string') return body
+  if (b.direct === true ? !b.id.startsWith('direct-tip-') || !validTipUrl(b.url) : !b.url.startsWith(ldcPayPrefix(c.env))) return body
   const t = Date.now()
   await c.env.DB.prepare(
     `INSERT INTO mapp_pay_links (user_id, ref_id, url, created_at) VALUES (?, ?, ?, ?)
@@ -568,9 +570,14 @@ export function mountMappRoutes(app: Hono<AppEnv>) {
     const link = await c.env.DB.prepare('SELECT ref_id, url, created_at FROM mapp_pay_links WHERE user_id = ?')
       .bind(user.id)
       .first<{ ref_id: string; url: string; created_at: number }>()
-    if (!link || Date.now() - link.created_at > PAY_LINK_TTL || !link.url.startsWith(ldcPayPrefix(c.env))) {
+    if (!link || Date.now() - link.created_at > PAY_LINK_TTL) {
       return PAY_PAGE('没有待付款的单', `没找到你（${user.username}）在微应用里刚开的付款单。请回到 LINUX DO 微应用重新点一次付款；如果网页版登录的不是同一个账号，先退出再用同一个账号登录。`)
     }
+    if (link.ref_id.startsWith('direct-tip-')) {
+      const url = await contributorTipUrl(c.env.DB, user.id, link.ref_id.slice('direct-tip-'.length))
+      return url ? c.redirect(url) : PAY_PAGE('贡献者未开启接受打赏', '这位贡献者已关闭接受打赏，或这次领取已作废。')
+    }
+    if (!link.url.startsWith(ldcPayPrefix(c.env))) return PAY_PAGE('付款链接无效', '请回到微应用重新发起付款。')
     const status = await payStatus(c.env.DB, user.id, link.ref_id)
     if (status && status !== 'pending') {
       return PAY_PAGE('这笔已经付过了', '这张单已经付款或已关闭，回到 LINUX DO 微应用就能看到最新状态。')

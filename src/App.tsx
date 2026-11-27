@@ -257,12 +257,12 @@ export default function App() {
     <div className="min-h-svh bg-background">
       <Tabs value={tab} onValueChange={go} className="gap-0">
         <header className="sticky top-0 z-20 border-b bg-background/95 backdrop-blur">
-          <div className="mx-auto flex h-14 max-w-5xl items-center gap-4 px-4">
-            <a href="#square" onClick={() => go('square')} className="flex items-center gap-2 font-semibold">
-              <Ticket className="size-5" />
+          <div className="mx-auto flex min-h-14 max-w-5xl flex-wrap items-center gap-x-2 gap-y-2 px-4 py-2 lg:flex-nowrap lg:gap-x-4">
+            <a href="#square" onClick={() => go('square')} className="flex shrink-0 items-center gap-2 font-semibold">
+              <Ticket className="size-5 shrink-0" />
               <span>邀请码交换</span>
             </a>
-            <TabsList className="ml-2 hidden sm:inline-flex">
+            <TabsList className="ml-2 hidden lg:inline-flex">
               <TabsTrigger value="square">广场</TabsTrigger>
               <TabsTrigger value="share">分享邀请码</TabsTrigger>
               <TabsTrigger value="mine">我的</TabsTrigger>
@@ -270,7 +270,7 @@ export default function App() {
               <TabsTrigger value="trust">信用</TabsTrigger>
               {user?.is_admin ? <TabsTrigger value="admin">管理</TabsTrigger> : null}
             </TabsList>
-            <div className="ml-auto flex items-center gap-1">
+            <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
               <Button variant="ghost" size="icon" title="站内搜索" aria-label="站内搜索" onClick={() => go('search')}>
                 <Search />
               </Button>
@@ -280,17 +280,17 @@ export default function App() {
               {!ready ? null : user ? (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <Button variant="ghost" className="gap-2 px-2">
+                    <Button variant="ghost" aria-label="用户菜单" className="gap-2 px-2">
                       <Avatar className="size-7">
                         {user.avatar_url ? <AvatarImage src={user.avatar_url} alt={user.username} /> : null}
                         <AvatarFallback>{user.username.slice(0, 1).toUpperCase()}</AvatarFallback>
                       </Avatar>
-                      <span className="hidden text-sm sm:inline">{user.username}</span>
+                      <span className="hidden max-w-32 truncate text-sm lg:inline">{user.username}</span>
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" className="w-52">
                     <DropdownMenuLabel className="flex items-center justify-between">
-                      <span>{user.username}</span>
+                      <span className="min-w-0 truncate">{user.username}</span>
                       <Badge variant="outline">信任等级 {user.trust_level}</Badge>
                     </DropdownMenuLabel>
                     <DropdownMenuSeparator />
@@ -334,14 +334,15 @@ export default function App() {
                   <Button asChild size="sm">
                     <a href={loginUrl}>
                       <LogIn />
-                      用 LINUX DO 登录
+                      <span className="sm:hidden">登录</span>
+                      <span className="hidden sm:inline">用 LINUX DO 登录</span>
                     </a>
                   </Button>
                 </div>
               )}
             </div>
           </div>
-          <div className="mx-auto max-w-5xl px-4 pb-3 sm:hidden">
+          <div className="mx-auto max-w-5xl px-4 pb-3 lg:hidden">
             <TabsList className="w-full">
               <TabsTrigger value="square">广场</TabsTrigger>
               <TabsTrigger value="share">分享</TabsTrigger>
@@ -353,7 +354,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className="mx-auto max-w-5xl px-4 py-8">
+        <main className="mx-auto w-full min-w-0 max-w-5xl px-4 py-6 sm:py-8">
           <TabsContent value="square">
             <SquarePage
               user={user}

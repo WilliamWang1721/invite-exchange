@@ -388,7 +388,7 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
               <Heart />
               {thanked ? '已感谢' : '感谢分享者'}
             </Button>
-            <Button
+            {claim?.sharer_accepts_tips ? <Button
               variant="outline"
               onClick={() => {
                 if (!claim) return
@@ -397,8 +397,8 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
               }}
             >
               <Coins />
-              打赏
-            </Button>
+              打赏贡献者
+            </Button> : null}
             <Button onClick={() => setClaim(null)}>好的</Button>
           </DialogFooter>
         </DialogContent>
