@@ -968,6 +968,7 @@ async function loadPublicProducts(db: D1Database, anon = false): Promise<PublicP
   // 没登录时，「未登录不可查看」的产品的统计子查询整个跳过（CASE 不成立的分支 SQLite 不会执行）
   const stat = (sql: string, empty = '0') =>
     anon ? `CASE WHEN p.login_required = 1 THEN ${empty} ELSE ${sql} END` : sql
+  const onlyOpen = anon ? ' AND p.login_required = 0' : ''
   const [{ results: rows }, totals, settings] = await Promise.all([
     db
       .prepare(
@@ -998,10 +999,20 @@ async function loadPublicProducts(db: D1Database, anon = false): Promise<PublicP
       .all<PublicProductRow>(),
     db
       .prepare(
+        // 没登录时全站总数也不算「未登录不可查看」的产品
         `SELECT (SELECT COALESCE(SUM(${REMAINING}), 0) FROM codes c JOIN products p ON p.key = c.product_key
-                  WHERE c.status = 'available' AND p.active = 1) AS available,
-                (SELECT COUNT(*) FROM claims) AS claimed,
-                (SELECT COUNT(DISTINCT sharer_id) FROM codes WHERE status <> 'withdrawn') AS sharers,
+                  WHERE c.status = 'available' AND p.active = 1${onlyOpen}) AS available,
+                ${
+                  anon
+                    ? `(SELECT COUNT(*) FROM claims x JOIN products p ON p.key = x.product_key WHERE p.login_required = 0)`
+                    : `(SELECT COUNT(*) FROM claims)`
+                } AS claimed,
+                ${
+                  anon
+                    ? `(SELECT COUNT(DISTINCT c.sharer_id) FROM codes c JOIN products p ON p.key = c.product_key
+                         WHERE c.status <> 'withdrawn' AND p.login_required = 0)`
+                    : `(SELECT COUNT(DISTINCT sharer_id) FROM codes WHERE status <> 'withdrawn')`
+                } AS sharers,
                 (SELECT COALESCE(SUM(amount_cents), 0) FROM payouts WHERE status = 'sent') AS rewarded_cents`,
       )
       .first(),
