@@ -422,6 +422,22 @@ try {
     assert.deepEqual(again.data.found.map((f) => f.username), ['xt_odd'])
     ok('付了钱但回调没认下的单：管理员能先列出来，补认后能领码；金额对不上的只列出不补记；不发起任何退款')
 
+    // 善后：补记的人收到「已补记」通知，金额不符的人收到「待核对」通知；管理员看到告警和回调看护
+    const n4 = (await u4.json('/api/my/queue')).data.notices
+    assert.ok(n4.some((n) => n.kind === 'late_paid'), JSON.stringify(n4))
+    const n5 = (await u5.json('/api/my/queue')).data.notices
+    assert.ok(n5.some((n) => n.kind === 'paid_mismatch'), JSON.stringify(n5))
+    const rq = (await boss.json('/api/admin/relay-queue')).data
+    const kinds = rq.alerts.map((a) => a.kind)
+    assert.ok(kinds.includes('ldc_notify_missed'), JSON.stringify(kinds))
+    assert.ok(kinds.includes('ldc_amount_mismatch'))
+    assert.ok(kinds.includes('ldc_notify_rejected'))
+    assert.ok(rq.payment.last_notify_at > 0 && rq.payment.last_reject_at > 0, JSON.stringify(rq.payment))
+    // 补记的押金在「我的押金」里不显示成自动退款
+    const md = (await u4.json('/api/my/deposits')).data.deposits
+    assert.ok(JSON.stringify(md).includes('"auto_refund":null'))
+    ok('善后：补记的用户收到「已补记，可以领码」通知，金额不符的收到「待核对」通知；管理员看到付款回调告警和最近收到回调的时间')
+
     await boss.json('/api/admin/settings', 'PUT', { relay_enabled: false, hold_hours: 24 })
   }
 

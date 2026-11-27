@@ -59,7 +59,22 @@ function left(ms: number) {
 
 const ldc = (cents: number) => (cents / 100).toFixed(2).replace(/\.?0+$/, '')
 
+// 付款核对的通知（不是退款）：late_paid = 付了钱但当时没记上，现在补记好了；paid_mismatch = LDC 实收金额和单子对不上，等管理员核对
+const isPayNotice = (n: RelayNotice) => n.kind === 'late_paid' || n.kind === 'paid_mismatch'
+
+function payNoticeState(n: RelayNotice) {
+  if (n.kind === 'paid_mismatch') return '这笔押金还没记上。管理员会核对后处理，不用重复付款'
+  if (n.deposit_status === 'paid') return '已付，可以去广场领码了（排队的会按顺序给你发码）'
+  if (n.deposit_status === 'used') return '已用这笔押金领到码'
+  if (n.deposit_status === 'refunded') return '已退回'
+  return '已补记'
+}
+
 function noticeReason(n: RelayNotice) {
+  if (n.kind === 'late_paid')
+    return '你付的押金当时没被系统及时记上，所以领码时还提示要付押金。系统已经向 LINUX DO Credit 核对过，确认你付了，已经补记为已付。抱歉耽误你了。'
+  if (n.kind === 'paid_mismatch')
+    return 'LINUX DO Credit 显示你付了款，但金额和押金单上的不一致，系统没有自动记上。管理员会核对并处理，你的钱不会丢。'
   if (n.kind === 'chains_dead')
     return '这个产品的接力链全部断了（领到码的人都没有把自己的码放回来），排队和押金暂时用不上，所以系统自动把押金退给你。'
   if (n.kind === 'idle') return '你付的押金一直没用上（没在排队，也没用它领码），所以系统自动把押金退给你。'
@@ -304,11 +319,20 @@ export function QueueWatcher({
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Undo2 className="size-5" />
-              押金{notice?.deposit_status === 'refunded' ? '已' : '正在'}自动退回：{notice?.product}
+              {notice && isPayNotice(notice)
+                ? `${notice.kind === 'late_paid' ? '押金已补记' : '押金付款待核对'}：${notice.product}`
+                : `押金${notice?.deposit_status === 'refunded' ? '已' : '正在'}自动退回：${notice?.product ?? ''}`}
             </DialogTitle>
             <DialogDescription>{notice ? noticeReason(notice) : ''}</DialogDescription>
           </DialogHeader>
-          {notice ? (
+          {notice && isPayNotice(notice) ? (
+            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
+              <dt className="text-muted-foreground">押金</dt>
+              <dd className="font-medium">{ldc(notice.amount_cents)} LDC</dd>
+              <dt className="text-muted-foreground">现在</dt>
+              <dd>{payNoticeState(notice)}</dd>
+            </dl>
+          ) : notice ? (
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
               <dt className="text-muted-foreground">退多少</dt>
               <dd className="font-medium">{ldc(notice.amount_cents)} LDC（押金全额）</dd>

@@ -79,10 +79,11 @@ export async function ldcPaidOrder(env: Env, outTradeNo: string, amountCents: nu
 }
 
 /**
- * 按商户单号查 LDC 付款单：已付成功时返回 LDC 单号和实际到账金额（分），否则（没付、查不到、查询出错）返回 null。
+ * 按商户单号查 LDC 付款单：已付成功时返回 LDC 单号和实际到账金额（分）；没付或查不到返回 null；
+ * 查询本身出错（连不上、HTTP 出错、回的不是 JSON）返回 'error'，让调用方能发现「查单一直失败」。
  * 用来补认付了钱、但回调没被认下的押金单（见 index.ts 的 reconcilePendingPayments）。
  */
-export async function ldcOrderPaid(env: Env, outTradeNo: string): Promise<{ tradeNo: string; cents: number } | null> {
+export async function ldcOrderPaid(env: Env, outTradeNo: string): Promise<{ tradeNo: string; cents: number } | null | 'error'> {
   try {
     const q = new URLSearchParams({
       act: 'order',
@@ -91,18 +92,19 @@ export async function ldcOrderPaid(env: Env, outTradeNo: string): Promise<{ trad
       out_trade_no: outTradeNo,
     })
     const res = await fetch(`${ldcBase(env)}/epay/api.php?${q}`, { headers: { accept: 'application/json' } })
-    if (!res.ok) return null
+    // 查不到的单 LDC 可能回 404 加 JSON，这算「没付」；只有连不上、回的不是 JSON 才算查询出错
     const d = (await res.json().catch(() => null)) as
       | { code?: number | string; status?: number | string; trade_no?: string | number; out_trade_no?: string; money?: string | number }
       | null
-    if (!d || Number(d.code) !== 1 || Number(d.status) !== 1) return null
+    if (!d) return 'error'
+    if (Number(d.code) !== 1 || Number(d.status) !== 1) return null
     if (d.out_trade_no !== undefined && String(d.out_trade_no) !== outTradeNo) return null
     const cents = moneyCents(d.money)
     if (cents === null) return null
     if (d.trade_no === undefined || d.trade_no === null || d.trade_no === '') return null
     return { tradeNo: String(d.trade_no), cents }
   } catch {
-    return null
+    return 'error'
   }
 }
 

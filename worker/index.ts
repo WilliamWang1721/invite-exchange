@@ -1843,11 +1843,14 @@ app.post('/products/:key/deposit', async (c) => {
 // LINUX DO Credit 付款成功的异步通知（GET）。验签、核对商户号和金额后记为已付。必须回纯文本 success。
 app.get('/ldc/notify', async (c) => {
   const q = Object.fromEntries(new URL(c.req.url).searchParams)
-  const bad = (why: string) => {
+  const bad = async (why: string) => {
     console.warn('ldc notify rejected:', why, q.out_trade_no)
+    // 被拒的付款回调都给管理员报警：签名、商户号、金额对不上都可能意味着有人付了钱却没记上
+    await notifyHealth(c.env, 'rejected', why, q.out_trade_no ?? '').catch(() => {})
     return c.text('fail', 400)
   }
   if (!ldcConfigured(c.env)) return bad('not configured')
+  await notifyHealth(c.env, 'received', '', q.out_trade_no ?? '').catch(() => {})
   const want = await epaySign(q, c.env.LDC_CLIENT_SECRET!)
   if ((q.sign ?? '').toLowerCase() !== want) return bad('sign')
   if (q.pid !== c.env.LDC_CLIENT_ID) return bad('pid')
@@ -1863,6 +1866,7 @@ app.get('/ldc/notify', async (c) => {
   // 金额按数值比，以下单时存在押金单上的数为准（LDC 回 "2.5" 和下单时的 "2.50" 是同一笔）
   if (moneyCents(q.money) !== d.amount_cents) return bad('money')
   await settleDeposit(c.env, d, q.trade_no ?? null, waitUntilOf(c))
+  console.log('ldc notify ok:', d.id)
   dropProductsCache(c)
   return c.text('success')
 })
@@ -1885,44 +1889,114 @@ async function settleDeposit(
   return r.meta.changes > 0
 }
 
-// 补认：LDC 已经收了钱、但回调没被认下（以前按字符串比金额，"2.5" 和 "2.50" 对不上就拒了）的押金单。
-// 定时任务每次查一小批还在「待付款」的单（最近 7 天、下单超过 2 分钟），按单号问 LDC：付了就记为已付。
-// 只有 LDC 记的金额和下单金额一致才补记；对不上的只列出来（mismatch），交给管理员决定。
-// 只查询，不发起任何付款或退款。dryRun 时只列出来，不改库。
+// 付款回调的看护：最近一次收到回调、最近一次被拒的时间记在 settings 里，管理后台和日志都能看到。
+const NOTIFY_KEYS = { received: 'ldc_notify_last_at', rejected: 'ldc_notify_last_reject_at' } as const
+async function notifyHealth(env: Env, what: 'received' | 'rejected', why: string, orderId: string) {
+  const t = now()
+  await env.DB.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+    .bind(NOTIFY_KEYS[what], String(t))
+    .run()
+  if (what === 'rejected') {
+    await raiseAlert(
+      env.DB,
+      'ldc_notify_rejected',
+      why,
+      null,
+      `LDC 付款回调被拒（原因：${why}，单号 ${orderId || '无'}）。如果是签名或商户号不对，检查「凭证」里的 LDC 配置；金额不对的单不会自动补记，要人看`,
+      t,
+    )
+  }
+}
+
+// 用户的站内通知（复用 relay_notices，同一笔押金同一种通知只发一次）
+async function depositNotice(env: Env, d: { id: string; user_id: number; product_key: string; amount_cents: number }, kind: string) {
+  await env.DB.prepare(
+    `INSERT OR IGNORE INTO relay_notices (id, user_id, deposit_id, product_key, kind, amount_cents, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  )
+    .bind(crypto.randomUUID(), d.user_id, d.id, d.product_key, kind, d.amount_cents, now())
+    .run()
+}
+
+// 补认：LDC 已经收了钱、但回调没被认下（或回调根本没到）的押金单。
+// 定时任务每次查一小批还在「待付款」的单（最近 7 天、下单超过 2 分钟），按「最久没查过的先查」轮着查，按单号问 LDC：付了就记为已付。
+// 只有 LDC 记的金额和下单金额一致才补记；对不上的只列出来（mismatch），给管理员报警、给本人发通知，不改单子。
+// 靠查单补记上的单说明回调漏了：给管理员报警，给本人发「补记好了，可以领码」的通知。
+// 查单接口一直出错（一张都没查成）也报警。只查询，不发起任何付款或退款。dryRun 时只列出来，不改库、不报警、不通知。
 export async function reconcilePendingPayments(env: Env, opts: { limit?: number; dryRun?: boolean; days?: number } = {}) {
   const limit = opts.limit ?? 30
   const t = now()
   const since = t - (opts.days ?? 7) * DAY
   const found: { kind: 'deposit' | 'stake'; id: string; user_id: number; username: string; product: string | null; ordered_cents: number; paid_cents: number; mismatch: boolean; created_at: number }[] = []
-  if (!ldcConfigured(env)) return { checked: 0, found, settled: 0 }
+  if (!ldcConfigured(env)) return { checked: 0, found, settled: 0, errors: 0 }
   const { results } = await env.DB.prepare(
     `SELECT * FROM (
        SELECT 'deposit' AS kind, d.id AS id, d.user_id AS user_id, u.username AS username, p.name AS product,
-              d.amount_cents AS amount_cents, d.queued AS queued, d.product_key AS product_key, d.created_at AS created_at
+              d.amount_cents AS amount_cents, d.queued AS queued, d.product_key AS product_key, d.created_at AS created_at,
+              d.pay_checked_at AS pay_checked_at
          FROM relay_deposits d JOIN users u ON u.id = d.user_id LEFT JOIN products p ON p.key = d.product_key
         WHERE d.status = 'pending' AND d.created_at > ?1 AND d.created_at < ?2
        UNION ALL
-       SELECT 'stake', s.id, s.user_id, u.username, NULL, s.amount_cents, 0, NULL, s.created_at
+       SELECT 'stake', s.id, s.user_id, u.username, NULL, s.amount_cents, 0, NULL, s.created_at, s.pay_checked_at
          FROM trust_stakes s JOIN users u ON u.id = s.user_id
         WHERE s.status = 'pending' AND s.created_at > ?1 AND s.created_at < ?2
-     ) ORDER BY created_at LIMIT ?3`,
+     ) ORDER BY COALESCE(pay_checked_at, 0), created_at DESC LIMIT ?3`,
   )
     .bind(since, t - 2 * 60 * 1000, opts.dryRun ? 500 : limit)
     .all<{ kind: 'deposit' | 'stake'; id: string; user_id: number; username: string; product: string | null; amount_cents: number; queued: number; product_key: string | null; created_at: number }>()
   let settled = 0
+  let errors = 0
   for (const r of results) {
     const paid = await ldcOrderPaid(env, r.id)
+    if (!opts.dryRun && paid !== 'error') {
+      await env.DB.prepare(`UPDATE ${r.kind === 'deposit' ? 'relay_deposits' : 'trust_stakes'} SET pay_checked_at = ? WHERE id = ?`)
+        .bind(now(), r.id)
+        .run()
+    }
+    if (paid === 'error') {
+      errors++
+      continue
+    }
     if (!paid) continue
     const mismatch = paid.cents !== r.amount_cents
     found.push({ kind: r.kind, id: r.id, user_id: r.user_id, username: r.username, product: r.product, ordered_cents: r.amount_cents, paid_cents: paid.cents, mismatch, created_at: r.created_at })
-    if (opts.dryRun || mismatch) continue
+    if (opts.dryRun) continue
+    const dep = r.kind === 'deposit' ? { id: r.id, user_id: r.user_id, product_key: r.product_key!, amount_cents: r.amount_cents } : null
+    if (mismatch) {
+      console.error('ldc paid amount mismatch:', r.id, 'ordered', r.amount_cents, 'paid', paid.cents)
+      await raiseAlert(
+        env.DB,
+        'ldc_amount_mismatch',
+        r.id,
+        r.product_key,
+        `${r.kind === 'deposit' ? '押金' : '信用押金'}单 ${r.id}：下单 ${cents(r.amount_cents)} LDC，LDC 实收 ${cents(paid.cents)} LDC，金额对不上，没有自动补记，要人看`,
+        now(),
+      )
+      if (dep) await depositNotice(env, dep, 'paid_mismatch')
+      continue
+    }
     const ok =
       r.kind === 'deposit'
         ? await settleDeposit(env, { id: r.id, queued: r.queued, product_key: r.product_key! }, paid.tradeNo)
         : await settleStake(env, r.id, paid.tradeNo)
-    if (ok) settled++
+    if (!ok) continue
+    settled++
+    console.error('ldc notify missed, settled by lookup:', r.id)
+    await raiseAlert(
+      env.DB,
+      'ldc_notify_missed',
+      r.id,
+      r.product_key,
+      `${r.kind === 'deposit' ? '押金' : '信用押金'}单 ${r.id} 已在 LDC 付款，但没有收到（或没认下）付款回调；已主动查单补记为已付。经常出现说明付款回调有问题`,
+      now(),
+    )
+    if (dep) await depositNotice(env, dep, 'late_paid')
   }
-  return { checked: results.length, found, settled }
+  if (!opts.dryRun && results.length > 0 && errors === results.length) {
+    console.error('ldc order lookup failing:', errors, 'errors')
+    await raiseAlert(env.DB, 'ldc_lookup_failed', 'all', null, `主动查单这次 ${errors} 张全部查询出错（LDC 查单接口连不上或返回异常），漏掉的付款补不上，要人看`, now())
+  }
+  return { checked: results.length, found, settled, errors }
 }
 
 app.get('/my/deposits', async (c) => {
@@ -1931,7 +2005,7 @@ app.get('/my/deposits', async (c) => {
   const { results } = await c.env.DB.prepare(
     `SELECT d.id, d.product_key, p.name AS product, d.amount_cents, d.status, d.claim_id, d.queued,
             d.relay_code_id IS NOT NULL AS relayed, d.refund_due_at, d.error, d.created_at, d.paid_at, d.refunded_at,
-            (SELECT n.kind FROM relay_notices n WHERE n.deposit_id = d.id ORDER BY n.created_at DESC LIMIT 1) AS auto_refund
+            (SELECT n.kind FROM relay_notices n WHERE n.deposit_id = d.id AND n.kind IN ('chains_dead', 'idle') ORDER BY n.created_at DESC LIMIT 1) AS auto_refund
        FROM relay_deposits d JOIN products p ON p.key = d.product_key
       WHERE d.user_id = ? AND d.status <> 'pending'
       ORDER BY d.created_at DESC LIMIT 200`,
@@ -3798,7 +3872,20 @@ admin.get('/relay-queue', async (c) => {
     const chains = await relayChainCount(db, p.key)
     rows.push({ ...p, instant_weight: w.instant, queue_weight: w.queue, lanes: relayLanes(chains, w.instant, w.queue) })
   }
-  return c.json({ settings, products: rows, alerts, handled })
+  const health = await db
+    .prepare(
+      `SELECT (SELECT value FROM settings WHERE key = 'ldc_notify_last_at') AS last_notify_at,
+              (SELECT value FROM settings WHERE key = 'ldc_notify_last_reject_at') AS last_reject_at,
+              (SELECT COUNT(*) FROM relay_deposits WHERE status = 'pending' AND created_at > ?) AS pending_1h`,
+    )
+    .bind(now() - 60 * 60 * 1000)
+    .first<{ last_notify_at: string | null; last_reject_at: string | null; pending_1h: number }>()
+  const payment = {
+    last_notify_at: health?.last_notify_at ? Number(health.last_notify_at) : null,
+    last_reject_at: health?.last_reject_at ? Number(health.last_reject_at) : null,
+    pending_1h: health?.pending_1h ?? 0,
+  }
+  return c.json({ settings, products: rows, alerts, handled, payment })
 })
 
 admin.put('/relay-queue/settings', async (c) => {
