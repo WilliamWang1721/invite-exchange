@@ -23,6 +23,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
 import { CopyButton } from '@/components/copy-button'
 import { ReportDialog } from '@/components/report-dialog'
+import { TipDialog, type TipClaim } from '@/components/tip-dialog'
 import { RequestProductDialog } from '@/components/request-product-dialog'
 import {
   api,
@@ -55,6 +56,7 @@ export function MinePage({ user, version, onChanged }: Props) {
   const [editing, setEditing] = useState<SharedCode | null>(null)
   const [remaining, setRemaining] = useState('')
   const [reporting, setReporting] = useState<Claim | null>(null)
+  const [tipFor, setTipFor] = useState<TipClaim | null>(null)
   const [requests, setRequests] = useState<ProductRequest[] | null>(null)
   const [requesting, setRequesting] = useState(false)
   const [reqVersion, setReqVersion] = useState(0)
@@ -346,6 +348,16 @@ export function MinePage({ user, version, onChanged }: Props) {
                         <Heart className={c.thanked_at ? 'fill-foreground' : undefined} />
                         {c.thanked_at ? '已感谢' : '感谢'}
                       </Button>
+                      {!c.void_at ? (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setTipFor({ id: c.id, product: c.product, sharer_username: c.sharer_username })}
+                        >
+                          <Coins />
+                          打赏
+                        </Button>
+                      ) : null}
                       {!c.void_at && (!c.report_status || (c.report_status === 'open' && returnable(c))) ? (
                         <Button variant="ghost" size="sm" onClick={() => setReporting(c)}>
                           {c.report_status ? '退还' : '用不了'}
@@ -528,6 +540,7 @@ export function MinePage({ user, version, onChanged }: Props) {
         </DialogContent>
       </Dialog>
 
+      <TipDialog open={!!tipFor} claim={tipFor} loggedIn={Boolean(user)} onClose={() => setTipFor(null)} />
       <ReportDialog
         claimId={reporting?.id ?? null}
         product={reporting?.product}

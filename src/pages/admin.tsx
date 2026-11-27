@@ -48,6 +48,7 @@ import {
   type Report,
   type Settings,
 } from '@/lib/api'
+import { AdminTipsPanel } from '@/components/admin-tips-panel'
 
 const errMsg = (e: unknown, d: string) => (e instanceof ApiError ? e.message : d)
 
@@ -94,6 +95,7 @@ export function AdminPage({ version, onChanged }: { version: number; onChanged: 
         <TabsTrigger value="users">用户</TabsTrigger>
         <TabsTrigger value="ldc">LDC 奖励</TabsTrigger>
         <TabsTrigger value="relay">接力押金</TabsTrigger>
+        <TabsTrigger value="tips">打赏</TabsTrigger>
         <TabsTrigger value="credentials">凭证</TabsTrigger>
       </TabsList>
       <TabsContent value="reports">
@@ -113,6 +115,9 @@ export function AdminPage({ version, onChanged }: { version: number; onChanged: 
       </TabsContent>
       <TabsContent value="relay">
         <RelayPanel version={version} onChanged={onChanged} />
+      </TabsContent>
+      <TabsContent value="tips">
+        <AdminTipsPanel version={version} />
       </TabsContent>
       <TabsContent value="credentials">
         <CredentialsPanel />

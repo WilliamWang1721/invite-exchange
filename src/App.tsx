@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { FlaskConical, LogIn, LogOut, Ticket } from 'lucide-react'
+import { CircleHelp, Coins, FlaskConical, LogIn, LogOut, Ticket } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
@@ -32,9 +32,13 @@ import { SharePage } from '@/pages/share'
 import { MinePage } from '@/pages/mine'
 import { AdminPage } from '@/pages/admin'
 import { QueueWatcher } from '@/components/queue-watcher'
+import { LeaderboardPage } from '@/pages/leaderboard'
+import { OnboardingDialog } from '@/components/onboarding-dialog'
+import { TipDialog } from '@/components/tip-dialog'
+import { communityApi, type Prefs } from '@/lib/community-api'
 
-type Tab = 'square' | 'share' | 'mine' | 'admin'
-const TABS: Tab[] = ['square', 'share', 'mine', 'admin']
+type Tab = 'square' | 'share' | 'mine' | 'rank' | 'admin'
+const TABS: Tab[] = ['square', 'share', 'mine', 'rank', 'admin']
 
 const LOGIN_ERRORS: Record<string, string> = {
   state: '登录超时或被打断，请再试一次',
@@ -42,6 +46,27 @@ const LOGIN_ERRORS: Record<string, string> = {
   user: '没拿到 LinuxDO 账号信息，请再试一次',
   blocked: '这个 LinuxDO 账号已被禁言或未激活，不能登录',
 }
+
+// LDC 的付款回调可能比浏览器跳回来晚几秒，没付好就再查几次
+async function showTipResult(id: string) {
+  for (let i = 0; i < 4; i++) {
+    const r = await communityApi.tipStatus(id).catch(() => null)
+    if (!r) return
+    const { tip } = r
+    if (tip.status !== 'pending') {
+      toast.success(
+        tip.target === 'sharer'
+          ? `谢谢你的打赏！${ldcText(tip.amount_cents)} LDC 会转给 ${tip.to_username ?? '分享者'}`
+          : `谢谢你对本站的支持！收到 ${ldcText(tip.amount_cents)} LDC`,
+      )
+      return
+    }
+    await new Promise((res) => setTimeout(res, 2000))
+  }
+  toast('还没收到这笔打赏的付款确认。如果已经付了，稍后会自动到账')
+}
+
+const ldcText = (cents: number) => String(Number((cents / 100).toFixed(2)))
 
 function tabFromHash(): Tab {
   const h = window.location.hash.replace('#', '') as Tab
@@ -59,6 +84,10 @@ export default function App() {
   const [testPassword, setTestPassword] = useState('')
   const [testBusy, setTestBusy] = useState(false)
   const refresh = useCallback(() => setVersion((v) => v + 1), [])
+  // 新手引导、排行榜展示设置、打赏
+  const [prefs, setPrefs] = useState<Prefs | null>(null)
+  const [guideOpen, setGuideOpen] = useState(false)
+  const [tipOpen, setTipOpen] = useState(false)
 
   const loadMe = useCallback(
     () =>
@@ -66,21 +95,64 @@ export default function App() {
         setUser(r.user)
         setLimits(r.limits)
         setTestLogin(r.test_login)
+        return r.user
       }),
     [],
   )
 
+  // 登录后读偏好：还没看过引导就弹出来
+  const uid = user?.id
   useEffect(() => {
+    if (!uid) {
+      setPrefs(null)
+      return
+    }
+    communityApi
+      .prefs()
+      .then((p) => {
+        setPrefs(p)
+        if (!p.onboarded) setGuideOpen(true)
+      })
+      .catch(() => {})
+  }, [uid])
+
+  const savePrefs = (body: { onboarded?: true; show_on_leaderboard?: boolean }) =>
+    communityApi
+      .setPrefs(body)
+      .then(setPrefs)
+      .catch(() => toast.error('设置没保存上，稍后再试'))
+
+  const finishGuide = (show: boolean | null) => {
+    setGuideOpen(false)
+    if (!user) return
+    const changed = show !== null && show !== prefs?.show_on_leaderboard
+    if (!prefs?.onboarded || changed) {
+      savePrefs({ onboarded: true, ...(show !== null ? { show_on_leaderboard: show } : {}) }).then(() => {
+        if (changed) refresh()
+      })
+    }
+  }
+
+  const closeGuide = () => {
+    setGuideOpen(false)
+    // 中途关掉也算看过，下次不再自动弹；右上角随时可以重看
+    if (user && prefs && !prefs.onboarded) savePrefs({ onboarded: true })
+  }
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    // 打赏付完从 LINUX DO Credit 跳回来：?tip=单号
+    const tipId = params.get('tip')
     loadMe()
+      .then((u) => {
+        if (tipId && u) showTipResult(tipId)
+      })
       .catch(() => toast.error('连不上服务器'))
       .finally(() => setReady(true))
 
-    const params = new URLSearchParams(window.location.search)
     const err = params.get('login_error')
-    if (err) {
-      toast.error(LOGIN_ERRORS[err] ?? '登录失败')
-      window.history.replaceState(null, '', window.location.pathname + window.location.hash)
-    }
+    if (err) toast.error(LOGIN_ERRORS[err] ?? '登录失败')
+    if (err || tipId) window.history.replaceState(null, '', window.location.pathname + window.location.hash)
     const onHash = () => setTab(tabFromHash())
     window.addEventListener('hashchange', onHash)
     return () => window.removeEventListener('hashchange', onHash)
@@ -127,9 +199,13 @@ export default function App() {
               <TabsTrigger value="square">广场</TabsTrigger>
               <TabsTrigger value="share">分享邀请码</TabsTrigger>
               <TabsTrigger value="mine">我的</TabsTrigger>
+              <TabsTrigger value="rank">排行榜</TabsTrigger>
               {user?.is_admin ? <TabsTrigger value="admin">管理</TabsTrigger> : null}
             </TabsList>
-            <div className="ml-auto">
+            <div className="ml-auto flex items-center gap-1">
+              <Button variant="ghost" size="icon" title="使用指南" aria-label="使用指南" onClick={() => setGuideOpen(true)}>
+                <CircleHelp />
+              </Button>
               {!ready ? null : user ? (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
@@ -178,6 +254,7 @@ export default function App() {
               <TabsTrigger value="square">广场</TabsTrigger>
               <TabsTrigger value="share">分享</TabsTrigger>
               <TabsTrigger value="mine">我的</TabsTrigger>
+              <TabsTrigger value="rank">排行</TabsTrigger>
               {user?.is_admin ? <TabsTrigger value="admin">管理</TabsTrigger> : null}
             </TabsList>
           </div>
@@ -193,6 +270,13 @@ export default function App() {
           <TabsContent value="mine">
             <MinePage user={user} version={version} onChanged={refresh} />
           </TabsContent>
+          <TabsContent value="rank">
+            <LeaderboardPage
+              user={user}
+              version={version}
+              onPrefsChanged={(show) => setPrefs((p) => (p ? { ...p, show_on_leaderboard: show } : p))}
+            />
+          </TabsContent>
           {user?.is_admin ? (
             <TabsContent value="admin">
               <AdminPage version={version} onChanged={refresh} />
@@ -201,9 +285,26 @@ export default function App() {
         </main>
       </Tabs>
 
-      <footer className="mx-auto max-w-5xl px-4 pb-10 text-xs text-muted-foreground">
-        码池里的邀请码对所有人隐藏，只有领取人和分享者能看到。码用不了可以在「我的 → 我领到的」里反馈。
+      <footer className="mx-auto flex max-w-5xl flex-col gap-3 px-4 pb-10 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
+        <span>码池里的邀请码对所有人隐藏，只有领取人和分享者能看到。码用不了可以在「我的 → 我领到的」里反馈。</span>
+        <Button
+          variant="outline"
+          size="sm"
+          className="self-start sm:self-auto"
+          onClick={() => (user ? setTipOpen(true) : toast('登录后才能打赏'))}
+        >
+          <Coins />
+          打赏服务商
+        </Button>
       </footer>
+      <TipDialog open={tipOpen} loggedIn={Boolean(user)} onClose={() => setTipOpen(false)} />
+      <OnboardingDialog
+        open={guideOpen}
+        loggedIn={Boolean(user)}
+        showOnBoard={prefs?.show_on_leaderboard ?? false}
+        onFinish={finishGuide}
+        onClose={closeGuide}
+      />
       <Dialog open={testOpen} onOpenChange={setTestOpen}>
         <DialogContent>
           <DialogHeader>
