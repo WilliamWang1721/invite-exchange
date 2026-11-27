@@ -62,11 +62,19 @@ export function QueueWatcher({
   useEffect(() => {
     if (!user) return
     let stopped = false
+    let waiting = false
+    let last = 0
     let timer: ReturnType<typeof setTimeout> | undefined
 
     const tick = async () => {
       clearTimeout(timer)
       try {
+        // 网页在后台时少查：每次轮询改成 1 分钟
+        if (waiting && document.visibilityState === 'hidden' && Date.now() - last < 60_000) {
+          timer = setTimeout(tick, POLL_MS)
+          return
+        }
+        last = Date.now()
         const r = await api.myQueue()
         if (stopped) return
         const seen = readSeen(user.id)
@@ -86,13 +94,15 @@ export function QueueWatcher({
           }
           onServedRef.current()
         }
-        if (r.waiting.length) timer = setTimeout(tick, POLL_MS)
+        waiting = r.waiting.length > 0
+        if (waiting) timer = setTimeout(tick, POLL_MS)
       } catch {
         if (!stopped) timer = setTimeout(tick, POLL_MS * 2)
       }
     }
     const onVisible = () => {
-      if (document.visibilityState === 'visible') void tick()
+      // 只有在排队时，切回网页才马上查一次
+      if (waiting && document.visibilityState === 'visible') void tick()
     }
     void tick()
     document.addEventListener('visibilitychange', onVisible)

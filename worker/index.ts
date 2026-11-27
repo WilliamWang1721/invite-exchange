@@ -177,6 +177,12 @@ app.use('*', async (c, next) => {
   await next()
 })
 
+// 写操作成功后清掉广场缓存（付款回调是 GET，在回调里单独清）
+app.use('*', async (c, next) => {
+  await next()
+  if (c.req.method !== 'GET' && c.req.method !== 'HEAD' && c.res.status < 400) dropProductsCache(c)
+})
+
 function requireUser(c: Context<AppEnv>) {
   return c.get('user')
 }
@@ -540,55 +546,154 @@ const REMAINING = `(c.max_uses - (SELECT COUNT(*) FROM claims x WHERE x.code_id 
 
 // ---------- 广场 ----------
 
+// 广场列表分两部分：
+//   公共部分（产品、库存、排队人数、总数）所有人一样，放边缘缓存 30 秒，期间的访问共用一次查询；
+//   个人部分（我分享的、我领过的、我的押金和排队）只按自己的 user_id 走索引查，很便宜。
+// 任何写操作成功后都会清掉缓存（见下面的中间件），所以自己操作完马上能看到变化。
+const PRODUCTS_TTL_SECONDS = 30
+
+type PublicProductRow = {
+  key: string
+  name: string
+  mode: Mode
+  max_uses: number
+  max_codes_per_user: number | null
+  description: string | null
+  share_reward_cents: number | null
+  claim_reward_cents: number | null
+  relay_required: number
+  own_deposit_cents: number | null
+  own_min_trust: number | null
+  deposit_tiers: string | null
+  has_pattern: number
+  waiting_relays: number
+  queue_count: number
+  available_codes: number
+  available: number
+  claimed: number
+  last_shared_at: number | null
+}
+type PublicProducts = { rows: PublicProductRow[]; totals: unknown; settings: Settings }
+
+function productsCacheKey(url: string) {
+  return new Request(new URL('/__cache/products-v1', url).toString())
+}
+
+async function loadPublicProducts(db: D1Database): Promise<PublicProducts> {
+  const [{ results: rows }, totals, settings] = await Promise.all([
+    db
+      .prepare(
+        `SELECT p.key, p.name, p.mode, p.max_uses, p.max_codes_per_user, p.description,
+                p.share_reward_cents, p.claim_reward_cents, p.relay_required,
+                p.deposit_cents AS own_deposit_cents, p.min_trust_level AS own_min_trust, p.deposit_tiers,
+                p.code_pattern IS NOT NULL AS has_pattern,
+                (SELECT COUNT(*) FROM relay_deposits d
+                  WHERE d.product_key = p.key AND d.status = 'used' AND d.relay_code_id IS NULL) AS waiting_relays,
+                (SELECT COUNT(*) FROM relay_deposits q
+                  WHERE q.product_key = p.key AND q.queued = 1 AND q.status = 'paid') AS queue_count,
+                (SELECT COUNT(*) FROM codes c WHERE c.product_key = p.key AND c.status = 'available') AS available_codes,
+                (SELECT COALESCE(SUM(${REMAINING}), 0) FROM codes c
+                  WHERE c.product_key = p.key AND c.status = 'available') AS available,
+                (SELECT COUNT(*) FROM claims x WHERE x.product_key = p.key) AS claimed,
+                (SELECT MAX(c.created_at) FROM codes c
+                  WHERE c.product_key = p.key AND c.status <> 'withdrawn') AS last_shared_at
+           FROM products p
+          WHERE p.active = 1
+          ORDER BY available > 0 DESC, last_shared_at DESC NULLS LAST, p.name
+          LIMIT 200`,
+      )
+      .all<PublicProductRow>(),
+    db
+      .prepare(
+        `SELECT (SELECT COALESCE(SUM(${REMAINING}), 0) FROM codes c JOIN products p ON p.key = c.product_key
+                  WHERE c.status = 'available' AND p.active = 1) AS available,
+                (SELECT COUNT(*) FROM claims) AS claimed,
+                (SELECT COUNT(DISTINCT sharer_id) FROM codes WHERE status <> 'withdrawn') AS sharers,
+                (SELECT COALESCE(SUM(amount_cents), 0) FROM payouts WHERE status = 'sent') AS rewarded_cents`,
+      )
+      .first(),
+    getSettings(db),
+  ])
+  return { rows, totals, settings }
+}
+
+async function publicProducts(c: Context<AppEnv>): Promise<PublicProducts> {
+  const cache = typeof caches === 'undefined' ? null : caches.default
+  const key = productsCacheKey(c.req.url)
+  if (cache) {
+    const hit = await cache.match(key).catch(() => undefined)
+    if (hit) return hit.json<PublicProducts>()
+  }
+  const data = await loadPublicProducts(c.env.DB)
+  if (cache) {
+    const res = new Response(JSON.stringify(data), {
+      headers: { 'content-type': 'application/json', 'cache-control': `public, max-age=${PRODUCTS_TTL_SECONDS}` },
+    })
+    const put = cache.put(key, res).catch(() => {})
+    const wait = waitUntilOf(c)
+    if (wait) wait(put)
+    else await put
+  }
+  return data
+}
+
+function dropProductsCache(c: Context<AppEnv>) {
+  if (typeof caches === 'undefined') return
+  const p = caches.default.delete(productsCacheKey(c.req.url)).catch(() => false)
+  const wait = waitUntilOf(c)
+  if (wait) wait(p)
+}
+
 app.get('/products', async (c) => {
   const user = c.get('user')
-  const { results } = await c.env.DB.prepare(
-    `SELECT p.key, p.name, p.mode, p.max_uses, p.max_codes_per_user, p.description,
-            p.share_reward_cents, p.claim_reward_cents, p.relay_required,
-            p.deposit_cents AS own_deposit_cents, p.min_trust_level AS own_min_trust, p.deposit_tiers,
-            (SELECT COUNT(*) FROM relay_deposits d
-              WHERE d.product_key = p.key AND d.status = 'used' AND d.relay_code_id IS NULL) AS waiting_relays,
-            EXISTS (SELECT 1 FROM relay_deposits d
-                     WHERE d.user_id = ?1 AND d.product_key = p.key AND d.status = 'paid') AS has_deposit,
-            (SELECT COUNT(*) FROM relay_deposits q
-              WHERE q.product_key = p.key AND q.queued = 1 AND q.status = 'paid') AS queue_count,
-            (SELECT 1 + (SELECT COUNT(*) FROM relay_deposits q
-                          WHERE q.product_key = p.key AND q.queued = 1 AND q.status = 'paid'
-                            AND (q.paid_at < m.paid_at OR (q.paid_at = m.paid_at AND q.id < m.id)))
-               FROM relay_deposits m
-              WHERE m.user_id = ?1 AND m.product_key = p.key AND m.queued = 1 AND m.status = 'paid'
-              ORDER BY m.paid_at LIMIT 1) AS my_queue_pos,
-            p.code_pattern IS NOT NULL AS has_pattern,
-            (SELECT COUNT(*) FROM codes c WHERE c.product_key = p.key AND c.status = 'available') AS available_codes,
-            (SELECT COALESCE(SUM(${REMAINING}), 0) FROM codes c
-              WHERE c.product_key = p.key AND c.status = 'available') AS available,
-            (SELECT COUNT(*) FROM claims x WHERE x.product_key = p.key) AS claimed,
-            (SELECT COALESCE(SUM(${REMAINING}), 0) FROM codes c
-              WHERE c.product_key = p.key AND c.status = 'available' AND c.sharer_id = ?1) AS mine_available,
-            (SELECT COUNT(*) FROM codes c
-              WHERE c.product_key = p.key AND c.status <> 'withdrawn' AND c.sharer_id = ?1) AS mine_codes,
-            EXISTS (SELECT 1 FROM claims x WHERE x.product_key = p.key AND x.user_id = ?1 AND x.void_at IS NULL) AS i_claimed,
-            (SELECT MAX(c.created_at) FROM codes c
-              WHERE c.product_key = p.key AND c.status <> 'withdrawn') AS last_shared_at
-       FROM products p
-      WHERE p.active = 1
-      ORDER BY available > 0 DESC, last_shared_at DESC NULLS LAST, p.name
-      LIMIT 200`,
-  )
-    .bind(user?.id ?? -1)
-    .all<{
-      share_reward_cents: number | null
-      claim_reward_cents: number | null
-      relay_required: number
-      own_deposit_cents: number | null
-      own_min_trust: number | null
-      deposit_tiers: string | null
-      available_codes: number
-      waiting_relays: number
-    }>()
-  const settings = await getSettings(c.env.DB)
+  const { rows, totals, settings } = await publicProducts(c)
+  const db = c.env.DB
+
+  // 个人部分：都按 user_id 走索引
+  const mine = new Map<string, { mine_available: number; mine_codes: number }>()
+  const claimed = new Set<string>()
+  const deposits = new Map<string, { has: boolean; queuePos: number | null }>()
+  if (user) {
+    const [shared, claims, deps] = await Promise.all([
+      db
+        .prepare(
+          `SELECT c.product_key,
+                  COALESCE(SUM(CASE WHEN c.status = 'available' THEN ${REMAINING} END), 0) AS mine_available,
+                  SUM(c.status <> 'withdrawn') AS mine_codes
+             FROM codes c WHERE c.sharer_id = ? GROUP BY c.product_key`,
+        )
+        .bind(user.id)
+        .all<{ product_key: string; mine_available: number; mine_codes: number }>(),
+      db
+        .prepare('SELECT product_key FROM claims WHERE user_id = ? AND void_at IS NULL')
+        .bind(user.id)
+        .all<{ product_key: string }>(),
+      db
+        .prepare("SELECT id, product_key, queued, paid_at FROM relay_deposits WHERE user_id = ? AND status = 'paid'")
+        .bind(user.id)
+        .all<{ id: string; product_key: string; queued: number; paid_at: number }>(),
+    ])
+    for (const r of shared.results) mine.set(r.product_key, r)
+    for (const r of claims.results) claimed.add(r.product_key)
+    for (const d of deps.results) {
+      const cur = deposits.get(d.product_key) ?? { has: true, queuePos: null }
+      if (d.queued && cur.queuePos === null) {
+        const ahead = await db
+          .prepare(
+            `SELECT COUNT(*) AS n FROM relay_deposits
+              WHERE product_key = ?1 AND queued = 1 AND status = 'paid'
+                AND (paid_at < ?2 OR (paid_at = ?2 AND id < ?3))`,
+          )
+          .bind(d.product_key, d.paid_at, d.id)
+          .first<{ n: number }>()
+        cur.queuePos = 1 + (ahead?.n ?? 0)
+      }
+      deposits.set(d.product_key, cur)
+    }
+  }
+
   const on = settings.ldc_enabled && ldcConfigured(c.env)
-  const products = results.map(({ relay_required, own_deposit_cents, own_min_trust, deposit_tiers, ...p }) => {
+  const products = rows.map(({ relay_required, own_deposit_cents, own_min_trust, deposit_tiers, ...p }) => {
     const r = rulesFor(
       { relay_required, deposit_cents: own_deposit_cents, min_trust_level: own_min_trust, deposit_tiers },
       settings,
@@ -596,8 +701,15 @@ app.get('/products', async (c) => {
       user?.trust_level ?? null,
     )
     const relay = r.base !== null
+    const m = mine.get(p.key)
+    const d = deposits.get(p.key)
     return {
       ...p,
+      mine_available: m?.mine_available ?? 0,
+      mine_codes: m?.mine_codes ?? 0,
+      i_claimed: claimed.has(p.key) ? 1 : 0,
+      has_deposit: d ? 1 : 0,
+      my_queue_pos: d?.queuePos ?? null,
       // 接力链：池子里能领的码 + 已被领走、还没放回下一个码的。每条链同一时间只有一个码在流转。
       relay_chains: relay ? Number(p.available_codes) + Number(p.waiting_relays) : 0,
       // 排队押金 = 正常押金 + 排队加价
@@ -612,13 +724,6 @@ app.get('/products', async (c) => {
       deposit_cents: user ? r.deposit : r.base,
     }
   })
-  const totals = await c.env.DB.prepare(
-    `SELECT (SELECT COALESCE(SUM(${REMAINING}), 0) FROM codes c JOIN products p ON p.key = c.product_key
-              WHERE c.status = 'available' AND p.active = 1) AS available,
-            (SELECT COUNT(*) FROM claims) AS claimed,
-            (SELECT COUNT(DISTINCT sharer_id) FROM codes WHERE status <> 'withdrawn') AS sharers,
-            (SELECT COALESCE(SUM(amount_cents), 0) FROM payouts WHERE status = 'sent') AS rewarded_cents`,
-  ).first()
   return c.json({ products, totals })
 })
 
@@ -742,12 +847,18 @@ async function codeHash(code: string) {
 
 // 旧数据还没有指纹：补上（码已被撤回或作废的旧记录，原文已经清掉了，靠领取记录里的码来比）
 async function backfillCodeHashes(env: Env, limit = 200) {
+  // 补完一次就记下来，以后不用再扫整张表
+  const done = await env.DB.prepare("SELECT 1 FROM settings WHERE key = 'code_hashes_done' AND value = '1'").first()
+  if (done) return 0
   const { results } = await env.DB.prepare(
     'SELECT id, code FROM codes WHERE code_hash IS NULL AND code IS NOT NULL LIMIT ?',
   )
     .bind(limit)
     .all<{ id: string; code: string }>()
-  if (!results.length) return 0
+  if (!results.length) {
+    await env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('code_hashes_done', '1')").run()
+    return 0
+  }
   const stmts = []
   for (const r of results) {
     stmts.push(env.DB.prepare('UPDATE codes SET code_hash = ? WHERE id = ?').bind(await codeHash(r.code), r.id))
@@ -1282,6 +1393,7 @@ app.get('/ldc/notify', async (c) => {
     .run()
   // 排队押金付好了：如果刚好有码、又轮到排队，马上发
   if (d.queued) await serveQueue(c.env, d.product_key, waitUntilOf(c))
+  dropProductsCache(c)
   return c.text('success')
 })
 

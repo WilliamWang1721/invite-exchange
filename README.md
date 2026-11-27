@@ -106,6 +106,10 @@ gh secret set CLOUDFLARE_API_TOKEN -R WilliamWang1721/invite-exchange
 
 `*.workers.dev` 在国内经常打不开。在 Worker 的 Settings → Domains & Routes 加一个自定义域名，然后把 LinuxDO 应用里的回调地址改成这个域名。
 
+## 数据库读取量
+
+D1 免费版每天最多读 500 万行。广场列表的公共部分（产品、库存、排队人数、总数）放在边缘缓存 30 秒，期间所有访问共用一次查询；个人部分只按自己的用户 ID 走索引查。任何写操作成功后会清掉缓存。排队提醒只在排队中才轮询，网页在后台时 1 分钟查一次。
+
 ## 本地开发
 
 ```bash
