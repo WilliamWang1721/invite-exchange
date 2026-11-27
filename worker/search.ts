@@ -10,6 +10,7 @@
 // 省资源：FTS5 索引（不做全表 LIKE），每页 20 条最多翻 10 页，关键词最长 64 字，
 // 没登录的结果在源站内存里缓存 60 秒（前面的 Workers 也按网址缓存 60 秒），按人 / IP 限流。
 import type { Context, Hono } from 'hono'
+import { clientIp } from './client-ip'
 import type { AppEnv } from './index'
 
 type Ctx = Context<AppEnv>
@@ -86,8 +87,7 @@ function allow(key: string, limit: number, t = Date.now()) {
 }
 
 function clientKey(c: Ctx) {
-  const ip =
-    c.req.header('cf-connecting-ip') ?? c.req.header('x-real-ip') ?? c.req.header('x-forwarded-for')?.split(',')[0]?.trim()
+  const ip = clientIp((n) => c.req.header(n))
   return `ip:${ip || 'local'}`
 }
 

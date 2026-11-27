@@ -4,6 +4,7 @@
 import http from 'node:http'
 import assert from 'node:assert/strict'
 import { handleApi, default as edge } from '../edge/index.ts'
+import { clientIp } from '../worker/client-ip.ts'
 
 // ---------- 模拟 caches.default ----------
 class MemCache {
@@ -59,6 +60,7 @@ const origin = http.createServer((req, res) => {
     return res.end('PNG')
   }
   if (path === '/api/me') return json(200, { user: loggedIn ? { id: 1 } : null })
+  if (path === '/api/echo-ip') return json(200, { ip: req.headers['x-edge-client-ip'] ?? null })
   if (path === '/api/search') {
     const q = new URL(req.url, 'http://x').searchParams.get('q')
     if (q === 'flood') return json(429, { error: 'too_many_searches' })
@@ -101,6 +103,22 @@ async function t(name, fn) {
   n++
   console.log(`✓ ${name}`)
 }
+
+await t('oracle 认访客 IP：只有 Worker 转来的请求才认 x-edge-client-ip', async () => {
+  const h = (o) => (n) => o[n]
+  assert.equal(clientIp(h({ 'cf-worker': 'fshark.cloud', 'x-edge-client-ip': '203.0.113.7', 'cf-connecting-ip': '2a06:98c0::1' })), '203.0.113.7')
+  assert.equal(clientIp(h({ 'x-edge-client-ip': '6.6.6.6', 'cf-connecting-ip': '203.0.113.9' })), '203.0.113.9')
+  assert.equal(clientIp(h({})), null)
+})
+
+await t('转给源站时带上访客真实 IP，访客自己伪造的 x-edge-client-ip 被换掉', async () => {
+  const a = await call('/api/echo-ip', { headers: { 'cf-connecting-ip': '203.0.113.7', 'x-edge-client-ip': '1.1.1.1' } })
+  assert.equal((await a.json()).ip, '203.0.113.7')
+  const b = await call('/api/echo-ip', { headers: { 'x-edge-client-ip': '1.1.1.1' } })
+  assert.equal((await b.json()).ip, null)
+  const c = await call('/api/claim', { method: 'POST', body: JSON.stringify({ x: 1 }), headers: { 'cf-connecting-ip': '203.0.113.8', 'content-type': 'application/json' } })
+  assert.deepEqual((await c.json()).got, { x: 1 })
+})
 
 await t('没登录看广场：第一次问源站，30 秒内再看走缓存', async () => {
   const a = await call('/api/products')

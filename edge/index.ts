@@ -62,6 +62,19 @@ function cacheKey(url: string | URL, path?: string) {
 const publicProductsKey = (url: string) => cacheKey(url, '/api/products')
 const lastGoodKey = (url: string) => cacheKey(url, '/__edge/last-good/products')
 
+/** 访客真实 IP 的转发头；oracle 只在请求来自 Worker（带 cf-worker）时认它，见 worker/client-ip.ts */
+export const EDGE_CLIENT_IP = 'x-edge-client-ip'
+
+/** 转给源站前：去掉访客自己带的 x-edge-client-ip，换成 Cloudflare 给的真实 IP（转发时 cf-connecting-ip 会被换成前门的地址） */
+export function withClientIp(req: Request): Request {
+  const headers = new Headers(req.headers)
+  headers.delete(EDGE_CLIENT_IP)
+  const ip = req.headers.get('cf-connecting-ip')
+  if (ip) headers.set(EDGE_CLIENT_IP, ip)
+  const hasBody = req.method !== 'GET' && req.method !== 'HEAD'
+  return new Request(req, { headers, ...(hasBody ? { duplex: 'half' } : {}) } as RequestInit)
+}
+
 function toOrigin(req: Request, env: EdgeEnv) {
   if (!env.ORIGIN_URL) return req
   const u = new URL(req.url)
@@ -83,7 +96,7 @@ function toOrigin(req: Request, env: EdgeEnv) {
 async function callOrigin(req: Request, env: EdgeEnv): Promise<Response | null> {
   const isRead = req.method === 'GET' || req.method === 'HEAD'
   try {
-    const res = await fetch(toOrigin(req, env), {
+    const res = await fetch(toOrigin(withClientIp(req), env), {
       redirect: 'manual',
       ...(isRead ? { signal: AbortSignal.timeout(GET_TIMEOUT_MS) } : {}),
     })
