@@ -13,9 +13,12 @@
     "db:migrate:remote": "wrangler d1 migrations apply invite-exchange --remote",
     "typecheck:worker": "tsc -p tsconfig.worker.json",
     "test": "bash scripts/test-api.sh",
-    "lint": "oxlint"
+    "lint": "oxlint",
+    "build:server": "esbuild server/index.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/server/server.mjs --external:node:* \"--banner:js=import{createRequire as __cr}from'module';const require=__cr(import.meta.url);\"",
+    "test:node": "bash scripts/test-node.sh"
   },
   "dependencies": {
+    "@hono/node-server": "^1.19.19",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cn": "^0.5.2",

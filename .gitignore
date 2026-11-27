@@ -27,3 +27,4 @@ dist-ssr
 .wrangler
 .wrangler-test
 .dev.vars
+.node-test

@@ -157,3 +157,19 @@ npm test   # 自动起本地 wrangler dev、跑 test/api.test.mjs，跑完关掉
 | GET | `/api/my/deposits` | 我的押金 |
 | POST | `/api/deposits/:id/refund` | 退回还没用上的押金 |
 | * | `/api/admin/*` | 管理员：产品、产品申请、所有码、用户、无效反馈、LDC 设置和发放记录、接力押金 |
+
+## 部署到自己的 Linux 服务器（Node + SQLite）
+
+同一份 `worker/index.ts` 也能在 Linux 服务器上跑：`server/` 用 Node 自带的 SQLite（`node:sqlite`）模拟 D1，数据库是一个本地文件，没有每天的读取上限。需要 Node 22.13 以上。
+
+1. 在开发机上打包：`bash scripts/package-server.sh`，得到 `dist/invite-exchange-server.tar.gz`（前端、`server.mjs`、迁移、部署脚本）。
+2. 从 D1 导出数据：`npx wrangler d1 export invite-exchange --remote --output export.sql`。
+3. 把包和导出文件传到服务器，在服务器上：`bash deploy/install.sh 包.tar.gz export.sql`（先把包解开一份拿到 `deploy/install.sh`，或者 `tar -xzf 包.tar.gz deploy/install.sh`）。第一次会导入数据、生成 `~/invite-exchange/.env`、装好 systemd 服务 `invite-exchange` 并启动，网站只监听 `127.0.0.1:8787`。以后更新只要 `bash install.sh 新包.tar.gz`，会先备份数据库再换代码。
+4. 密钥在服务器上自己输入：`~/invite-exchange/set-env.sh LINUXDO_CLIENT_SECRET`（不回显，写进 `.env`，自动重启）。`LINUXDO_CLIENT_ID`、`LDC_CLIENT_ID`、`LDC_CLIENT_SECRET`、`TEST_LOGIN_SECRET` 同理。
+5. 域名：用 Cloudflare Tunnel（`cloudflared`）把 `exchange.fshark.cloud` 指到 `http://127.0.0.1:8787`，服务器不用开端口、不用证书。`.env` 里的 `PUBLIC_ORIGIN` 要是对外地址，登录回调和同源检查靠它。
+
+定时任务（发奖励、退押金、排队发码、清过期会话）由服务端进程自己每 10 分钟跑一次，不需要 crontab。
+
+- 测试 Node 版本：`npm run test:node`（同一套接口测试，跑在 Node + SQLite 上）
+- 日志：`journalctl -u invite-exchange -f`
+- 手动备份：`install.sh` 每次更新前会备份到 `~/invite-exchange/backups/`

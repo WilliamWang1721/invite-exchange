@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import type { Context } from 'hono'
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie'
+import { createHash } from 'node:crypto'
 
 export interface Env {
   DB: D1Database
@@ -1196,8 +1197,8 @@ export async function runPayouts(env: Env, limit = 25, only?: string[]) {
 // ---------- 接力押金 ----------
 
 async function md5Hex(s: string) {
-  const buf = await crypto.subtle.digest('MD5', new TextEncoder().encode(s))
-  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('')
+  // Workers 的 subtle 支持 MD5，Node（Linux 服务器部署）不支持，用 node:crypto（Workers 开了 nodejs_compat 也有）
+  return createHash('md5').update(s, 'utf8').digest('hex')
 }
 
 // LINUX DO Credit（易支付兼容）签名：去掉空值和 sign / sign_type，按键名排序拼成 k=v&k=v，末尾接密钥，取 MD5
