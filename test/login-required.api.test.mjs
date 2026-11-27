@@ -92,10 +92,25 @@ try {
     assert.equal((await sharer.json(`/api/products/${lockedKey}/chains`)).status, 200)
     ok('没登录查接力链图：直接回 401 登录提示（带边缘缓存标记），登录后正常')
 
+    const totals = async (cl) => (await cl.json('/api/products')).data.totals
+    {
+      const [gt, st] = [await totals(guest), await totals(sharer)]
+      assert.equal(st.available - gt.available, 2)
+      assert.equal(st.claimed - gt.claimed, 0)
+      assert.ok(st.sharers - gt.sharers >= 0)
+    }
+
     const taker = await new Client().devLogin('lr_taker')
     const claimed = await taker.json('/api/claim', 'POST', { product_key: lockedKey })
     assert.equal(claimed.status, 200, JSON.stringify(claimed.data))
     ok('登录用户照常领取')
+
+    {
+      const [gt, st] = [await totals(guest), await totals(sharer)]
+      assert.equal(st.available - gt.available, 1)
+      assert.equal(st.claimed - gt.claimed, 1)
+    }
+    ok('没登录时全站总数不算这类产品的库存和领取')
 
     assert.equal((await boss.json(`/api/admin/products/${lockedKey}`, 'PATCH', { login_required: false })).status, 200)
     const g2 = await find(guest, 'LockedOne')
