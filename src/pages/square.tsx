@@ -263,6 +263,15 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare }: Prop
                         <Link2 className="size-4" />
                         当前 {p.relay_chains} 条接力链，点开看
                       </Button>
+                      {p.queue_lanes ? (
+                        <span>
+                          {p.queue_lanes.queue > 0
+                            ? `${p.queue_lanes.instant} 条即时抢、${p.queue_lanes.queue} 条给排队`
+                            : p.relay_chains <= 1
+                              ? '只有 1 条链，不开排队'
+                              : '不开排队'}
+                        </span>
+                      ) : null}
                       {p.queue_count > 0 ? (
                         <span className="flex items-center gap-1">
                           <Users className="size-4" />
@@ -273,9 +282,10 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare }: Prop
                   ) : null}
                   {p.deposit_base_cents !== null && p.available - p.mine_available <= 0 && !p.my_queue_pos ? (
                     <span className="text-foreground">
-                      {p.waiting_relays > 0
-                        ? `已有 ${p.waiting_relays} 人付了押金领走码、还没放回自己的码，可以稍后再来看看，或者排队等码`
-                        : '码暂时领完了，等有人放回码后再来看看，或者排队等码'}
+                      {(p.waiting_relays > 0
+                        ? `已有 ${p.waiting_relays} 人付了押金领走码、还没放回自己的码，可以稍后再来看看`
+                        : '码暂时领完了，等有人放回码后再来看看') +
+                        (p.queue_lanes && p.queue_lanes.queue > 0 ? '，或者排队等码' : '，有码放回时直接抢')}
                     </span>
                   ) : null}
                 </CardContent>
@@ -394,12 +404,18 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare }: Prop
             <DialogDescription>
               现在池子里没有码。付 {ldc(queueFor?.queue_deposit_cents)} LDC 排队押金（正常押金{' '}
               {ldc(queueFor?.deposit_cents)} 加排队{' '}
-              {ldc((queueFor?.queue_deposit_cents ?? 0) - (queueFor?.deposit_cents ?? 0))} LDC），有人放回码时按排队顺序自动发给你。
+              {ldc((queueFor?.queue_deposit_cents ?? 0) - (queueFor?.deposit_cents ?? 0))} LDC），轮到你时给你留一个码，限时领取。
             </DialogDescription>
           </DialogHeader>
           <ol className="flex list-decimal flex-col gap-1 pl-5 text-sm text-muted-foreground">
-            <li>有人排队时，每放回 3 个码，2 个留给现领的人，1 个按付款先后发给排队的人。码放回 10 分钟没人现领，也直接发给排队的人。</li>
-            <li>排到时网页会响铃、弹出系统通知，码会出现在「我的 → 我领到的」。网页开着才能听到提醒，允许通知会更稳。</li>
+            <li>
+              现在 {queueFor?.queue_lanes?.chains ?? 0} 条接力链里，{queueFor?.queue_lanes?.instant ?? 0} 条放回后靠手速抢、
+              {queueFor?.queue_lanes?.queue ?? 0} 条放回后按排队顺序留给排队的人。码放回 10 分钟没人现领，也会留给排队的人。
+            </li>
+            <li>
+              <span className="font-medium text-foreground">排到后务必及时领取并兑换：</span>
+              网页会响铃、弹出系统通知，要在限定时间内点「领取」，超时码会转给下一位、你排回队尾，第二次超时会被移出队列。网页开着才能听到提醒，允许通知会更稳。
+            </li>
             <li>用码注册后放回你自己的码，它被别人领走、过了观察期，排队押金全部原路退回。</li>
           </ol>
           <p className="text-sm text-muted-foreground">
@@ -512,6 +528,7 @@ function ClaimButton({
     othersAvailable <= 0 &&
     product.available <= 0 &&
     product.queue_deposit_cents !== null &&
+    (product.queue_lanes?.queue ?? 0) > 0 &&
     !lowTrust &&
     !product.has_deposit
   ) {

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { BellRing, Repeat } from 'lucide-react'
+import { BellRing, Repeat, Timer } from 'lucide-react'
+import { toast } from 'sonner'
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -13,7 +14,7 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { CopyButton } from '@/components/copy-button'
-import { api, type QueueServed, type User } from '@/lib/api'
+import { api, ApiError, type QueueOffer, type QueueServed, type User } from '@/lib/api'
 import { chime, unlockAudio } from '@/lib/queue-alerts'
 
 const POLL_MS = 15_000
@@ -36,7 +37,29 @@ function markSeen(userId: number, ids: string[]) {
   localStorage.setItem(seenKey(userId), JSON.stringify([...seen].slice(-100)))
 }
 
-/** 排队中时每隔一会儿看一次有没有排到；排到了响铃、弹系统通知、弹窗给码 */
+function notify(title: string, body: string) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return
+  try {
+    new Notification(title, { body })
+  } catch {
+    // 有的手机浏览器不能直接 new Notification
+  }
+}
+
+function clock(t: number) {
+  return new Date(t).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+}
+
+function left(ms: number) {
+  const s = Math.max(0, Math.floor(ms / 1000))
+  const m = Math.floor(s / 60)
+  return m > 0 ? `${m} 分 ${String(s % 60).padStart(2, '0')} 秒` : `${s} 秒`
+}
+
+/**
+ * 排队中时每隔一会儿看一次有没有排到。排到了：响铃、系统通知、弹窗，限时点「领取」；
+ * 剩三分之一时间时再提醒一次；超时没领告诉 TA 是排回队尾还是被移出了队列。
+ */
 export function QueueWatcher({
   user,
   version,
@@ -49,7 +72,14 @@ export function QueueWatcher({
   onGoShare: () => void
 }) {
   const [shown, setShown] = useState<QueueServed[]>([])
+  const [offers, setOffers] = useState<QueueOffer[]>([])
+  const [offerOpen, setOfferOpen] = useState(true)
+  const [claiming, setClaiming] = useState(false)
+  const [extraMinutes, setExtraMinutes] = useState(0)
+  const [tickNow, setTickNow] = useState(() => Date.now())
   const onServedRef = useRef(onServed)
+  const pollRef = useRef<() => void>(() => {})
+  const offersRef = useRef<QueueOffer[]>([])
   useEffect(() => {
     onServedRef.current = onServed
   }, [onServed])
@@ -62,47 +92,69 @@ export function QueueWatcher({
   useEffect(() => {
     if (!user) return
     let stopped = false
-    let waiting = false
+    let active = false
     let last = 0
     let timer: ReturnType<typeof setTimeout> | undefined
 
     const tick = async () => {
       clearTimeout(timer)
       try {
-        // 网页在后台时少查：每次轮询改成 1 分钟
-        if (waiting && document.visibilityState === 'hidden' && Date.now() - last < 60_000) {
+        // 网页在后台时少查：每次轮询改成 1 分钟（排到了等领取时不放慢）
+        if (active && !offersRef.current.length && document.visibilityState === 'hidden' && Date.now() - last < 60_000) {
           timer = setTimeout(tick, POLL_MS)
           return
         }
         last = Date.now()
         const r = await api.myQueue()
         if (stopped) return
+        setExtraMinutes(r.redeem_extra_minutes)
+
+        // 新排到的：响铃、通知、弹窗
         const seen = readSeen(user.id)
+        const freshOffers = r.offers.filter((o) => !seen.has(`offer:${o.id}`))
+        if (freshOffers.length) {
+          markSeen(user.id, freshOffers.map((o) => `offer:${o.id}`))
+          chime()
+          for (const o of freshOffers) {
+            notify(`轮到你了：${o.product}`, `请在 ${clock(o.expires_at)} 前回到网页点「领取」，超时会转给下一位`)
+          }
+          setOfferOpen(true)
+        }
+        offersRef.current = r.offers
+        setOffers(r.offers)
+
+        // 超时没领的：告诉一次
+        const freshMissed = r.missed.filter((m) => !seen.has(`missed:${m.id}`))
+        if (freshMissed.length) {
+          markSeen(user.id, freshMissed.map((m) => `missed:${m.id}`))
+          for (const m of freshMissed) {
+            toast.warning(
+              m.still_queued
+                ? `${m.product}：排到了但超时没领，码已转给下一位，你排回了队尾`
+                : `${m.product}：两次排到都没领，已移出队列。押金还在，可以有码时直接领，或在「我的」里退回`,
+              { duration: 15_000 },
+            )
+          }
+          onServedRef.current()
+        }
+
+        // 以前自动发的码（旧版本）也照样弹窗
         const fresh = r.served.filter((s) => !seen.has(s.id))
         if (fresh.length) {
           markSeen(user.id, fresh.map((s) => s.id))
           setShown((cur) => [...cur, ...fresh.filter((f) => !cur.some((c) => c.id === f.id))])
-          chime()
-          if ('Notification' in window && Notification.permission === 'granted') {
-            for (const s of fresh) {
-              try {
-                new Notification(`排到了：${s.product}`, { body: '邀请码已经发给你，回到网页查看' })
-              } catch {
-                // 有的手机浏览器不能直接 new Notification
-              }
-            }
-          }
           onServedRef.current()
         }
-        waiting = r.waiting.length > 0
-        if (waiting) timer = setTimeout(tick, POLL_MS)
+        active = r.waiting.length > 0 || r.offers.length > 0
+        if (active) timer = setTimeout(tick, POLL_MS)
       } catch {
         if (!stopped) timer = setTimeout(tick, POLL_MS * 2)
       }
     }
+    pollRef.current = () => void tick()
     const onVisible = () => {
       // 只有在排队时，切回网页才马上查一次
-      if (waiting && document.visibilityState === 'visible') void tick()
+      if (active && document.visibilityState === 'visible') void tick()
     }
     void tick()
     document.addEventListener('visibilitychange', onVisible)
@@ -113,45 +165,136 @@ export function QueueWatcher({
     }
   }, [user, version])
 
+  const offer = offers[0] ?? null
+
+  // 倒计时；剩三分之一时间时再提醒一次；到点后重新查一次
+  useEffect(() => {
+    if (!offer || !user) return
+    const id = setInterval(() => {
+      const t = Date.now()
+      setTickNow(t)
+      const window = offer.expires_at - offer.offered_at
+      const key = `remind:${offer.id}`
+      if (offer.expires_at - t <= window / 3 && offer.expires_at > t && !readSeen(user.id).has(key)) {
+        markSeen(user.id, [key])
+        chime()
+        notify(`快超时了：${offer.product}`, `还剩 ${left(offer.expires_at - t)}，超时这个码就转给下一位了`)
+        setOfferOpen(true)
+      }
+      if (t >= offer.expires_at) pollRef.current()
+    }, 1000)
+    return () => clearInterval(id)
+  }, [offer, user])
+
+  const claim = async () => {
+    if (!offer) return
+    setClaiming(true)
+    try {
+      const r = await api.claimQueueOffer(offer.id)
+      if (user) markSeen(user.id, [r.claim.id])
+      setOffers((cur) => cur.filter((o) => o.id !== offer.id))
+      offersRef.current = offersRef.current.filter((o) => o.id !== offer.id)
+      setExtraMinutes(r.redeem_extra_minutes)
+      setShown((cur) => [
+        ...cur,
+        { id: r.claim.id, claim_id: r.claim.id, product: r.claim.product, code: r.claim.code, claimed_at: r.claim.claimed_at },
+      ])
+      onServedRef.current()
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : '领取失败，请再试一次')
+      pollRef.current()
+    } finally {
+      setClaiming(false)
+    }
+  }
+
   const current = shown[0] ?? null
   const close = () => setShown((cur) => cur.slice(1))
+  const remaining = offer ? offer.expires_at - tickNow : 0
 
   return (
-    <Dialog open={!!current} onOpenChange={(o) => !o && close()}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <BellRing className="size-5" />
-            排到了：{current?.product}
-          </DialogTitle>
-          <DialogDescription>
-            你排队的邀请码已经发给你了，随时可以在「我的 → 我领到的」里找回。
-          </DialogDescription>
-        </DialogHeader>
-        <div className="flex items-center gap-2">
-          <Input readOnly value={current?.code ?? ''} className="font-mono" onFocus={(e) => e.target.select()} />
-          <CopyButton value={current?.code ?? ''} />
+    <>
+      {offer && !offerOpen && !current ? (
+        <div className="fixed inset-x-0 bottom-4 z-50 mx-auto w-[min(100%-2rem,32rem)]">
+          <Alert className="shadow-lg">
+            <BellRing />
+            <AlertTitle>轮到你了：{offer.product}</AlertTitle>
+            <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+              <span>还剩 {left(remaining)}，超时转给下一位</span>
+              <Button size="sm" onClick={() => setOfferOpen(true)}>
+                去领取
+              </Button>
+            </AlertDescription>
+          </Alert>
         </div>
-        <Alert>
-          <Repeat />
-          <AlertTitle>记得接力，押金才能退回</AlertTitle>
-          <AlertDescription>
-            注册好以后，把你自己的 {current?.product} 邀请码放进分享。它被别人领走、过了观察期没人反馈无效，排队押金会全部原路退回。
-          </AlertDescription>
-        </Alert>
-        <DialogFooter>
-          <Button
-            variant="outline"
-            onClick={() => {
-              close()
-              onGoShare()
-            }}
-          >
-            去放回我的码
-          </Button>
-          <Button onClick={close}>好的</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      ) : null}
+
+      <Dialog open={!!offer && offerOpen && !current} onOpenChange={(o) => !o && !claiming && setOfferOpen(false)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <BellRing className="size-5" />
+              轮到你了：{offer?.product}
+            </DialogTitle>
+            <DialogDescription>
+              码已经给你留好了。请在 {offer ? clock(offer.expires_at) : ''} 前点「领取」，并尽快完成兑换。
+            </DialogDescription>
+          </DialogHeader>
+          <Alert>
+            <Timer />
+            <AlertTitle>还剩 {left(remaining)}</AlertTitle>
+            <AlertDescription>
+              超时没领，这个码会转给下一位，你排回队尾；第二次超时会被移出队列。
+              {extraMinutes > 0 ? ` 排队领到的码，兑换时间比普通领取多给 ${extraMinutes} 分钟。` : ''}
+            </AlertDescription>
+          </Alert>
+          <DialogFooter>
+            <Button variant="outline" disabled={claiming} onClick={() => setOfferOpen(false)}>
+              稍后
+            </Button>
+            <Button disabled={claiming || remaining <= 0} onClick={claim}>
+              {claiming ? '领取中…' : '领取'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!current} onOpenChange={(o) => !o && close()}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <BellRing className="size-5" />
+              领到了：{current?.product}
+            </DialogTitle>
+            <DialogDescription>
+              请马上去兑换，随时可以在「我的 → 我领到的」里找回这个码。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex items-center gap-2">
+            <Input readOnly value={current?.code ?? ''} className="font-mono" onFocus={(e) => e.target.select()} />
+            <CopyButton value={current?.code ?? ''} />
+          </div>
+          <Alert>
+            <Repeat />
+            <AlertTitle>记得接力，押金才能退回</AlertTitle>
+            <AlertDescription>
+              注册好以后，把你自己的 {current?.product} 邀请码放进分享。它被别人领走、过了观察期没人反馈无效，排队押金会全部原路退回。
+            </AlertDescription>
+          </Alert>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => {
+                close()
+                onGoShare()
+              }}
+            >
+              去放回我的码
+            </Button>
+            <Button onClick={close}>好的</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   )
 }
