@@ -21,6 +21,7 @@ import {
 } from './trust'
 import { relayLanes, queueTurn, type Lanes } from './relay-queue'
 import { pageOf, paged } from './paging'
+import { auditTokenCall, authenticateToken, bearerOf, mountApiTokens, pruneTokenLogs, rewriteV1, type TokenInfo } from './api-tokens'
 
 export interface Env {
   DB: D1Database
@@ -54,7 +55,7 @@ type User = {
   is_admin: boolean
 }
 
-export type AppEnv = { Bindings: Env; Variables: { user: User | null; rawEnv: Env } }
+export type AppEnv = { Bindings: Env; Variables: { user: User | null; rawEnv: Env; apiToken: TokenInfo | null } }
 
 const SESSION_COOKIE = 'sid'
 const STATE_COOKIE = 'oauth_state'
@@ -226,6 +227,18 @@ function rawEnvOf(c: Context<AppEnv>): Env {
 
 app.use('*', async (c, next) => {
   c.set('user', null)
+  c.set('apiToken', null)
+  // 带了 API 令牌（Authorization: Bearer）：用令牌认人，不看 Cookie；权限和这个用户登录网页时一样（见 worker/api-tokens.ts）
+  const bearer = bearerOf(c.req.header('authorization'))
+  if (bearer) {
+    const r = await authenticateToken(c, bearer, (u) => ({ ...u, is_admin: isAdmin(c.env, u.username, u.linuxdo_id) }))
+    if (r instanceof Response) return r
+    c.set('user', r.user)
+    c.set('apiToken', r.token)
+    await next()
+    await auditTokenCall(c)
+    return
+  }
   const token = getCookie(c, SESSION_COOKIE)
   if (token) {
     const row = await c.env.DB.prepare(
@@ -240,9 +253,10 @@ app.use('*', async (c, next) => {
   await next()
 })
 
-// 写操作只接受同源请求（Cookie 是 SameSite=Lax，这里再加一道）
+// 写操作只接受同源请求（Cookie 是 SameSite=Lax，这里再加一道）。
+// 用 API 令牌的请求不需要：浏览器不会自动带 Authorization 头，跨站伪造不了。
 app.use('*', async (c, next) => {
-  if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
+  if (c.req.method !== 'GET' && c.req.method !== 'HEAD' && !c.get('apiToken')) {
     const origin = c.req.header('origin')
     if (!origin || origin !== new URL(c.req.url).origin) {
       return fail(c, 403, 'bad_origin', '请求来源不对')
@@ -3875,6 +3889,8 @@ admin.route('/trust', trustAdmin)
 // 新手引导、贡献排行榜、感谢打赏（worker/community.ts）
 mountCommunity(app, admin)
 mountSearch(app, admin)
+// 个人 API 令牌和 /api/v1 文档（worker/api-tokens.ts）
+mountApiTokens(app)
 
 app.route('/admin', admin)
 app.route('/trust', trustApp)
@@ -3887,13 +3903,15 @@ app.onError((err, c) => {
 })
 
 export default {
-  fetch: app.fetch,
+  // /api/v1/... 是对外的标准 API 地址，和 /api/... 是同一套接口
+  fetch: (req: Request, env: Env, ctx: ExecutionContext) => app.fetch(rewriteV1(req), env, ctx),
   // 每 10 分钟：发到期的 LDC 奖励；每天一次：清理过期会话
   async scheduled(e: ScheduledController, rawEnv: Env) {
     const env = await withCredentials(rawEnv)
     if (e.cron === '0 19 * * *') {
       await env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(now()).run()
       await env.DB.prepare('DELETE FROM passkey_challenges WHERE expires_at < ?').bind(now()).run()
+      await pruneTokenLogs(env.DB)
     }
     await backfillCodeHashes(env, 500)
     await runRelayHousekeeping(env)

@@ -44,7 +44,8 @@ export function cacheTtl(req: Request): number | null {
   if (req.method !== 'GET') return null
   const { pathname } = new URL(req.url)
   if (/^\/api\/avatars\/[^/]+$/.test(pathname)) return AVATAR_TTL
-  if (hasSession(req)) return null
+  // 带会话 Cookie 或 API 令牌（Authorization）的请求结果有个人数据，不能共享
+  if (hasSession(req) || req.headers.has('authorization')) return null
   if (pathname === '/api/products') return PUBLIC_TTL
   if (/^\/api\/products\/[^/]+\/chains$/.test(pathname)) return PUBLIC_TTL
   if (pathname === '/api/search') return SEARCH_TTL

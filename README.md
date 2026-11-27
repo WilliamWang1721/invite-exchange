@@ -202,6 +202,22 @@ npm test   # 自动起本地 wrangler dev、跑 test/api.test.mjs，跑完关掉
 | POST | `/api/deposits/:id/refund` | 退回还没用上的押金 |
 | * | `/api/admin/*` | 管理员：产品、产品申请、所有码、用户、无效反馈、LDC 设置和发放记录、接力押金、接力排队比例和告警（`/api/admin/relay-queue*`） |
 
+## 标准 API（给脚本和 AI 用）
+
+网页能做的事都能通过 `/api/v1/...` 调用，和网页用的 `/api/...` 是同一套接口（`/api/v1` 是对外承诺稳定的写法）。
+
+- **文档**：`/api/v1/openapi.json`（OpenAPI 3.1）、`/api/v1/docs`（网页版）、`/api/v1/llms.txt`（给 AI 看的简版）。都由 `worker/api-catalog.ts` 生成，`npm run test:catalog` 检查目录和代码里的路由一一对上，新加接口时要在目录里补一条。
+- **鉴权**：登录后在右上角菜单「API 令牌」生成令牌，请求带 `Authorization: Bearer iex_...`。令牌原文只显示一次，库里只存 SHA-256，可以随时撤销、可以设有效期。用令牌时写操作不需要 Origin 头。
+- **权限**：和这个用户登录网页时一样。管理员的令牌才能调管理接口；Exchange Trust、「未登录不可查看」、限额照常生效。
+- **令牌额外的限制**（`worker/api-tokens.ts`）：
+  - 只读令牌只能 GET。
+  - 登录、Passkey、令牌管理、站点凭证、开发测试、付款回调只能在网页上用，令牌调用回 403 `token_not_allowed`。
+  - 会把钱发出去或决定押金去向的接口（目录里 `money: true`：退押金、发奖励、没收押金等）要带 `X-Confirm-Money: yes`，否则 428 `confirm_required`。
+  - 付押金、打赏、信用押金只建单并返回付款链接，钱要用户自己在 LINUX DO Credit 页面付。
+  - 每个令牌每分钟最多 120 次请求，超了 429 和 `Retry-After`。
+  - 写操作和被拒的请求记在 `api_token_logs`（保留 90 天），用户在「API 令牌」里能看到。
+- **前门**：带 `Authorization` 的请求不进边缘共享缓存。
+
 ## 部署到自己的 Linux 服务器（Node + SQLite）
 
 同一份 `worker/index.ts` 也能在 Linux 服务器上跑：`server/` 用 Node 自带的 SQLite（`node:sqlite`）模拟 D1，数据库是一个本地文件，没有每天的读取上限。需要 Node 22.13 以上。

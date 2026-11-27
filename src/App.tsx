@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { CircleHelp, Coins, FlaskConical, KeyRound, LogIn, LogOut, Search, Ticket } from 'lucide-react'
+import { Bot, CircleHelp, Coins, FlaskConical, KeyRound, LogIn, LogOut, Search, Ticket } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
@@ -34,6 +34,7 @@ import { AdminPage } from '@/pages/admin'
 import { TrustPage } from '@/pages/trust'
 import { QueueWatcher } from '@/components/queue-watcher'
 import { PasskeyDialog } from '@/components/passkey-dialog'
+import { ApiTokensDialog } from '@/components/api-tokens-dialog'
 import { loginWithPasskey, passkeyApi, passkeySupported } from '@/lib/passkey'
 import { LeaderboardPage } from '@/pages/leaderboard'
 import { SearchPage } from '@/pages/search'
@@ -88,6 +89,7 @@ export default function App() {
   const [testPassword, setTestPassword] = useState('')
   const [testBusy, setTestBusy] = useState(false)
   const [passkeyOpen, setPasskeyOpen] = useState(false)
+  const [tokensOpen, setTokensOpen] = useState(false)
   const [passkeyBusy, setPasskeyBusy] = useState(false)
   const refresh = useCallback(() => setVersion((v) => v + 1), [])
   // 新手引导、排行榜展示设置、打赏
@@ -279,6 +281,10 @@ export default function App() {
                       <KeyRound />
                       Passkey 登录
                     </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setTokensOpen(true)}>
+                      <Bot />
+                      API 令牌
+                    </DropdownMenuItem>
                     <DropdownMenuItem onSelect={logout}>
                       <LogOut />
                       退出登录
@@ -418,6 +424,7 @@ export default function App() {
         </DialogContent>
       </Dialog>
       <PasskeyDialog open={passkeyOpen} onOpenChange={setPasskeyOpen} />
+      <ApiTokensDialog open={tokensOpen} onOpenChange={setTokensOpen} />
       <QueueWatcher user={user} version={version} onServed={refresh} onGoShare={() => go('share')} />
       <Toaster position="top-center" />
     </div>
