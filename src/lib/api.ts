@@ -175,6 +175,17 @@ export type AdminDeposit = Omit<Deposit, 'product_key'> & {
   relay_claims: number
 }
 
+export type RefundableDeposits = {
+  /** 能批量退的状态，按这个顺序显示 */
+  statuses: DepositStatus[]
+  deposits: { id: string; status: DepositStatus; amount_cents: number }[]
+  /** 正在退的，不会再退一次 */
+  refunding: { count: number; total_cents: number }
+  ldc_configured: boolean
+}
+
+export type BulkRefundResult = { id: string; result: 'refunded' | 'failed' | 'skipped'; error?: string }
+
 export type NewClaim = {
   id: string
   code: string
@@ -476,6 +487,9 @@ export const api = {
     deposits: (status = 'all') => request<{ deposits: AdminDeposit[] }>(`/admin/deposits?status=${status}`),
     runRefunds: () => post<{ refunded: number; failed: number }>('/admin/deposits/run'),
     refundDeposit: (id: string) => post<{ ok: true }>(`/admin/deposits/${id}/refund`),
+    refundableDeposits: () => request<RefundableDeposits>('/admin/deposits/refundable'),
+    bulkRefund: (ids: string[], statuses: DepositStatus[]) =>
+      post<{ results: BulkRefundResult[] }>('/admin/deposits/bulk-refund', { ids, statuses }),
     forfeitDeposit: (id: string) => post<{ ok: true }>(`/admin/deposits/${id}/forfeit`),
   },
 }

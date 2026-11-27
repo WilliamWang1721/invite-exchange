@@ -1276,7 +1276,8 @@ async function refundDeposit(env: Env, id: string, from: string[]) {
   )
     .bind(t, id, JSON.stringify(from))
     .run()
-  if (!lock.meta.changes) return { ok: false as const, error: '这笔押金现在不能退' }
+  // 状态已经变了（比如已退回、正在退），不再调 LDC：这就是批量退款不重复退的保证
+  if (!lock.meta.changes) return { ok: false as const, skipped: true as const, error: '这笔押金现在不能退' }
   const d = await env.DB.prepare('SELECT * FROM relay_deposits WHERE id = ?').bind(id).first<DepositRow>()
   let error: string | null = null
   try {
@@ -2583,6 +2584,51 @@ admin.post('/deposits/:id/refund', async (c) => {
   const r = await refundDeposit(c.env, c.req.param('id'), ['paid', 'used', 'refund_due', 'refund_failed'])
   if (!r.ok) return fail(c, 409, 'refund_failed', `退款没成功：${r.error}`)
   return c.json({ ok: true })
+})
+
+// 批量退押金能退的状态。pending 没付钱、refunding 正在退、refunded 已退，这三种不退。
+const BULK_REFUNDABLE = ['paid', 'used', 'refund_due', 'refund_failed', 'forfeited'] as const
+
+// 批量退押金前先看：每种状态各有多少笔、合计多少；页面上勾选后按这里给的 id 去退
+admin.get('/deposits/refundable', async (c) => {
+  const { results } = await c.env.DB.prepare(
+    `SELECT id, status, amount_cents FROM relay_deposits
+      WHERE status IN (SELECT value FROM json_each(?1)) AND trade_no IS NOT NULL
+      ORDER BY created_at`,
+  )
+    .bind(JSON.stringify(BULK_REFUNDABLE))
+    .all<{ id: string; status: string; amount_cents: number }>()
+  const refunding = await c.env.DB.prepare(
+    "SELECT COUNT(*) AS n, COALESCE(SUM(amount_cents), 0) AS cents FROM relay_deposits WHERE status = 'refunding'",
+  ).first<{ n: number; cents: number }>()
+  return c.json({
+    statuses: BULK_REFUNDABLE,
+    deposits: results,
+    refunding: { count: refunding?.n ?? 0, total_cents: refunding?.cents ?? 0 },
+    ldc_configured: ldcConfigured(c.env),
+  })
+})
+
+// 按 id 批量退。statuses 是这次勾选的状态：只有现在还处在这些状态的押金才退，
+// 已经退过、正在退或状态变了的跳过（不会重复调 LDC）。一次最多 20 笔，页面分批调用。
+admin.post('/deposits/bulk-refund', async (c) => {
+  if (!ldcConfigured(c.env)) return fail(c, 409, 'ldc_not_configured', '还没设置 LDC 商户凭证')
+  const body = await c.req.json<{ ids?: unknown; statuses?: unknown }>().catch(() => null)
+  const ids = Array.isArray(body?.ids) ? [...new Set(body.ids.filter((x): x is string => typeof x === 'string'))] : []
+  const statuses = Array.isArray(body?.statuses)
+    ? BULK_REFUNDABLE.filter((s) => (body.statuses as unknown[]).includes(s))
+    : []
+  if (!ids.length || ids.length > 20) return fail(c, 400, 'bad_ids', '一次要退 1 到 20 笔')
+  if (!statuses.length) return fail(c, 400, 'bad_statuses', '至少选一种押金状态')
+  const results: { id: string; result: 'refunded' | 'failed' | 'skipped'; error?: string }[] = []
+  // 一笔一笔退，别同时打太多请求给 LDC
+  for (const id of ids) {
+    const r = await refundDeposit(c.env, id, [...statuses])
+    if (r.ok) results.push({ id, result: 'refunded' })
+    else if ('skipped' in r && r.skipped) results.push({ id, result: 'skipped' })
+    else results.push({ id, result: 'failed', error: r.error })
+  }
+  return c.json({ results })
 })
 
 admin.post('/deposits/run', async (c) => {

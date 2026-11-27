@@ -23,6 +23,8 @@ const tokens = {}
 const ldcCalls = []
 const ldcSeen = new Set()
 const refundCalls = []
+// 这些 LDC 单号退款时假装失败，测重试
+const refundFail = new Set()
 // 和 worker 里一样的易支付签名
 const epaySign = (params, secret) =>
   createHash('md5')
@@ -55,6 +57,7 @@ const mock = http.createServer((req, res) => {
       const send = (obj) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(obj))
       if (p.act !== 'refund' || p.pid !== 'ldc-test' || p.key !== 'ldc-secret') return send({ code: -1, msg: '凭证不对' })
       if (refundCalls.some((r) => r.trade_no === p.trade_no)) return send({ code: -1, msg: '已经退过' })
+      if (refundFail.has(p.trade_no)) return send({ code: -1, msg: 'LDC 余额不足' })
       refundCalls.push(p)
       return send({ code: 1, msg: '退款成功' })
     }
@@ -1233,6 +1236,99 @@ try {
     )
     assert.equal((await new Client().json('/api/auth/test-login', 'POST', { password: 'test-pass' })).status, 200)
     ok('清除后台的值后回到配置文件里的')
+  }
+
+  console.log('批量退押金')
+  {
+    await boss.json('/api/admin/settings', 'PUT', { relay_enabled: true, relay_deposit_cents: 300, hold_hours: 0 })
+    const made = await boss.json('/api/admin/products', 'POST', { name: 'BulkRelay', mode: 'single', relay_required: true })
+    assert.equal(made.status, 200, JSON.stringify(made.data))
+    const key = made.data.key
+    const pay = async (cl) => {
+      const r = await cl.json(`/api/products/${key}/deposit`, 'POST')
+      assert.equal(r.status, 200, JSON.stringify(r.data))
+      const q = Object.fromEntries(new URL(r.data.url).searchParams)
+      const n = { pid: q.pid, trade_no: `T-${q.out_trade_no}`, out_trade_no: q.out_trade_no, type: 'epay', name: q.name, money: q.money, trade_status: 'TRADE_SUCCESS', sign_type: 'MD5' }
+      n.sign = epaySign(n, 'ldc-secret')
+      assert.equal(await (await fetch(`${BASE}/api/ldc/notify?${new URLSearchParams(n)}`)).text(), 'success')
+      return { id: q.out_trade_no, trade_no: n.trade_no }
+    }
+    const giver = await new Client().devLogin('bulk-giver')
+    const ba = await new Client().devLogin('bulk-a')
+    const bb = await new Client().devLogin('bulk-b')
+    const bf = await new Client().devLogin('bulk-f')
+    assert.equal((await giver.json('/api/codes', 'POST', { product_key: key, codes: 'BULK-R1\nBULK-R2' })).status, 200)
+    const da = await pay(ba)
+    const db = await pay(bb)
+    assert.equal((await bb.json('/api/claim', 'POST', { product_key: key })).status, 200)
+    const df = await pay(bf)
+    const myDep = async (cl) => (await cl.json('/api/my/deposits')).data.deposits.find((d) => d.product_key === key)
+    assert.equal((await myDep(ba)).status, 'paid')
+    assert.equal((await myDep(bb)).status, 'used')
+
+    assert.equal((await alice.json('/api/admin/deposits/refundable')).status, 403)
+    assert.equal((await alice.json('/api/admin/deposits/bulk-refund', 'POST', { ids: [da.id], statuses: ['paid'] })).status, 403)
+    const pre = await boss.json('/api/admin/deposits/refundable')
+    assert.equal(pre.status, 200)
+    assert.deepEqual(pre.data.statuses, ['paid', 'used', 'refund_due', 'refund_failed', 'forfeited'])
+    const byId = new Map(pre.data.deposits.map((d) => [d.id, d]))
+    assert.equal(byId.get(da.id).status, 'paid')
+    assert.equal(byId.get(db.id).status, 'used')
+    assert.equal(byId.get(da.id).amount_cents, 300)
+    assert.ok(pre.data.deposits.every((d) => !['pending', 'refunding', 'refunded'].includes(d.status)))
+    assert.equal(pre.data.ldc_configured, true)
+    ok('只有管理员能看可退押金；列出每笔的状态和金额，已退、正在退、没付的不在里面')
+
+    assert.equal((await boss.json('/api/admin/deposits/bulk-refund', 'POST', { ids: [], statuses: ['paid'] })).data.error, 'bad_ids')
+    const many = Array.from({ length: 21 }, (_, i) => `x${i}`)
+    assert.equal((await boss.json('/api/admin/deposits/bulk-refund', 'POST', { ids: many, statuses: ['paid'] })).data.error, 'bad_ids')
+    assert.equal((await boss.json('/api/admin/deposits/bulk-refund', 'POST', { ids: [da.id], statuses: ['refunded', 'pending'] })).data.error, 'bad_statuses')
+    ok('一次 1 到 20 笔，状态只能选能退的')
+
+    const before = refundCalls.length
+    const r1 = await boss.json('/api/admin/deposits/bulk-refund', 'POST', { ids: [da.id, db.id], statuses: ['paid'] })
+    assert.equal(r1.status, 200)
+    assert.deepEqual(r1.data.results.map((x) => x.result), ['refunded', 'skipped'])
+    assert.equal(refundCalls.length, before + 1)
+    assert.equal(refundCalls.at(-1).trade_no, da.trade_no)
+    assert.equal((await myDep(ba)).status, 'refunded')
+    assert.equal((await myDep(bb)).status, 'used')
+    ok('按状态退：只退选中状态的，状态不符的跳过')
+
+    const again = await boss.json('/api/admin/deposits/bulk-refund', 'POST', { ids: [da.id], statuses: ['paid', 'refund_failed'] })
+    assert.equal(again.data.results[0].result, 'skipped')
+    assert.equal(refundCalls.length, before + 1)
+    ok('已退回的再点也不会重复调 LDC 退款')
+
+    refundFail.add(df.trade_no)
+    const f1 = await boss.json('/api/admin/deposits/bulk-refund', 'POST', { ids: [df.id], statuses: ['paid'] })
+    assert.equal(f1.data.results[0].result, 'failed')
+    assert.match(f1.data.results[0].error, /余额不足/)
+    assert.equal((await myDep(bf)).status, 'refund_failed')
+    refundFail.delete(df.trade_no)
+    const f2 = await boss.json('/api/admin/deposits/bulk-refund', 'POST', { ids: [df.id], statuses: ['refund_failed'] })
+    assert.equal(f2.data.results[0].result, 'refunded')
+    assert.equal((await myDep(bf)).status, 'refunded')
+    ok('退款失败的单独标出原因，可以重试，重试成功后变已退回')
+
+    // 一键全部退回：所有能退的状态，按 20 笔一批
+    const all = (await boss.json('/api/admin/deposits/refundable')).data
+    assert.ok(all.deposits.length >= 1)
+    const results = []
+    for (let i = 0; i < all.deposits.length; i += 20) {
+      const r = await boss.json('/api/admin/deposits/bulk-refund', 'POST', {
+        ids: all.deposits.slice(i, i + 20).map((d) => d.id),
+        statuses: all.statuses,
+      })
+      assert.equal(r.status, 200, JSON.stringify(r.data))
+      results.push(...r.data.results)
+    }
+    assert.ok(results.every((x) => x.result === 'refunded'), JSON.stringify(results))
+    assert.equal((await myDep(bb)).status, 'refunded')
+    assert.equal((await boss.json('/api/admin/deposits/refundable')).data.deposits.length, 0)
+    ok('一键全部退回：已付、等放回、待退、失败、没收的押金全部退回，之后没有可退的')
+
+    await boss.json('/api/admin/settings', 'PUT', { relay_enabled: false, hold_hours: 24 })
   }
 
   console.log(`\n全部通过：${passed} 项`)

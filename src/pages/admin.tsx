@@ -36,7 +36,9 @@ import {
   type Credential,
   type CredentialKey,
   type AdminDeposit,
+  type BulkRefundResult,
   type DepositStatus,
+  type RefundableDeposits,
   type AdminPayout,
   type AdminProduct,
   type AdminProductRequest,
@@ -1356,6 +1358,7 @@ function RelayPanel({ version, onChanged }: { version: number; onChanged: () => 
   const [status, setStatus] = useState<'all' | DepositStatus>('all')
   const [deposits, setDeposits] = useState<AdminDeposit[] | null>(null)
   const [confirm, setConfirm] = useState<{ d: AdminDeposit; kind: 'refund' | 'forfeit' } | null>(null)
+  const [bulk, setBulk] = useState<'all' | 'pick' | null>(null)
 
   useEffect(() => {
     api.admin
@@ -1508,9 +1511,15 @@ function RelayPanel({ version, onChanged }: { version: number; onChanged: () => 
         <CardHeader>
           <CardTitle>押金记录</CardTitle>
           <CardDescription>系统每 10 分钟自动退一次到期的押金。没收只在确认有人恶意不接力时用。</CardDescription>
-          <CardAction>
+          <CardAction className="flex flex-wrap justify-end gap-2">
             <Button size="sm" variant="outline" onClick={run}>
               立即退到期的
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => setBulk('pick')}>
+              按状态退回
+            </Button>
+            <Button size="sm" onClick={() => setBulk('all')}>
+              全部退回
             </Button>
           </CardAction>
         </CardHeader>
@@ -1595,6 +1604,19 @@ function RelayPanel({ version, onChanged }: { version: number; onChanged: () => 
         </CardContent>
       </Card>
 
+      {bulk ? (
+        <BulkRefundDialog
+          mode={bulk}
+          onClose={(changed) => {
+            setBulk(null)
+            if (changed) {
+              load()
+              onChanged()
+            }
+          }}
+        />
+      ) : null}
+
       <Dialog open={!!confirm} onOpenChange={(o) => !o && setConfirm(null)}>
         <DialogContent>
           <DialogHeader>
@@ -1618,6 +1640,233 @@ function RelayPanel({ version, onChanged }: { version: number; onChanged: () => 
         </DialogContent>
       </Dialog>
     </div>
+  )
+}
+
+// 批量退押金：「全部退回」直接到确认；「按状态退回」先勾状态。分批调接口，失败的单独列出来可以重试。
+const BULK_LABEL: Partial<Record<DepositStatus, string>> = {
+  paid: '已付未用（含排队中）',
+  used: '已领码，等放回',
+  refund_due: '待退回',
+  refund_failed: '退回失败',
+  forfeited: '已没收',
+}
+const BULK_CHUNK = 10
+
+function BulkRefundDialog({ mode, onClose }: { mode: 'all' | 'pick'; onClose: (changed: boolean) => void }) {
+  const [data, setData] = useState<RefundableDeposits | null>(null)
+  const [loadError, setLoadError] = useState('')
+  const [picked, setPicked] = useState<DepositStatus[]>([])
+  const [stage, setStage] = useState<'pick' | 'confirm' | 'running' | 'done'>(mode === 'all' ? 'confirm' : 'pick')
+  const [progress, setProgress] = useState({ done: 0, total: 0 })
+  const [results, setResults] = useState<BulkRefundResult[]>([])
+  const [runError, setRunError] = useState('')
+  const [changed, setChanged] = useState(false)
+
+  useEffect(() => {
+    api.admin
+      .refundableDeposits()
+      .then((r) => {
+        setData(r)
+        setPicked(mode === 'all' ? r.statuses : [])
+      })
+      .catch((e) => setLoadError(errMsg(e, '没读到押金列表')))
+  }, [mode])
+
+  const byStatus = (st: DepositStatus) => {
+    const rows = data?.deposits.filter((d) => d.status === st) ?? []
+    return { count: rows.length, cents: rows.reduce((a, d) => a + d.amount_cents, 0) }
+  }
+  const chosen = data?.deposits.filter((d) => picked.includes(d.status)) ?? []
+  const chosenCents = chosen.reduce((a, d) => a + d.amount_cents, 0)
+  const amountOf = new Map(data?.deposits.map((d) => [d.id, d.amount_cents]) ?? [])
+
+  const go = async (ids: string[], statuses: DepositStatus[]) => {
+    setStage('running')
+    setRunError('')
+    setProgress({ done: 0, total: ids.length })
+    const out: BulkRefundResult[] = []
+    try {
+      for (let i = 0; i < ids.length; i += BULK_CHUNK) {
+        const r = await api.admin.bulkRefund(ids.slice(i, i + BULK_CHUNK), statuses)
+        out.push(...r.results)
+        setChanged(true)
+        setProgress({ done: Math.min(i + BULK_CHUNK, ids.length), total: ids.length })
+      }
+    } catch (e) {
+      setRunError(errMsg(e, '中途出错了'))
+    }
+    // 中途出错时，没轮到的那些不算失败，再点一次批量退回就会接着退
+    setResults(out)
+    setStage('done')
+  }
+
+  const refunded = results.filter((r) => r.result === 'refunded')
+  const failed = results.filter((r) => r.result === 'failed')
+  const skipped = results.filter((r) => r.result === 'skipped')
+  const sum = (rs: BulkRefundResult[]) => rs.reduce((a, r) => a + (amountOf.get(r.id) ?? 0), 0)
+
+  const title = mode === 'all' ? '退回所有押金' : '按状态退回押金'
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && stage !== 'running' && onClose(changed)}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{stage === 'done' ? '批量退回结果' : title}</DialogTitle>
+          <DialogDescription>
+            {stage === 'pick'
+              ? '选一种或几种状态，这些状态下的押金全部原路退回。'
+              : stage === 'confirm'
+                ? '通过 LINUX DO Credit 原路退回，退了收不回来。已经退过或正在退的不会再退。'
+                : stage === 'running'
+                  ? '正在一笔一笔退，别关页面。'
+                  : '已退的不会重复退；失败的可以重试。'}
+          </DialogDescription>
+        </DialogHeader>
+
+        {loadError ? (
+          <Alert>
+            <AlertTitle>{loadError}</AlertTitle>
+          </Alert>
+        ) : !data ? (
+          <Skeleton className="h-24" />
+        ) : !data.ldc_configured ? (
+          <Alert>
+            <AlertTitle>还没设置 LDC 商户凭证，退不了</AlertTitle>
+            <AlertDescription>先到「凭证」里填好 LDC Client ID 和 Secret。</AlertDescription>
+          </Alert>
+        ) : stage === 'pick' ? (
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-wrap gap-2">
+              {data.statuses.map((st) => {
+                const n = byStatus(st)
+                const on = picked.includes(st)
+                return (
+                  <Button
+                    key={st}
+                    size="sm"
+                    variant={on ? 'default' : 'outline'}
+                    disabled={!n.count}
+                    onClick={() => setPicked(on ? picked.filter((x) => x !== st) : [...picked, st])}
+                  >
+                    {BULK_LABEL[st] ?? st} · {n.count} 笔
+                  </Button>
+                )
+              })}
+            </div>
+            <div className="text-sm text-muted-foreground">
+              已选 {chosen.length} 笔，共 {ldc(chosenCents)} LDC
+            </div>
+          </div>
+        ) : stage === 'confirm' ? (
+          <div className="flex flex-col gap-3 text-sm">
+            {chosen.length === 0 ? (
+              <div className="text-muted-foreground">没有能退的押金。</div>
+            ) : (
+              <>
+                <div className="text-base font-medium">
+                  将退回 {chosen.length} 笔，合计 {ldc(chosenCents)} LDC
+                </div>
+                <div className="flex flex-col gap-1 text-muted-foreground">
+                  {picked.map((st) => {
+                    const n = byStatus(st)
+                    return n.count ? (
+                      <div key={st} className="flex justify-between tabular-nums">
+                        <span>{BULK_LABEL[st] ?? st}</span>
+                        <span>
+                          {n.count} 笔 · {ldc(n.cents)} LDC
+                        </span>
+                      </div>
+                    ) : null
+                  })}
+                </div>
+                <div className="text-muted-foreground">
+                  退回后这些押金对应的接力和排队都结束，用户在「我的 → 押金」里会看到已退回。
+                </div>
+              </>
+            )}
+            {data.refunding.count ? (
+              <div className="text-muted-foreground">另有 {data.refunding.count} 笔正在退，不会重复退。</div>
+            ) : null}
+          </div>
+        ) : stage === 'running' ? (
+          <div className="text-sm tabular-nums">
+            已处理 {progress.done} / {progress.total} 笔
+          </div>
+        ) : (
+          <div className="flex flex-col gap-3 text-sm">
+            <div className="tabular-nums">
+              退回 {refunded.length} 笔，共 {ldc(sum(refunded))} LDC
+              {failed.length ? `；失败 ${failed.length} 笔，共 ${ldc(sum(failed))} LDC` : ''}
+              {skipped.length ? `；跳过 ${skipped.length} 笔（状态已经变了，比如刚被退过）` : ''}
+            </div>
+            {runError ? (
+              <Alert>
+                <AlertTitle>{runError}</AlertTitle>
+                <AlertDescription>还没轮到的押金没动，再点一次批量退回会接着退。</AlertDescription>
+              </Alert>
+            ) : null}
+            {failed.length ? (
+              <div className="flex max-h-48 flex-col gap-1 overflow-y-auto rounded-md border p-2 text-xs">
+                {failed.map((f) => (
+                  <div key={f.id} className="flex justify-between gap-3">
+                    <span className="font-mono text-muted-foreground">{f.id.slice(0, 8)}</span>
+                    <span className="text-right">{f.error}</span>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        )}
+
+        <DialogFooter>
+          {stage === 'pick' ? (
+            <>
+              <Button variant="outline" onClick={() => onClose(changed)}>
+                取消
+              </Button>
+              <Button disabled={!chosen.length || !data?.ldc_configured} onClick={() => setStage('confirm')}>
+                下一步
+              </Button>
+            </>
+          ) : stage === 'confirm' ? (
+            <>
+              <Button variant="outline" onClick={() => (mode === 'pick' ? setStage('pick') : onClose(changed))}>
+                {mode === 'pick' ? '返回' : '取消'}
+              </Button>
+              <Button
+                disabled={!chosen.length || !data?.ldc_configured}
+                onClick={() =>
+                  go(
+                    chosen.map((d) => d.id),
+                    picked,
+                  )
+                }
+              >
+                确定退回 {chosen.length} 笔
+              </Button>
+            </>
+          ) : stage === 'done' ? (
+            <>
+              {failed.length ? (
+                <Button
+                  variant="outline"
+                  onClick={() =>
+                    go(
+                      failed.map((f) => f.id),
+                      ['refund_failed'],
+                    )
+                  }
+                >
+                  重试失败的 {failed.length} 笔
+                </Button>
+              ) : null}
+              <Button onClick={() => onClose(changed)}>关闭</Button>
+            </>
+          ) : null}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }
 
