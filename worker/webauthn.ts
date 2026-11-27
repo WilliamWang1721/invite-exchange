@@ -181,7 +181,7 @@ export function coseToJwk(key: Map<Cbor, Cbor>): { alg: Alg; jwk: JsonWebKey } {
   throw new WebAuthnError('不支持这种 Passkey 的签名算法')
 }
 
-function importParams(alg: Alg): { imp: AlgorithmIdentifier | EcKeyImportParams | RsaHashedImportParams; verify: AlgorithmIdentifier | EcdsaParams } {
+function importParams(alg: Alg) {
   if (alg === -7) return { imp: { name: 'ECDSA', namedCurve: 'P-256' }, verify: { name: 'ECDSA', hash: 'SHA-256' } }
   if (alg === -8) return { imp: { name: 'Ed25519' }, verify: { name: 'Ed25519' } }
   return { imp: { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, verify: { name: 'RSASSA-PKCS1-v1_5' } }
@@ -249,7 +249,7 @@ function checkClientData(raw: Bytes, type: string, challenge: string, origins: s
 }
 
 async function checkRp(auth: AuthData, rpId: string, requireUV: boolean) {
-  if (!equalBytes(auth.rpIdHash, await sha256(new TextEncoder().encode(rpId)))) {
+  if (!equalBytes(auth.rpIdHash, await sha256(new Uint8Array(new TextEncoder().encode(rpId))))) {
     throw new WebAuthnError('这个 Passkey 不属于本站')
   }
   if (!(auth.flags & FLAG_UP)) throw new WebAuthnError('没有完成设备确认')
