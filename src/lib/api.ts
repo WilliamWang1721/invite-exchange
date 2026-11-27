@@ -59,7 +59,15 @@ export type Product = {
   format_hint: string | null
   /** 领到后建议多少分钟内兑换；0 = 不提醒 */
   redeem_window_minutes: number
+  /** 即时链 / 排队链各几条（按比例和当前链数自动算）；queue = 0 表示现在不开排队；不是接力产品是 null */
+  queue_lanes: QueueLanes | null
+  /** 管理员设的「即时 : 排队」比例 */
+  queue_ratio: { instant: number; queue: number } | null
+  /** 留给排队的人、还没领的码 */
+  queue_reserved: number
 }
+
+export type QueueLanes = { chains: number; instant: number; queue: number }
 
 export type DepositTier = { level: number; cents: number }
 
@@ -177,6 +185,8 @@ export type Deposit = {
   created_at: number
   paid_at: number | null
   refunded_at: number | null
+  /** 系统自动退的原因（见 RelayNotice.kind），自己或管理员退的为空 */
+  auto_refund: string | null
 }
 
 export type AdminDeposit = Omit<Deposit, 'product_key'> & {
@@ -335,6 +345,81 @@ export type QueueWaiting = {
   amount_cents: number
   paid_at: number
   position: number
+  /** 排到了没领的次数 */
+  queue_misses: number
+}
+
+/** 排到了：留给我的码，要在 expires_at 前点领取 */
+export type QueueOffer = {
+  id: string
+  product_key: string
+  product: string
+  offered_at: number
+  expires_at: number
+}
+
+/** 排到了却超时没领的 */
+export type QueueMissed = {
+  id: string
+  product: string
+  expires_at: number
+  queue_misses: number
+  /** 1 = 排回了队尾，0 = 已移出队列 */
+  still_queued: number
+}
+
+export type MyQueue = {
+  waiting: QueueWaiting[]
+  offers: QueueOffer[]
+  missed: QueueMissed[]
+  served: QueueServed[]
+  notices: RelayNotice[]
+  offer_minutes: number
+  redeem_extra_minutes: number
+}
+
+export type RelayQueueSettings = {
+  queue_offer_minutes: number
+  queue_redeem_extra_minutes: number
+  relay_return_hours: number
+  /** 接力链全断后，多少分钟内没恢复就自动退还没用上的押金（0 = 发现就退） */
+  dead_chain_refund_minutes: number
+  /** 付了押金一直没用上（不在排队、没领码），多少小时后自动退 */
+  idle_deposit_refund_hours: number
+}
+
+export type RelayQueueProduct = {
+  key: string
+  name: string
+  queue_count: number
+  offers: number
+  broken: number
+  instant_weight: number
+  queue_weight: number
+  lanes: QueueLanes
+}
+
+export type RelayAlert = {
+  id: string
+  kind: 'chain_broken' | 'chains_dead' | 'refund_failed' | 'refund_stuck' | string
+  product_key: string | null
+  product: string | null
+  detail: string
+  created_at: number
+  /** 只在「最近自动处理」里有 */
+  resolved_at?: number
+}
+
+/** 系统自动退押金时发给本人的站内通知。chains_dead = 这个产品的接力链全断了；idle = 押金付了一直没用上 */
+export type RelayNotice = {
+  id: string
+  kind: 'chains_dead' | 'idle' | string
+  amount_cents: number
+  created_at: number
+  product: string
+  /** 押金现在的状态：refunded 已退回；refunding / refund_failed 还在退（失败会自动重试） */
+  deposit_status: DepositStatus
+  refunded_at: number | null
 }
 
 export type QueueServed = {
@@ -469,14 +554,32 @@ export const api = {
       `/products/${encodeURIComponent(product_key)}/deposit`,
       queue ? { queue: true } : undefined,
     ),
-  myQueue: () => request<{ waiting: QueueWaiting[]; served: QueueServed[] }>('/my/queue'),
+  myQueue: () => request<MyQueue>('/my/queue'),
+  claimQueueOffer: (id: string) =>
+    post<{
+      claim: { id: string; code: string; claimed_at: number; redeem_by: number | null; product: string }
+      redeem_extra_minutes: number
+    }>(
+      `/queue-offers/${id}/claim`,
+    ),
   myDeposits: () => request<{ deposits: Deposit[] }>('/my/deposits'),
   refundDeposit: (id: string) => post<{ ok: true }>(`/deposits/${id}/refund`),
+  readNotice: (id: string) => post<{ ok: true }>(`/my/notices/${id}/read`),
   requestProduct: (b: NewProductRequest) => post<{ id: string }>('/product-requests', b),
   myRequests: () => request<{ requests: ProductRequest[] }>('/my/product-requests'),
   cancelRequest: (id: string) => post<{ ok: true }>(`/product-requests/${id}`, undefined, 'DELETE'),
 
   admin: {
+    relayQueue: () =>
+      request<{ settings: RelayQueueSettings; products: RelayQueueProduct[]; alerts: RelayAlert[]; handled: RelayAlert[] }>(
+        '/admin/relay-queue',
+      ),
+    saveRelayQueueSettings: (b: Partial<RelayQueueSettings>) =>
+      post<{ settings: RelayQueueSettings }>('/admin/relay-queue/settings', b, 'PUT'),
+    setQueueRatio: (key: string, instant_weight: number, queue_weight: number) =>
+      post<{ lanes: QueueLanes }>(`/admin/relay-queue/products/${encodeURIComponent(key)}`, { instant_weight, queue_weight }, 'PUT'),
+    resolveRelayAlert: (id: string) => post<{ ok: true }>(`/admin/relay-queue/alerts/${id}/resolve`),
+    runRelayQueue: () => post<Record<string, number>>('/admin/relay-queue/run'),
     credentials: () => request<{ credentials: Credential[] }>('/admin/credentials'),
     setCredential: (key: CredentialKey, value: string) =>
       post<{ ok: true }>(`/admin/credentials/${key}`, { value }, 'PUT'),

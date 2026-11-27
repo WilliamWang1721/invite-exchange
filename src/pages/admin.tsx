@@ -24,6 +24,7 @@ import { TrustAdminPanel } from '@/pages/trust-admin'
 import { Textarea } from '@/components/ui/textarea'
 import { CodeFormatEditor } from '@/components/code-format-editor'
 import { RedeemWindowSetting } from '@/components/redeem-window-setting'
+import { RelayQueuePanel } from '@/components/relay-queue-admin'
 
 import {
   api,
@@ -119,7 +120,10 @@ export function AdminPage({ version, onChanged }: { version: number; onChanged: 
         <LdcPanel version={version} onChanged={onChanged} />
       </TabsContent>
       <TabsContent value="relay">
-        <RelayPanel version={version} onChanged={onChanged} />
+        <div className="flex flex-col gap-6">
+          <RelayPanel version={version} onChanged={onChanged} />
+          <RelayQueuePanel version={version} />
+        </div>
       </TabsContent>
       <TabsContent value="tips">
         <AdminTipsPanel version={version} />

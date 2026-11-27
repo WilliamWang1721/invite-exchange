@@ -33,3 +33,4 @@ jobs:
       - run: npm run test:edge
       - run: npm run test:passkey
       - run: npm run test:format
+      - run: npm run test:lanes

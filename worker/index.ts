@@ -17,6 +17,7 @@ import {
   handleStakeNotify, restrictedMessage, rewardPctFor, runTrustJobs, scaledLimit, trustAdmin, trustApp, trustDev,
   trustEffects, withTrustDeposit,
 } from './trust'
+import { relayLanes, queueTurn, type Lanes } from './relay-queue'
 
 export interface Env {
   DB: D1Database
@@ -911,6 +912,11 @@ function checkProduct(b: ProductInput):
 
 // 每个码还剩几次：只算还在池子里的码
 const REMAINING = `(c.max_uses - (SELECT COUNT(*) FROM claims x WHERE x.code_id = c.id))`
+// 给排队的人留着（还没过期）的次数
+const RESERVED = `(SELECT COUNT(*) FROM relay_queue_offers o
+                     WHERE o.code_id = c.id AND o.status = 'offered' AND o.expires_at > strftime('%s', 'now') * 1000)`
+// 还能给别人现领的次数 = 剩余次数 − 留给排队的人的
+const FREE_USES = `(${REMAINING} - ${RESERVED})`
 
 // ---------- 广场 ----------
 
@@ -937,6 +943,7 @@ type PublicProductRow = {
   code_format: string | null
   own_redeem_window: number | null
   waiting_relays: number
+  queue_reserved: number
   queue_count: number
   available_codes: number
   available: number
@@ -959,7 +966,11 @@ async function loadPublicProducts(db: D1Database): Promise<PublicProducts> {
                 p.code_pattern IS NOT NULL AS has_pattern, p.code_format,
                 p.redeem_window_minutes AS own_redeem_window,
                 (SELECT COUNT(*) FROM relay_deposits d
-                  WHERE d.product_key = p.key AND d.status = 'used' AND d.relay_code_id IS NULL) AS waiting_relays,
+                  WHERE d.product_key = p.key AND d.status = 'used' AND d.relay_code_id IS NULL
+                    AND d.chain_broken_at IS NULL) AS waiting_relays,
+                (SELECT COUNT(*) FROM relay_queue_offers o
+                  WHERE o.product_key = p.key AND o.status = 'offered'
+                    AND o.expires_at > strftime('%s', 'now') * 1000) AS queue_reserved,
                 (SELECT COUNT(*) FROM relay_deposits q
                   WHERE q.product_key = p.key AND q.queued = 1 AND q.status = 'paid') AS queue_count,
                 (SELECT COUNT(*) FROM codes c WHERE c.product_key = p.key AND c.status = 'available') AS available_codes,
@@ -1040,9 +1051,11 @@ app.get('/products', async (c) => {
         .bind(user.id)
         .all<{ product_key: string }>(),
       db
-        .prepare("SELECT id, product_key, queued, paid_at FROM relay_deposits WHERE user_id = ? AND status = 'paid'")
+        .prepare(
+          `SELECT id, product_key, queued, ${QUEUE_ORDER} AS order_at FROM relay_deposits WHERE user_id = ? AND status = 'paid'`,
+        )
         .bind(user.id)
-        .all<{ id: string; product_key: string; queued: number; paid_at: number }>(),
+        .all<{ id: string; product_key: string; queued: number; order_at: number }>(),
     ])
     for (const r of shared.results) mine.set(r.product_key, r)
     for (const r of claims.results) claimed.add(r.product_key)
@@ -1053,9 +1066,9 @@ app.get('/products', async (c) => {
           .prepare(
             `SELECT COUNT(*) AS n FROM relay_deposits
               WHERE product_key = ?1 AND queued = 1 AND status = 'paid'
-                AND (paid_at < ?2 OR (paid_at = ?2 AND id < ?3))`,
+                AND (${QUEUE_ORDER} < ?2 OR (${QUEUE_ORDER} = ?2 AND id < ?3))`,
           )
-          .bind(d.product_key, d.paid_at, d.id)
+          .bind(d.product_key, d.order_at, d.id)
           .first<{ n: number }>()
         cur.queuePos = 1 + (ahead?.n ?? 0)
       }
@@ -1065,7 +1078,8 @@ app.get('/products', async (c) => {
 
   const on = settings.ldc_enabled && ldcConfigured(c.env)
   const xt = user ? await trustEffects(db, user.id) : null
-  const products = rows.map(({ relay_required, own_deposit_cents, own_min_trust, deposit_tiers, code_format, own_redeem_window, ...p }) => {
+  const weights = await queueWeights(db)
+  const products = rows.map(({ relay_required, own_deposit_cents, own_min_trust, deposit_tiers, code_format, own_redeem_window, queue_reserved, ...p }) => {
     const fmt = storedFormat(code_format)
     const r0 = rulesFor(
       { relay_required, deposit_cents: own_deposit_cents, min_trust_level: own_min_trust, deposit_tiers },
@@ -1076,6 +1090,11 @@ app.get('/products', async (c) => {
     const r = xt ? withTrustDeposit(r0, xt) : r0
     const relay = r.base !== null
     const m = mine.get(p.key)
+    // 留给排队的人的码不算在「可领」里，免得现领的人看到有码却领不到
+    const reserved = Number(queue_reserved) || 0
+    p.available = Math.max(0, Number(p.available) - reserved)
+    const chains = relay ? Number(p.available_codes) + Number(p.waiting_relays) : 0
+    const w = weights.get(p.key) ?? DEFAULT_QUEUE_WEIGHTS
     const d = deposits.get(p.key)
     return {
       ...p,
@@ -1085,7 +1104,11 @@ app.get('/products', async (c) => {
       has_deposit: d ? 1 : 0,
       my_queue_pos: d?.queuePos ?? null,
       // 接力链：池子里能领的码 + 已被领走、还没放回下一个码的。每条链同一时间只有一个码在流转。
-      relay_chains: relay ? Number(p.available_codes) + Number(p.waiting_relays) : 0,
+      relay_chains: chains,
+      // 即时链 / 排队链各几条（按管理员设的比例和当前链数自动算）；queue = 0 表示现在不开排队
+      queue_lanes: relay ? relayLanes(chains, w.instant, w.queue) : null,
+      queue_ratio: relay ? { instant: w.instant, queue: w.queue } : null,
+      queue_reserved: reserved,
       // 排队押金 = 正常押金 + 排队加价
       queue_deposit_cents: relay ? (user ? (r.deposit ?? 0) : r.base!) + settings.queue_premium_cents : null,
       share_reward_cents: on ? (p.share_reward_cents ?? settings.share_reward_cents) : 0,
@@ -1403,7 +1426,7 @@ app.post('/codes', async (c) => {
   let relayed = 0
   if (firstNew) {
     const r = await c.env.DB.prepare(
-      `UPDATE relay_deposits SET relay_code_id = ?, updated_at = ?
+      `UPDATE relay_deposits SET relay_code_id = ?, chain_broken_at = NULL, updated_at = ?
         WHERE user_id = ? AND product_key = ? AND status = 'used' AND relay_code_id IS NULL`,
     )
       .bind(firstNew, t, user.id, product.key)
@@ -1670,6 +1693,8 @@ async function refundDeposit(env: Env, id: string, from: string[]) {
   )
     .bind(done, done, id)
     .run()
+  // 退了排队押金：给 TA 留着的码放回去，下一位接着排
+  await cancelOffers(env, 'deposit', id)
   return { ok: true as const }
 }
 
@@ -1735,12 +1760,25 @@ app.post('/products/:key/deposit', async (c) => {
   }
   const pool = await db
     .prepare(
-      `SELECT 1 FROM codes c WHERE c.product_key = ? AND c.status = 'available' AND c.sharer_id <> ? AND ${REMAINING} > 0 LIMIT 1`,
+      `SELECT 1 FROM codes c WHERE c.product_key = ? AND c.status = 'available' AND c.sharer_id <> ? AND ${FREE_USES} > 0 LIMIT 1`,
     )
     .bind(key, user.id)
     .first()
   if (queue && pool) return fail(c, 409, 'not_empty', '现在有码可以领，不用排队，直接领就行')
   if (!queue && !pool) return fail(c, 409, 'empty', '现在没有可领的码，先别付押金')
+  if (queue) {
+    const lanes = await productLanes(c.env.DB, key)
+    if (lanes.queue === 0) {
+      return fail(
+        c,
+        409,
+        'queue_closed',
+        lanes.chains <= 1
+          ? `${product.name} 现在只有 ${lanes.chains} 条接力链，不开排队，有人放回码时直接抢`
+          : `${product.name} 没有开排队，有人放回码时直接抢`,
+      )
+    }
+  }
 
   const t = now()
   const recent = await db
@@ -1814,7 +1852,8 @@ app.get('/my/deposits', async (c) => {
   if (!user) return fail(c, 401, 'login_required', '请先登录')
   const { results } = await c.env.DB.prepare(
     `SELECT d.id, d.product_key, p.name AS product, d.amount_cents, d.status, d.claim_id, d.queued,
-            d.relay_code_id IS NOT NULL AS relayed, d.refund_due_at, d.error, d.created_at, d.paid_at, d.refunded_at
+            d.relay_code_id IS NOT NULL AS relayed, d.refund_due_at, d.error, d.created_at, d.paid_at, d.refunded_at,
+            (SELECT n.kind FROM relay_notices n WHERE n.deposit_id = d.id ORDER BY n.created_at DESC LIMIT 1) AS auto_refund
        FROM relay_deposits d JOIN products p ON p.key = d.product_key
       WHERE d.user_id = ? AND d.status <> 'pending'
       ORDER BY d.created_at DESC LIMIT 200`,
@@ -1830,21 +1869,48 @@ app.get('/my/queue', async (c) => {
   if (!user) return fail(c, 401, 'login_required', '请先登录')
   const db = c.env.DB
   const mine = await db
-    .prepare("SELECT DISTINCT product_key FROM relay_deposits WHERE user_id = ? AND queued = 1 AND status = 'paid'")
+    .prepare(
+      `SELECT product_key FROM relay_deposits WHERE user_id = ?1 AND queued = 1 AND status = 'paid'
+       UNION SELECT product_key FROM relay_queue_offers WHERE user_id = ?1 AND status = 'offered'`,
+    )
     .bind(user.id)
     .all<{ product_key: string }>()
   for (const r of mine.results) await serveQueue(c.env, r.product_key, waitUntilOf(c))
+  const qs = await getQueueSettings(db)
   const { results: waiting } = await db
     .prepare(
-      `SELECT d.id, d.product_key, p.name AS product, d.amount_cents, d.paid_at,
+      `SELECT d.id, d.product_key, p.name AS product, d.amount_cents, d.paid_at, d.queue_misses,
               1 + (SELECT COUNT(*) FROM relay_deposits q
                     WHERE q.product_key = d.product_key AND q.queued = 1 AND q.status = 'paid'
-                      AND (q.paid_at < d.paid_at OR (q.paid_at = d.paid_at AND q.id < d.id))) AS position
+                      AND (COALESCE(q.queue_order_at, q.paid_at) < COALESCE(d.queue_order_at, d.paid_at)
+                           OR (COALESCE(q.queue_order_at, q.paid_at) = COALESCE(d.queue_order_at, d.paid_at) AND q.id < d.id))
+                      AND NOT EXISTS (SELECT 1 FROM relay_queue_offers o WHERE o.deposit_id = q.id AND o.status = 'offered')) AS position
          FROM relay_deposits d JOIN products p ON p.key = d.product_key
         WHERE d.user_id = ? AND d.queued = 1 AND d.status = 'paid'
-        ORDER BY d.paid_at`,
+          AND NOT EXISTS (SELECT 1 FROM relay_queue_offers o WHERE o.deposit_id = d.id AND o.status = 'offered')
+        ORDER BY COALESCE(d.queue_order_at, d.paid_at)`,
     )
     .bind(user.id)
+    .all()
+  // 排到了、留着等我领的码（不给码本身，点领取后才给）
+  const { results: offers } = await db
+    .prepare(
+      `SELECT o.id, o.product_key, p.name AS product, o.offered_at, o.expires_at
+         FROM relay_queue_offers o JOIN products p ON p.key = o.product_key
+        WHERE o.user_id = ? AND o.status = 'offered' AND o.expires_at > ?
+        ORDER BY o.expires_at`,
+    )
+    .bind(user.id, now())
+    .all()
+  // 最近排到了却超时没领的：告诉 TA 是排回了队尾还是被移出了队列
+  const { results: missed } = await db
+    .prepare(
+      `SELECT o.id, p.name AS product, o.expires_at, d.queue_misses, d.queued AND d.status = 'paid' AS still_queued
+         FROM relay_queue_offers o JOIN products p ON p.key = o.product_key JOIN relay_deposits d ON d.id = o.deposit_id
+        WHERE o.user_id = ? AND o.status = 'expired' AND o.expires_at > ?
+        ORDER BY o.expires_at DESC LIMIT 10`,
+    )
+    .bind(user.id, now() - 3 * DAY)
     .all()
   const { results: served } = await db
     .prepare(
@@ -1855,7 +1921,35 @@ app.get('/my/queue', async (c) => {
     )
     .bind(user.id, now() - 7 * DAY)
     .all()
-  return c.json({ waiting, served })
+  // 系统自动退了押金的站内通知（没看过的）：页面上弹出来写清楚为什么退、退多少、退到哪、退好了没
+  const { results: notices } = await db
+    .prepare(
+      `SELECT n.id, n.kind, n.amount_cents, n.created_at, p.name AS product, d.status AS deposit_status, d.refunded_at
+         FROM relay_notices n JOIN products p ON p.key = n.product_key JOIN relay_deposits d ON d.id = n.deposit_id
+        WHERE n.user_id = ? AND n.read_at IS NULL
+        ORDER BY n.created_at DESC LIMIT 20`,
+    )
+    .bind(user.id)
+    .all()
+  return c.json({
+    waiting,
+    offers,
+    missed,
+    served,
+    notices,
+    offer_minutes: qs.queue_offer_minutes,
+    redeem_extra_minutes: qs.queue_redeem_extra_minutes,
+  })
+})
+
+// 看过了系统自动退款的通知
+app.post('/my/notices/:id/read', async (c) => {
+  const user = requireUser(c)
+  if (!user) return fail(c, 401, 'login_required', '请先登录')
+  await c.env.DB.prepare('UPDATE relay_notices SET read_at = ? WHERE id = ? AND user_id = ? AND read_at IS NULL')
+    .bind(now(), c.req.param('id'), user.id)
+    .run()
+  return c.json({ ok: true })
 })
 
 // 押金付了但没用上（没领到码、领到的码被确认无效），可以自己退回
@@ -1895,6 +1989,8 @@ async function grantCode(
   depositId: string | null,
   maxClaims: number | null,
   waitUntil: WaitUntil,
+  /** 排队的人领留给 TA 的码：只发这个码，并且不受自己的留码影响 */
+  onlyCodeId: string | null = null,
 ): Promise<Granted | null> {
   const t = now()
   const s = await getSettings(env.DB)
@@ -1904,10 +2000,13 @@ async function grantCode(
   const row = await env.DB.prepare(
     `INSERT INTO claims (id, code_id, product_key, sharer_id, user_id, code, claimed_at, redeem_by)
      SELECT ?1, c.id, c.product_key, c.sharer_id, ?2, c.code, ?3,
-            CASE WHEN COALESCE(p.redeem_window_minutes, ?7) > 0 THEN ?3 + COALESCE(p.redeem_window_minutes, ?7) * 60000 END
+            CASE WHEN COALESCE(p.redeem_window_minutes, ?9) > 0 THEN ?3 + (COALESCE(p.redeem_window_minutes, ?9) + ?10) * 60000 END
        FROM codes c JOIN products p ON p.key = c.product_key
       WHERE c.product_key = ?4 AND c.status = 'available' AND c.sharer_id <> ?2 AND p.active = 1
-        AND ${REMAINING} > 0
+        AND ${REMAINING} - (SELECT COUNT(*) FROM relay_queue_offers o
+                             WHERE o.code_id = c.id AND o.status = 'offered' AND o.expires_at > ?3
+                               AND o.deposit_id IS NOT ?7) > 0
+        AND (?8 IS NULL OR c.id = ?8)
         AND NOT EXISTS (SELECT 1 FROM claims y WHERE y.user_id = ?2 AND y.product_key = ?4 AND y.void_at IS NULL)
         AND NOT EXISTS (SELECT 1 FROM claims v WHERE v.user_id = ?2 AND v.code_id = c.id)
         AND (SELECT COUNT(*) FROM claims z WHERE z.user_id = ?2 AND z.claimed_at > ?5) < ?6
@@ -1916,7 +2015,19 @@ async function grantCode(
       LIMIT 1
      RETURNING id, code_id, code, claimed_at, redeem_by`,
   )
-    .bind(crypto.randomUUID(), userId, t, key, t - DAY, maxClaims ?? 1_000_000_000, s.redeem_window_minutes)
+    .bind(
+      crypto.randomUUID(),
+      userId,
+      t,
+      key,
+      t - DAY,
+      maxClaims ?? 1_000_000_000,
+      depositId,
+      onlyCodeId,
+      s.redeem_window_minutes,
+      // 排队领到的码兑换时间多给一些（管理页「接力排队」里设）
+      onlyCodeId ? (await getQueueSettings(env.DB)).queue_redeem_extra_minutes : 0,
+    )
     .first<Granted>()
   if (!row) return null
 
@@ -1957,38 +2068,195 @@ async function grantCode(
   return row
 }
 
-// 有码没人现领多久后，就算没轮到也发给排队的人
-const QUEUE_STALE_MS = 10 * 60 * 1000
+// ---------- 接力排队：即时 / 排队比例、排到后限时领取、断链兜底 ----------
+// 算法说明见 worker/relay-queue.ts 和 README「接力排队」一节。
 
-// 预约排队：有人排队时，每 3 个码里 2 个留给现领、1 个发给排队的人（按付款先后）。
-// 码放进池子后 10 分钟都没人现领，也直接发给排队的人。
-export async function serveQueue(env: Env, key: string, waitUntil?: WaitUntil) {
-  let served = 0
+// 有码没人现领多久后，就算没轮到也留给排队的人
+const QUEUE_STALE_MS = 10 * 60 * 1000
+// 排队顺序：被排回队尾 / 排到队首时用 queue_order_at，否则按付款时间
+const QUEUE_ORDER = 'COALESCE(queue_order_at, paid_at)'
+const DEFAULT_QUEUE_WEIGHTS = { instant: 2, queue: 1 }
+// 排到后没领几次就移出队列
+const QUEUE_MAX_MISSES = 2
+// 退款失败自动重试：最多几次、隔多久
+// 退款失败自动重试：前 5 次每 30 分钟一次，之后每 6 小时一次，一共 20 次（大约 4 天）后才停下等人看
+const REFUND_RETRY_FAST = 5
+const REFUND_RETRY_MAX = 20
+const REFUND_RETRY_GAP_MS = 30 * 60 * 1000
+const REFUND_RETRY_SLOW_GAP_MS = 6 * 3600_000
+// 退款中途断了（改成「退款中」后没等到结果）超过这么久告警。不自动重退，免得 LDC 那边其实退过了又退一次
+const REFUND_STUCK_MS = 60 * 60 * 1000
+
+type QueueSettings = {
+  /** 排到后多少分钟内要点「领取」 */
+  queue_offer_minutes: number
+  /** 排队领到的码，兑换时限比普通领取多给几分钟（兑换时限功能读这个） */
+  queue_redeem_extra_minutes: number
+  /** 领了接力码多少小时还没放回自己的码，算这条链断了 */
+  relay_return_hours: number
+  /** 一个产品的接力链全断了，多少分钟内没恢复就自动退还所有没用上的押金（0 = 发现就退） */
+  dead_chain_refund_minutes: number
+  /** 付了押金却一直没用上（不在排队、没领码），多少小时后自动退 */
+  idle_deposit_refund_hours: number
+}
+const QUEUE_SETTING_DEFAULTS: QueueSettings = {
+  queue_offer_minutes: 30,
+  queue_redeem_extra_minutes: 15,
+  relay_return_hours: 24,
+  dead_chain_refund_minutes: 60,
+  idle_deposit_refund_hours: 72,
+}
+const QUEUE_SETTING_LIMITS: Record<keyof QueueSettings, [number, number]> = {
+  queue_offer_minutes: [5, 24 * 60],
+  queue_redeem_extra_minutes: [0, 24 * 60],
+  relay_return_hours: [1, 24 * 30],
+  dead_chain_refund_minutes: [0, 7 * 24 * 60],
+  idle_deposit_refund_hours: [1, 24 * 30],
+}
+
+export async function getQueueSettings(db: D1Database): Promise<QueueSettings> {
+  const keys = Object.keys(QUEUE_SETTING_DEFAULTS) as (keyof QueueSettings)[]
+  const { results } = await db
+    .prepare('SELECT key, value FROM settings WHERE key IN (SELECT value FROM json_each(?))')
+    .bind(JSON.stringify(keys))
+    .all<{ key: string; value: string }>()
+  const m = new Map(results.map((r) => [r.key, Number(r.value)]))
+  const out = { ...QUEUE_SETTING_DEFAULTS }
+  for (const k of keys) {
+    const n = m.get(k)
+    const [lo, hi] = QUEUE_SETTING_LIMITS[k]
+    if (n !== undefined && Number.isInteger(n) && n >= lo && n <= hi) out[k] = n
+  }
+  return out
+}
+
+async function queueWeights(db: D1Database) {
+  const { results } = await db
+    .prepare('SELECT product_key, instant_weight, queue_weight FROM relay_queue_config')
+    .all<{ product_key: string; instant_weight: number; queue_weight: number }>()
+  return new Map(results.map((r) => [r.product_key, { instant: r.instant_weight, queue: r.queue_weight }]))
+}
+
+// 这个产品现在有几条有效的接力链：池子里还能领的码 + 已被领走、还没放回、也没判定断链的
+async function relayChainCount(db: D1Database, key: string) {
+  const r = await db
+    .prepare(
+      `SELECT (SELECT COUNT(*) FROM codes c WHERE c.product_key = ?1 AND c.status = 'available') +
+              (SELECT COUNT(*) FROM relay_deposits d
+                WHERE d.product_key = ?1 AND d.status = 'used' AND d.relay_code_id IS NULL
+                  AND d.chain_broken_at IS NULL) AS n`,
+    )
+    .bind(key)
+    .first<{ n: number }>()
+  return r?.n ?? 0
+}
+
+async function productLanes(db: D1Database, key: string): Promise<Lanes> {
+  const [chains, w] = await Promise.all([
+    relayChainCount(db, key),
+    db
+      .prepare('SELECT instant_weight, queue_weight FROM relay_queue_config WHERE product_key = ?')
+      .bind(key)
+      .first<{ instant_weight: number; queue_weight: number }>(),
+  ])
+  return relayLanes(chains, w?.instant_weight ?? DEFAULT_QUEUE_WEIGHTS.instant, w?.queue_weight ?? DEFAULT_QUEUE_WEIGHTS.queue)
+}
+
+// 管理员告警：同一件事（kind + ref_id）只记一条，内容随时更新；还开着时保留最早发现的时间，已处理过的又发生了就重新打开
+async function raiseAlert(db: D1Database, kind: string, refId: string, productKey: string | null, detail: string, t: number) {
+  await db
+    .prepare(
+      `INSERT INTO relay_alerts (id, kind, ref_id, product_key, detail, created_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+       ON CONFLICT(kind, ref_id) DO UPDATE SET
+         detail = excluded.detail,
+         created_at = CASE WHEN relay_alerts.resolved_at IS NULL THEN relay_alerts.created_at ELSE excluded.created_at END,
+         resolved_at = NULL`,
+    )
+    .bind(crypto.randomUUID(), kind, refId, productKey, detail, t)
+    .run()
+}
+
+// 取消留给排队的人的码（押金退了、码撤下了），轮次还回去，然后看下一位
+async function cancelOffers(env: Env, by: 'deposit' | 'code', id: string, waitUntil?: WaitUntil) {
+  const { results } = await env.DB.prepare(
+    `UPDATE relay_queue_offers SET status = 'canceled', updated_at = ?
+      WHERE ${by === 'deposit' ? 'deposit_id' : 'code_id'} = ? AND status = 'offered'
+     RETURNING product_key, credit_cost`,
+  )
+    .bind(now(), id)
+    .all<{ product_key: string; credit_cost: number }>()
+  for (const o of results) {
+    await env.DB.prepare('UPDATE products SET queue_slot = queue_slot + ? WHERE key = ?').bind(o.credit_cost, o.product_key).run()
+    await serveQueue(env, o.product_key, waitUntil)
+  }
+  return results.length
+}
+
+// 排到了却超时没领：码转给下一位。第 1 次排回队尾，第 2 次移出队列（押金还是「已付」，可以现领或自己退）。
+async function expireOffers(env: Env, key: string | null, at: number) {
+  const { results } = await env.DB.prepare(
+    `UPDATE relay_queue_offers SET status = 'expired', updated_at = ?1
+      WHERE status = 'offered' AND expires_at <= ?1 AND (?2 IS NULL OR product_key = ?2)
+     RETURNING id, product_key, deposit_id, credit_cost`,
+  )
+    .bind(at, key)
+    .all<{ id: string; product_key: string; deposit_id: string; credit_cost: number }>()
+  for (const o of results) {
+    await env.DB.batch([
+      env.DB.prepare(
+        `UPDATE relay_deposits
+            SET queue_misses = queue_misses + 1,
+                queued = CASE WHEN queue_misses + 1 >= ?1 THEN 0 ELSE queued END,
+                queue_order_at = ?2, updated_at = ?2
+          WHERE id = ?3 AND status = 'paid'`,
+      ).bind(QUEUE_MAX_MISSES, at, o.deposit_id),
+      env.DB.prepare('UPDATE products SET queue_slot = queue_slot + ? WHERE key = ?').bind(o.credit_cost, o.product_key),
+    ])
+  }
+  return results.length
+}
+
+// 预约排队：有人排队时按「即时 : 排队」的比例轮流，轮到排队时把码留给排第一的人，TA 限时点领取。
+// 码放进池子后 10 分钟都没人现领，也直接留给排队的人。at 只在测试里用来模拟时间。
+export async function serveQueue(env: Env, key: string, _waitUntil?: WaitUntil, at = now()) {
+  await expireOffers(env, key, at)
+  const qs = await getQueueSettings(env.DB)
+  let offered = 0
   for (let round = 0; round < 20; round++) {
     const { results: queue } = await env.DB.prepare(
-      `SELECT id, user_id FROM relay_deposits
-        WHERE product_key = ? AND queued = 1 AND status = 'paid'
-        ORDER BY paid_at, id LIMIT 5`,
+      `SELECT d.id, d.user_id FROM relay_deposits d
+        WHERE d.product_key = ? AND d.queued = 1 AND d.status = 'paid'
+          AND NOT EXISTS (SELECT 1 FROM relay_queue_offers o WHERE o.deposit_id = d.id AND o.status = 'offered')
+        ORDER BY ${QUEUE_ORDER.replace(/(queue_order_at|paid_at)/g, 'd.$1')}, d.id LIMIT 5`,
     )
       .bind(key)
       .all<{ id: string; user_id: number }>()
     if (queue.length === 0) {
-      if (served) await env.DB.prepare('UPDATE products SET queue_slot = 0 WHERE key = ?').bind(key).run()
+      const live = await env.DB.prepare(
+        "SELECT 1 FROM relay_deposits WHERE product_key = ? AND queued = 1 AND status = 'paid' LIMIT 1",
+      )
+        .bind(key)
+        .first()
+      if (!live) await env.DB.prepare('UPDATE products SET queue_slot = 0 WHERE key = ? AND queue_slot <> 0').bind(key).run()
       break
     }
     const p = await env.DB.prepare(
       `SELECT p.queue_slot,
               MAX(COALESCE((SELECT MAX(x.claimed_at) FROM claims x WHERE x.product_key = p.key), 0),
                   COALESCE((SELECT MIN(c.created_at) FROM codes c
-                             WHERE c.product_key = p.key AND c.status = 'available' AND ${REMAINING} > 0), 0)) AS since
+                             WHERE c.product_key = p.key AND c.status = 'available' AND ${FREE_USES} > 0), 0)) AS since
          FROM products p WHERE p.key = ? AND p.active = 1`,
     )
       .bind(key)
       .first<{ queue_slot: number; since: number }>()
     if (!p) break
-    const turn = p.queue_slot % 3 === 2 || p.since < now() - QUEUE_STALE_MS
-    if (!turn) break
-    let granted = false
+    const lanes = await productLanes(env.DB, key)
+    const stale = p.since > 0 && p.since < at - QUEUE_STALE_MS
+    if (!queueTurn(p.queue_slot, lanes) && !stale) break
+    // 用掉的轮次：正常轮到时扣「即时链条数」；只因为没人现领才给的，有多少扣多少
+    const cost = Math.min(p.queue_slot, Math.max(1, lanes.instant))
+    let done = false
     for (const q of queue) {
       // 排队期间已经领到这个产品了：退出排队，押金留着可以自己退
       const had = await env.DB.prepare(
@@ -1997,31 +2265,302 @@ export async function serveQueue(env: Env, key: string, waitUntil?: WaitUntil) {
         .bind(q.user_id, key)
         .first()
       if (had) {
-        await env.DB.prepare('UPDATE relay_deposits SET queued = 0, updated_at = ? WHERE id = ?').bind(now(), q.id).run()
-        granted = true // 队伍变了，重新看一轮
+        await env.DB.prepare('UPDATE relay_deposits SET queued = 0, updated_at = ? WHERE id = ?').bind(at, q.id).run()
+        done = true // 队伍变了，重新看一轮
         break
       }
-      if (await grantCode(env, q.user_id, key, q.id, null, waitUntil)) {
-        await env.DB.prepare('UPDATE products SET queue_slot = 0 WHERE key = ?').bind(key).run()
-        served++
-        granted = true
+      // 一条语句挑码并留下：和现领用同样的挑法（不能是自己的、没领过的、被领得少的分享者优先）
+      const offer = await env.DB.prepare(
+        `INSERT INTO relay_queue_offers (id, product_key, deposit_id, user_id, code_id, status, credit_cost, offered_at, expires_at, updated_at)
+         SELECT ?1, c.product_key, ?2, ?3, c.id, 'offered', ?4, ?5, ?6, ?5
+           FROM codes c JOIN products p ON p.key = c.product_key
+          WHERE c.product_key = ?7 AND c.status = 'available' AND c.sharer_id <> ?3 AND p.active = 1
+            AND ${REMAINING} - (SELECT COUNT(*) FROM relay_queue_offers o
+                                 WHERE o.code_id = c.id AND o.status = 'offered' AND o.expires_at > ?5) > 0
+            AND NOT EXISTS (SELECT 1 FROM claims v WHERE v.user_id = ?3 AND v.code_id = c.id)
+            AND NOT EXISTS (SELECT 1 FROM relay_queue_offers w WHERE w.deposit_id = ?2 AND w.status = 'offered')
+          ORDER BY (SELECT COUNT(*) FROM claims s WHERE s.sharer_id = c.sharer_id AND s.product_key = c.product_key),
+                   random()
+          LIMIT 1
+         RETURNING id`,
+      )
+        .bind(crypto.randomUUID(), q.id, q.user_id, cost, at, at + qs.queue_offer_minutes * 60_000, key)
+        .first<{ id: string }>()
+        .catch(() => null) // 同一笔押金同时被留两个码时唯一索引会拦下，当作没留成
+      if (offer) {
+        await env.DB.prepare('UPDATE products SET queue_slot = MAX(queue_slot - ?, 0) WHERE key = ?').bind(cost, key).run()
+        offered++
+        done = true
         break
       }
     }
-    if (!granted) break // 池子里没有能发给排队的人的码
+    if (!done) break // 池子里没有能留给排队的人的码
   }
-  return served
+  return offered
 }
 
 // 定时任务：每个有人排队的产品看一遍
-export async function serveAllQueues(env: Env) {
+export async function serveAllQueues(env: Env, at = now()) {
   const { results } = await env.DB.prepare(
-    "SELECT DISTINCT product_key FROM relay_deposits WHERE queued = 1 AND status = 'paid'",
+    `SELECT DISTINCT product_key FROM relay_deposits WHERE queued = 1 AND status = 'paid'
+     UNION SELECT DISTINCT product_key FROM relay_queue_offers WHERE status = 'offered'`,
   ).all<{ product_key: string }>()
   let served = 0
-  for (const r of results) served += await serveQueue(env, r.product_key)
+  for (const r of results) served += await serveQueue(env, r.product_key, undefined, at)
   return served
 }
+
+// 系统自动退一笔还没用上的押金（状态「已付」），退成功或失败都给本人记一条站内通知：为什么退、退多少、退到哪。
+// 退款失败会自动重试，通知里显示的是押金当时的状态。押金状态已经变了（比如刚领了码）就不退也不通知。
+async function autoRefund(env: Env, d: { id: string; user_id: number; product_key: string; amount_cents: number }, kind: string, at: number) {
+  const r = await refundDeposit(env, d.id, ['paid'])
+  if ('skipped' in r && r.skipped) return r
+  await env.DB.prepare(
+    `INSERT OR IGNORE INTO relay_notices (id, user_id, deposit_id, product_key, kind, amount_cents, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  )
+    .bind(crypto.randomUUID(), d.user_id, d.id, d.product_key, kind, d.amount_cents, at)
+    .run()
+  return r
+}
+
+const ldcText = (cents: number) => (cents / 100).toFixed(2).replace(/\.?0+$/, '')
+
+// 断链兜底，定时任务每次都跑（各种访问时也会顺手处理过期的留码）。重复跑结果一样。目标是没人看着也不会卡住：
+//   1. 排到了超时没领 → 转给下一位（expireOffers）
+//   2. 领了接力码超过 relay_return_hours 没放回自己的码 → 这条链判定断开：不再算进链数，比例自动重算，告警。
+//      押金不动（还是「已用」，不会退），管理员可以在押金页没收；TA 之后放回码，链自动恢复。
+//   3. 一个产品的接力链全断了（0 条）还有没用上的押金（排队的、付了准备现领的）→ 记下发现时间并通知管理员；
+//      dead_chain_refund_minutes 内恢复了就撤掉；没恢复就把这些押金全部原路退回，每人一条站内通知，管理员只收到结果
+//   4. 付了押金却一直没用上（不在排队、没领码，比如排到两次都没领被移出了队列）超过 idle_deposit_refund_hours → 自动退回并通知
+//   5. 退款失败 → 自动重试（前 5 次每 30 分钟，之后每 6 小时，共 20 次）；失败 3 次起通知管理员
+//   6. 退款中途断了（一直停在「退款中」）→ 告警，不自动重退
+export async function runRelayHousekeeping(env: Env, at = now()) {
+  const qs = await getQueueSettings(env.DB)
+  const out = { expired: 0, broken: 0, dead_products: 0, dead_refunded: 0, idle_refunded: 0, refund_retried: 0, refund_alerts: 0 }
+  const ldc = ldcConfigured(env)
+  out.expired = await expireOffers(env, null, at)
+
+  const { results: broken } = await env.DB.prepare(
+    `UPDATE relay_deposits SET chain_broken_at = ?1
+      WHERE status = 'used' AND relay_code_id IS NULL AND chain_broken_at IS NULL AND updated_at <= ?2
+     RETURNING id, product_key, user_id`,
+  )
+    .bind(at, at - qs.relay_return_hours * 3600_000)
+    .all<{ id: string; product_key: string; user_id: number }>()
+  for (const b of broken) {
+    const u = await env.DB.prepare('SELECT username FROM users WHERE id = ?').bind(b.user_id).first<{ username: string }>()
+    await raiseAlert(
+      env.DB,
+      'chain_broken',
+      b.id,
+      b.product_key,
+      `${u?.username ?? '某用户'} 领了接力码超过 ${qs.relay_return_hours} 小时没放回自己的码，这条链算断了（押金未退，可在押金页没收）`,
+      at,
+    )
+  }
+  out.broken = broken.length
+  // 断链的人后来放回了码：告警自动消掉
+  await env.DB.prepare(
+    `UPDATE relay_alerts SET resolved_at = ?1
+      WHERE kind = 'chain_broken' AND resolved_at IS NULL
+        AND ref_id IN (SELECT id FROM relay_deposits WHERE chain_broken_at IS NULL)`,
+  )
+    .bind(at)
+    .run()
+
+  // 3. 链全断
+  type Dep = { id: string; user_id: number; product_key: string; amount_cents: number }
+  const { results: unused } = await env.DB.prepare(
+    `SELECT product_key, COUNT(*) AS n FROM relay_deposits
+      WHERE status = 'paid' AND trade_no IS NOT NULL GROUP BY product_key`,
+  ).all<{ product_key: string; n: number }>()
+  const deadKeys = new Set<string>()
+  for (const u of unused) {
+    if ((await relayChainCount(env.DB, u.product_key)) > 0) continue
+    deadKeys.add(u.product_key)
+    out.dead_products++
+    const p = await env.DB.prepare('SELECT name FROM products WHERE key = ?').bind(u.product_key).first<{ name: string }>()
+    const name = p?.name ?? u.product_key
+    await raiseAlert(
+      env.DB,
+      'chains_dead',
+      u.product_key,
+      u.product_key,
+      ldc
+        ? `${name} 的接力链全断了，还有 ${u.n} 笔押金没用上。${qs.dead_chain_refund_minutes} 分钟内没恢复会自动全部退回，不用处理`
+        : `${name} 的接力链全断了，还有 ${u.n} 笔押金没用上。站点没接上 LINUX DO Credit，没法自动退款，接上后会自动退`,
+      at,
+    )
+    if (!ldc) continue
+    const a = await env.DB.prepare(
+      "SELECT created_at FROM relay_alerts WHERE kind = 'chains_dead' AND ref_id = ? AND resolved_at IS NULL",
+    )
+      .bind(u.product_key)
+      .first<{ created_at: number }>()
+    if (!a || a.created_at > at - qs.dead_chain_refund_minutes * 60_000) continue
+    const { results: deps } = await env.DB.prepare(
+      `SELECT id, user_id, product_key, amount_cents FROM relay_deposits
+        WHERE product_key = ? AND status = 'paid' AND trade_no IS NOT NULL`,
+    )
+      .bind(u.product_key)
+      .all<Dep>()
+    let ok = 0
+    let failed = 0
+    let cents = 0
+    for (const d of deps) {
+      const r = await autoRefund(env, d, 'chains_dead', at)
+      if ('skipped' in r && r.skipped) continue
+      cents += d.amount_cents
+      if (r.ok) ok++
+      else failed++
+    }
+    out.dead_refunded += ok + failed
+    // 告警改成「已自动退款」的通知并关掉；这次没退成的走自动重试，一直失败另有告警
+    await env.DB.prepare(
+      "UPDATE relay_alerts SET detail = ?, resolved_at = ? WHERE kind = 'chains_dead' AND ref_id = ? AND resolved_at IS NULL",
+    )
+      .bind(
+        `${name} 的接力链全断了，已自动给 ${ok + failed} 人退押金，共 ${ldcText(cents)} LDC，并发了站内通知${failed ? `（其中 ${failed} 笔这次没退成，会自动重试）` : ''}。不用处理`,
+        at,
+        u.product_key,
+      )
+      .run()
+  }
+  // 链恢复了（有人放回码或分享了新码）、或者押金都退完了：还没退款的告警撤掉，下次断了重新计时
+  const { results: openDead } = await env.DB.prepare(
+    "SELECT ref_id FROM relay_alerts WHERE kind = 'chains_dead' AND resolved_at IS NULL",
+  ).all<{ ref_id: string }>()
+  for (const a of openDead) {
+    if (!deadKeys.has(a.ref_id)) {
+      await env.DB.prepare("DELETE FROM relay_alerts WHERE kind = 'chains_dead' AND ref_id = ? AND resolved_at IS NULL")
+        .bind(a.ref_id)
+        .run()
+    }
+  }
+
+  // 4. 付了押金一直没用上
+  if (ldc) {
+    const { results: idle } = await env.DB.prepare(
+      `SELECT d.id, d.user_id, d.product_key, d.amount_cents FROM relay_deposits d
+        WHERE d.status = 'paid' AND d.queued = 0 AND d.trade_no IS NOT NULL AND d.updated_at <= ?
+          AND NOT EXISTS (SELECT 1 FROM relay_queue_offers o WHERE o.deposit_id = d.id AND o.status = 'offered')
+        ORDER BY d.updated_at LIMIT 25`,
+    )
+      .bind(at - qs.idle_deposit_refund_hours * 3600_000)
+      .all<Dep>()
+    for (const d of idle) {
+      const r = await autoRefund(env, d, 'idle', at)
+      if (!('skipped' in r && r.skipped)) out.idle_refunded++
+    }
+  }
+
+  // 5. 退款失败自动重试
+  if (ldc) {
+    const { results: retry } = await env.DB.prepare(
+      `SELECT id FROM relay_deposits
+        WHERE status = 'refund_failed' AND attempts < ?1
+          AND updated_at <= CASE WHEN attempts < ?2 THEN ?3 ELSE ?4 END
+        ORDER BY updated_at LIMIT 10`,
+    )
+      .bind(REFUND_RETRY_MAX, REFUND_RETRY_FAST, at - REFUND_RETRY_GAP_MS, at - REFUND_RETRY_SLOW_GAP_MS)
+      .all<{ id: string }>()
+    for (const r of retry) {
+      await refundDeposit(env, r.id, ['refund_failed'])
+      out.refund_retried++
+    }
+  }
+  const { results: failing } = await env.DB.prepare(
+    `SELECT d.id, d.product_key, d.attempts, d.error, u.username FROM relay_deposits d JOIN users u ON u.id = d.user_id
+      WHERE d.status = 'refund_failed' AND d.attempts >= 3`,
+  ).all<{ id: string; product_key: string; attempts: number; error: string | null; username: string }>()
+  for (const f of failing) {
+    await raiseAlert(
+      env.DB,
+      'refund_failed',
+      f.id,
+      f.product_key,
+      `给 ${f.username} 退押金失败 ${f.attempts} 次：${f.error ?? '原因不明'}${
+        f.attempts >= REFUND_RETRY_MAX
+          ? '（已经重试了 ' + REFUND_RETRY_MAX + ' 次，不再自动重试，请到押金页手动退）'
+          : '（会继续自动重试，不用处理）'
+      }`,
+      at,
+    )
+    out.refund_alerts++
+  }
+  await env.DB.prepare(
+    `UPDATE relay_alerts SET resolved_at = ?1
+      WHERE kind = 'refund_failed' AND resolved_at IS NULL
+        AND ref_id IN (SELECT id FROM relay_deposits WHERE status <> 'refund_failed')`,
+  )
+    .bind(at)
+    .run()
+
+  // 6. 退款中途断了
+  const { results: stuck } = await env.DB.prepare(
+    `SELECT d.id, d.product_key, d.trade_no, u.username FROM relay_deposits d JOIN users u ON u.id = d.user_id
+      WHERE d.status = 'refunding' AND d.updated_at <= ?`,
+  )
+    .bind(at - REFUND_STUCK_MS)
+    .all<{ id: string; product_key: string; trade_no: string | null; username: string }>()
+  for (const r of stuck) {
+    await raiseAlert(
+      env.DB,
+      'refund_stuck',
+      r.id,
+      r.product_key,
+      `给 ${r.username} 退押金时中途断了，不知道 LINUX DO Credit 那边退没退（订单 ${r.trade_no ?? '?'}）。为了不重复退款没有自动重试，请到 LDC 后台核对这笔订单再处理`,
+      at,
+    )
+  }
+  await env.DB.prepare(
+    `UPDATE relay_alerts SET resolved_at = ?1
+      WHERE kind = 'refund_stuck' AND resolved_at IS NULL
+        AND ref_id IN (SELECT id FROM relay_deposits WHERE status <> 'refunding')`,
+  )
+    .bind(at)
+    .run()
+  return out
+}
+
+// 排队的人点「领取」留给 TA 的码
+app.post('/queue-offers/:id/claim', async (c) => {
+  const user = requireUser(c)
+  if (!user) return fail(c, 401, 'login_required', '请先登录')
+  const t = now()
+  await expireOffers(c.env, null, t)
+  const o = await c.env.DB.prepare('SELECT * FROM relay_queue_offers WHERE id = ? AND user_id = ?')
+    .bind(c.req.param('id'), user.id)
+    .first<{ id: string; product_key: string; deposit_id: string; code_id: string; status: string; credit_cost: number; expires_at: number }>()
+  if (!o) return fail(c, 404, 'not_found', '没有这个排队码')
+  if (o.status === 'expired') return fail(c, 409, 'offer_expired', '超时没领，这个码已经转给下一位了')
+  if (o.status !== 'offered') return fail(c, 409, 'offer_closed', '这个排队码已经领过或取消了')
+  const row = await grantCode(c.env, user.id, o.product_key, o.deposit_id, null, waitUntilOf(c), o.code_id)
+  if (!row) {
+    // 码刚被撤下或确认无效：取消这次留码，TA 还在队首，下一个轮到排队的码先给 TA
+    await cancelOffers(c.env, 'deposit', o.deposit_id, waitUntilOf(c))
+    return fail(c, 409, 'offer_gone', '这个码刚被撤下了。你还在队伍最前面，下一个码会先留给你')
+  }
+  await c.env.DB.prepare(
+    "UPDATE relay_queue_offers SET status = 'claimed', claim_id = ?, updated_at = ? WHERE id = ? AND status = 'offered'",
+  )
+    .bind(row.id, t, o.id)
+    .run()
+  dropProductsCache(c)
+  const qs = await getQueueSettings(c.env.DB)
+  const info = await c.env.DB.prepare(
+    `SELECT c.note, p.name AS product, p.mode, u.username AS sharer_username
+       FROM codes c JOIN products p ON p.key = c.product_key JOIN users u ON u.id = c.sharer_id
+      WHERE c.id = ?`,
+  )
+    .bind(row.code_id)
+    .first<{ note: string | null; product: string; mode: Mode; sharer_username: string }>()
+  return c.json({
+    claim: { id: row.id, code: row.code, claimed_at: row.claimed_at, redeem_by: row.redeem_by, ...info, queued: true },
+    redeem_extra_minutes: qs.queue_redeem_extra_minutes,
+  })
+})
 
 app.post('/claim', async (c) => {
   const user = requireUser(c)
@@ -2060,16 +2599,17 @@ app.post('/claim', async (c) => {
     }
   }
 
-  // 有人排队时先看是不是轮到排队的人（每 3 个码 1 个给排队）
+  // 有人排队时先看是不是轮到排队的人（按即时 : 排队的比例），轮到就把码留给 TA
   await serveQueue(c.env, key, waitUntilOf(c))
   const row = await grantCode(c.env, user.id, key, deposit?.id ?? null, maxClaims, waitUntilOf(c))
   if (row) {
-    // 现领成功：有人在排队就记一轮，轮到排队时把下一个码发给排队的人
+    // 现领成功：有人在排队就记一轮（加排队链的条数），轮次够了把下一个码留给排队的人
+    const lanes = await productLanes(c.env.DB, key)
     await c.env.DB.prepare(
-      `UPDATE products SET queue_slot = queue_slot + 1
+      `UPDATE products SET queue_slot = queue_slot + ?
         WHERE key = ? AND EXISTS (SELECT 1 FROM relay_deposits q WHERE q.product_key = products.key AND q.queued = 1 AND q.status = 'paid')`,
     )
-      .bind(key)
+      .bind(Math.max(1, lanes.queue), key)
       .run()
     await serveQueue(c.env, key, waitUntilOf(c))
     const info = await c.env.DB.prepare(
@@ -2160,7 +2700,9 @@ function invalidateCode(db: D1Database, codeId: string, t: number, by: number | 
   return [
     db
       .prepare(
-        `UPDATE relay_deposits SET status = 'paid', claim_id = NULL, relay_code_id = NULL, updated_at = ?1
+        // 领到假码的人押金回到「已付」，并排到排队的最前面：下一个轮到排队的码先给 TA（池子里有码也可以直接领）
+        `UPDATE relay_deposits SET status = 'paid', claim_id = NULL, relay_code_id = NULL,
+                queued = 1, queue_order_at = 0, queue_misses = 0, chain_broken_at = NULL, updated_at = ?1
           WHERE status = 'used'
             AND claim_id IN (SELECT claim_id FROM reports WHERE code_id = ?2 AND status = 'open')`,
       )
@@ -3045,6 +3587,118 @@ admin.post('/deposits/:id/forfeit', async (c) => {
   return c.json({ ok: true })
 })
 
+// ----- 接力排队：比例、排队设置、告警 -----
+
+admin.get('/relay-queue', async (c) => {
+  const db = c.env.DB
+  const [settings, weights, { results: products }, { results: alerts }] = await Promise.all([
+    getQueueSettings(db),
+    queueWeights(db),
+    db
+      .prepare(
+        `SELECT p.key, p.name, p.queue_slot,
+                (SELECT COUNT(*) FROM relay_deposits q WHERE q.product_key = p.key AND q.queued = 1 AND q.status = 'paid') AS queue_count,
+                (SELECT COUNT(*) FROM relay_queue_offers o WHERE o.product_key = p.key AND o.status = 'offered') AS offers,
+                (SELECT COUNT(*) FROM relay_deposits d
+                  WHERE d.product_key = p.key AND d.status = 'used' AND d.relay_code_id IS NULL AND d.chain_broken_at IS NOT NULL) AS broken
+           FROM products p WHERE p.relay_required = 1 AND p.active = 1 ORDER BY p.name`,
+      )
+      .all<{ key: string; name: string; queue_slot: number; queue_count: number; offers: number; broken: number }>(),
+    db
+      .prepare(
+        `SELECT a.id, a.kind, a.product_key, p.name AS product, a.detail, a.created_at
+           FROM relay_alerts a LEFT JOIN products p ON p.key = a.product_key
+          WHERE a.resolved_at IS NULL ORDER BY a.created_at DESC LIMIT 200`,
+      )
+      .all(),
+  ])
+  // 最近 7 天系统自动处理掉的（比如链全断后自动退款），只是让管理员知道
+  const { results: handled } = await db
+    .prepare(
+      `SELECT a.id, a.kind, a.product_key, p.name AS product, a.detail, a.created_at, a.resolved_at
+         FROM relay_alerts a LEFT JOIN products p ON p.key = a.product_key
+        WHERE a.resolved_at > ? AND a.kind = 'chains_dead' ORDER BY a.resolved_at DESC LIMIT 50`,
+    )
+    .bind(now() - 7 * DAY)
+    .all()
+  const rows = []
+  for (const p of products) {
+    const w = weights.get(p.key) ?? DEFAULT_QUEUE_WEIGHTS
+    const chains = await relayChainCount(db, p.key)
+    rows.push({ ...p, instant_weight: w.instant, queue_weight: w.queue, lanes: relayLanes(chains, w.instant, w.queue) })
+  }
+  return c.json({ settings, products: rows, alerts, handled })
+})
+
+admin.put('/relay-queue/settings', async (c) => {
+  const body = await c.req.json<Record<string, unknown>>().catch(() => null)
+  if (!body) return fail(c, 400, 'bad_body', '请求格式不对')
+  const next = await getQueueSettings(c.env.DB)
+  const names: Record<keyof QueueSettings, string> = {
+    queue_offer_minutes: '排到后领取时限（分钟）',
+    queue_redeem_extra_minutes: '排队兑换多给的时间（分钟）',
+    relay_return_hours: '放回码的时限（小时）',
+    dead_chain_refund_minutes: '链全断后自动退款的等待时间（分钟）',
+    idle_deposit_refund_hours: '没用上的押金自动退（小时）',
+  }
+  for (const k of Object.keys(QUEUE_SETTING_DEFAULTS) as (keyof QueueSettings)[]) {
+    if (body[k] === undefined) continue
+    const [lo, hi] = QUEUE_SETTING_LIMITS[k]
+    const n = intIn(body[k], lo, hi)
+    if (n === null) return fail(c, 400, `bad_${k}`, `${names[k]}需要是 ${lo} 到 ${hi} 的整数`)
+    next[k] = n
+  }
+  await c.env.DB.batch(
+    Object.entries(next).map(([k, v]) =>
+      c.env.DB.prepare(
+        'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+      ).bind(k, String(v)),
+    ),
+  )
+  return c.json({ settings: next })
+})
+
+// 设一个产品的「即时 : 排队」比例。排队填 0 = 这个产品不开排队。
+admin.put('/relay-queue/products/:key', async (c) => {
+  const key = c.req.param('key')
+  const body = await c.req.json<{ instant_weight?: unknown; queue_weight?: unknown }>().catch(() => null)
+  const i = intIn(body?.instant_weight, 1, 20)
+  const q = intIn(body?.queue_weight, 0, 20)
+  if (i === null || q === null) return fail(c, 400, 'bad_ratio', '比例要填整数：即时 1 到 20，排队 0 到 20（0 = 不开排队）')
+  const p = await c.env.DB.prepare('SELECT key FROM products WHERE key = ?').bind(key).first()
+  if (!p) return fail(c, 404, 'no_product', '没有这个产品')
+  await c.env.DB.prepare(
+    `INSERT INTO relay_queue_config (product_key, instant_weight, queue_weight, updated_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(product_key) DO UPDATE SET instant_weight = excluded.instant_weight,
+       queue_weight = excluded.queue_weight, updated_at = excluded.updated_at`,
+  )
+    .bind(key, i, q, now())
+    .run()
+  const lanes = await productLanes(c.env.DB, key)
+  await serveQueue(c.env, key, waitUntilOf(c))
+  dropProductsCache(c)
+  return c.json({ instant_weight: i, queue_weight: q, lanes })
+})
+
+admin.post('/relay-queue/alerts/:id/resolve', async (c) => {
+  const r = await c.env.DB.prepare('UPDATE relay_alerts SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL')
+    .bind(now(), c.req.param('id'))
+    .run()
+  if (!r.meta.changes) return fail(c, 404, 'not_found', '这条告警不存在或已处理')
+  return c.json({ ok: true })
+})
+
+// 立刻跑一遍断链兜底和排队发码（定时任务每 10 分钟也会跑）。
+// at 只在本地测试（DEV_LOGIN=1）时生效，用来模拟过了一段时间。
+admin.post('/relay-queue/run', async (c) => {
+  const body = await c.req.json<{ at?: unknown }>().catch(() => null)
+  const at = c.env.DEV_LOGIN === '1' && typeof body?.at === 'number' ? body.at : now()
+  const r = await runRelayHousekeeping(c.env, at)
+  const served = await serveAllQueues(c.env, at)
+  dropProductsCache(c)
+  return c.json({ ...r, offered: served })
+})
+
 admin.route('/trust', trustAdmin)
 
 // 新手引导、贡献排行榜、感谢打赏（worker/community.ts）
@@ -3070,6 +3724,7 @@ export default {
       await env.DB.prepare('DELETE FROM passkey_challenges WHERE expires_at < ?').bind(now()).run()
     }
     await backfillCodeHashes(env, 500)
+    await runRelayHousekeeping(env)
     await serveAllQueues(env)
     await runPayouts(env)
     await runRefunds(env)
