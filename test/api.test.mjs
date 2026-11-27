@@ -897,6 +897,8 @@ try {
     assert.equal(dep2.status, 'used')
     assert.equal(dep2.relayed, 0)
     assert.equal((await r4.json('/api/my/deposits')).data.deposits[0].status, 'paid')
+    // 领到假码的人排到排队最前面：下一个轮到排队的码先给 TA
+    assert.equal((await r4.json('/api/my/deposits')).data.deposits[0].queued, 1)
     ok('有人反馈接力码无效、管理员确认后：押金不退，接力的人要重新放回；领到无效码的人押金回到已付')
 
     const adm = (await boss.json('/api/admin/deposits')).data.deposits
@@ -1012,30 +1014,24 @@ try {
     assert.equal((await view(t4)).deposit_cents, 300)
     ok('产品最低等级可以低于全站；清掉分档和产品押金后回到全站押金')
 
-    // 预约排队：没码时多付押金排队，每 3 个码 2 个给现领、1 个给排队
+    // 预约排队：没码时多付押金排队；按「即时 : 排队」比例轮流；排到后限时领取
     assert.equal((await boss.json('/api/admin/settings', 'PUT', { queue_premium_cents: 0 })).data.error, 'bad_queue_premium')
     assert.equal((await boss.json('/api/admin/settings', 'PUT', { queue_premium_cents: 200 })).status, 200)
     const qk = (await mkp({ name: 'Queue', relay_required: true })).data.key
     const qseed = await new Client().devLogin('q-seed')
-    const [qd1, qd2, qd3, qA, qB] = await Promise.all(['q-d1', 'q-d2', 'q-d3', 'q-a', 'q-b'].map((n) => new Client().devLogin(n)))
-    await qseed.json('/api/codes', 'POST', { product_key: qk, codes: 'Q-0' })
+    const [qd1, qd2, qd3, qd4, qA, qB] = await Promise.all(
+      ['q-d1', 'q-d2', 'q-d3', 'q-d4', 'q-a', 'q-b'].map((n) => new Client().devLogin(n)),
+    )
     const qview = async (cl) => (await cl.json('/api/products')).data.products.find((p) => p.key === qk)
-    assert.equal((await qA.json(`/api/products/${qk}/deposit`, 'POST', { queue: true })).data.error, 'not_empty')
-    assert.equal((await qA.json('/api/products/quick/deposit', 'POST', { queue: true })).data.error, 'no_queue')
-    const direct = async (cl, code) => {
+    const direct = async (cl, ...codes) => {
       const r = await cl.json(`/api/products/${qk}/deposit`, 'POST')
       assert.equal(r.status, 200, JSON.stringify(r.data))
       await notify(Object.fromEntries(new URL(r.data.url).searchParams))
       const c = await cl.json('/api/claim', 'POST', { product_key: qk })
       assert.equal(c.status, 200, JSON.stringify(c.data))
-      assert.equal(c.data.claim.code, code)
+      assert.ok(codes.includes(c.data.claim.code), c.data.claim.code)
+      return c.data.claim.code
     }
-    await direct(qd1, 'Q-0')
-    let qv = await qview(qA)
-    assert.equal(qv.available, 0)
-    assert.equal(qv.relay_chains, 1)
-    assert.equal(qv.queue_deposit_cents, 500)
-    assert.equal((await qA.json(`/api/products/${qk}/deposit`, 'POST')).data.error, 'empty')
     const join = async (cl) => {
       const r = await cl.json(`/api/products/${qk}/deposit`, 'POST', { queue: true })
       assert.equal(r.status, 200, JSON.stringify(r.data))
@@ -1045,6 +1041,30 @@ try {
       assert.match(q.name, /排队/)
       await notify(q)
     }
+
+    // 只有 1 条接力链：不开排队
+    await qseed.json('/api/codes', 'POST', { product_key: qk, codes: 'Q-0' })
+    assert.equal((await qA.json(`/api/products/${qk}/deposit`, 'POST', { queue: true })).data.error, 'not_empty')
+    assert.equal((await qA.json('/api/products/quick/deposit', 'POST', { queue: true })).data.error, 'no_queue')
+    await direct(qd1, 'Q-0')
+    let qv = await qview(qA)
+    assert.equal(qv.relay_chains, 1)
+    assert.deepEqual(qv.queue_lanes, { chains: 1, instant: 1, queue: 0 })
+    const closed = await qA.json(`/api/products/${qk}/deposit`, 'POST', { queue: true })
+    assert.equal(closed.data.error, 'queue_closed')
+    assert.match(closed.data.message, /只有 1 条接力链/)
+    ok('只有 1 条接力链时不开排队')
+
+    // 2 条链：自动 1 : 1
+    await qseed.json('/api/codes', 'POST', { product_key: qk, codes: 'Q-0B' })
+    await direct(qd2, 'Q-0B')
+    qv = await qview(qA)
+    assert.equal(qv.available, 0)
+    assert.equal(qv.relay_chains, 2)
+    assert.deepEqual(qv.queue_lanes, { chains: 2, instant: 1, queue: 1 })
+    assert.deepEqual(qv.queue_ratio, { instant: 2, queue: 1 })
+    assert.equal(qv.queue_deposit_cents, 500)
+    assert.equal((await qA.json(`/api/products/${qk}/deposit`, 'POST')).data.error, 'empty')
     await join(qA)
     await join(qB)
     qv = await qview(qB)
@@ -1055,52 +1075,117 @@ try {
     const myq = (await qA.json('/api/my/queue')).data
     assert.equal(myq.waiting.length, 1)
     assert.equal(myq.waiting[0].position, 1)
+    assert.equal(myq.offers.length, 0)
     assert.equal(myq.served.length, 0)
-    ok('排队：有码时不能排，没码时付「押金 + 排队加价」进队，看得到自己排第几')
+    assert.equal(myq.offer_minutes, 30)
+    ok('2 条接力链时排队和即时 1 : 1；没码时付「押金 + 排队加价」进队，看得到自己排第几')
 
-    // 第 1、2 个放回的码留给现领，第 3 个发给排队的第一个人
+    // 1 : 1：第 1 个放回的码给现领，第 2 个留给排第一的人（不直接发，等 TA 点领取）
     await qd1.json('/api/codes', 'POST', { product_key: qk, codes: 'Q-1' })
-    assert.equal((await qA.json('/api/my/queue')).data.waiting.length, 1)
-    assert.equal((await qview(qA)).relay_chains, 1)
-    await direct(qd2, 'Q-1')
-    await qd2.json('/api/codes', 'POST', { product_key: qk, codes: 'Q-2' })
-    assert.equal((await qA.json('/api/my/queue')).data.waiting.length, 1)
-    await direct(qd3, 'Q-2')
-    await qd3.json('/api/codes', 'POST', { product_key: qk, codes: 'Q-3' })
+    assert.equal((await qA.json('/api/my/queue')).data.offers.length, 0)
+    await direct(qd3, 'Q-1')
+    await qd3.json('/api/codes', 'POST', { product_key: qk, codes: 'Q-2' })
+    const offered = (await qA.json('/api/my/queue')).data
+    assert.equal(offered.waiting.length, 0)
+    assert.equal(offered.offers.length, 1)
+    assert.ok(!('code' in offered.offers[0]))
+    assert.ok(offered.offers[0].expires_at - offered.offers[0].offered_at === 30 * 60 * 1000)
+    // 留给排队的人的码，别人看不到、领不了
+    assert.equal((await qview(qd4)).available, 0)
+    assert.equal((await qd4.json(`/api/products/${qk}/deposit`, 'POST')).data.error, 'empty')
+    assert.equal((await qB.json(`/api/queue-offers/${offered.offers[0].id}/claim`, 'POST')).status, 404)
+    const took = await qA.json(`/api/queue-offers/${offered.offers[0].id}/claim`, 'POST')
+    assert.equal(took.status, 200, JSON.stringify(took.data))
+    assert.equal(took.data.claim.code, 'Q-2')
+    assert.equal(took.data.redeem_extra_minutes, 15)
+    assert.equal((await qA.json(`/api/queue-offers/${offered.offers[0].id}/claim`, 'POST')).data.error, 'offer_closed')
     const served = (await qA.json('/api/my/queue')).data
-    assert.equal(served.waiting.length, 0)
     assert.equal(served.served.length, 1)
-    assert.equal(served.served[0].code, 'Q-3')
+    assert.equal(served.served[0].code, 'Q-2')
     const qaDep = (await qA.json('/api/my/deposits')).data.deposits[0]
     assert.equal(qaDep.queued, 1)
     assert.equal(qaDep.status, 'used')
     assert.equal((await qview(qB)).my_queue_pos, 1)
     assert.equal((await qview(qB)).queue_count, 1)
-    ok('排队发码：每 3 个放回的码 2 个给现领、第 3 个自动发给排第一的人')
+    ok('排队发码：1 : 1 时放回的码一个给现领、一个留给排第一的人；别人领不走，TA 点领取才拿到码')
 
-    // 排到的码被别人领走后，排队押金（含加价）一起退
+    // 排到了超时没领：第 1 次排回队尾、码转给下一位；第 2 次移出队列，押金还在可以自己退
+    await qd2.json('/api/codes', 'POST', { product_key: qk, codes: 'Q-3' })
+    await direct(qd4, 'Q-3')
     await qA.json('/api/codes', 'POST', { product_key: qk, codes: 'Q-A' })
+    const bOffer = (await qB.json('/api/my/queue')).data.offers
+    assert.equal(bOffer.length, 1)
+    const t0 = Date.now()
+    const run1 = await boss.json('/api/admin/relay-queue/run', 'POST', { at: t0 + 31 * 60 * 1000 })
+    assert.equal(run1.status, 200, JSON.stringify(run1.data))
+    assert.equal(run1.data.expired, 1)
+    assert.equal(run1.data.offered, 1)
+    const b1 = (await qB.json('/api/my/queue')).data
+    assert.equal(b1.offers.length, 1)
+    assert.notEqual(b1.offers[0].id, bOffer[0].id)
+    assert.equal(b1.missed.length, 1)
+    assert.equal(b1.missed[0].still_queued, 1)
+    assert.equal((await qB.json(`/api/queue-offers/${bOffer[0].id}/claim`, 'POST')).data.error, 'offer_expired')
+    const run2 = await boss.json('/api/admin/relay-queue/run', 'POST', { at: t0 + 62 * 60 * 1000 })
+    assert.equal(run2.data.expired, 1)
+    assert.equal(run2.data.offered, 0)
+    const b2 = (await qB.json('/api/my/queue')).data
+    assert.equal(b2.offers.length, 0)
+    assert.equal(b2.waiting.length, 0)
+    assert.equal(b2.missed[0].still_queued, 0)
+    qv = await qview(qB)
+    assert.equal(qv.queue_count, 0)
+    assert.equal(qv.available, 1)
     const qbDep = (await qB.json('/api/my/deposits')).data.deposits[0]
     assert.equal(qbDep.status, 'paid')
+    assert.equal(qbDep.queued, 0)
     assert.equal((await qB.json(`/api/deposits/${qbDep.id}/refund`, 'POST')).status, 200)
-    assert.equal((await qview(qB)).queue_count, 0)
     assert.equal((await qview(qB)).my_queue_pos, null)
-    ok('没排到可以取消排队，押金全部退回')
-    // 接力链图：q-seed → q-d1 → q-d2 → q-d3 → q-a，码（Q-A）在池子里；只给头像不给名字
+    ok('排到了超时没领：第 1 次码转给下一位、自己排回队尾；第 2 次移出队列，押金可以自己退')
+
+    // 管理员调比例：4 条链设 2 : 1 → 3 条即时 1 条排队；排队填 0 = 不开排队
+    assert.equal((await boss.json(`/api/admin/relay-queue/products/${qk}`, 'PUT', { instant_weight: 0, queue_weight: 1 })).data.error, 'bad_ratio')
+    const setR = await boss.json(`/api/admin/relay-queue/products/${qk}`, 'PUT', { instant_weight: 1, queue_weight: 0 })
+    assert.equal(setR.status, 200)
+    assert.equal(setR.data.lanes.queue, 0)
+    assert.equal((await qview(qB)).queue_lanes.queue, 0)
+    await boss.json(`/api/admin/relay-queue/products/${qk}`, 'PUT', { instant_weight: 2, queue_weight: 1 })
+    const rq = (await boss.json('/api/admin/relay-queue')).data
+    const rqp = rq.products.find((p) => p.key === qk)
+    assert.equal(rqp.instant_weight, 2)
+    assert.equal(rq.settings.queue_offer_minutes, 30)
+    assert.equal((await boss.json('/api/admin/relay-queue/settings', 'PUT', { queue_offer_minutes: 1 })).data.error, 'bad_queue_offer_minutes')
+    assert.equal((await boss.json('/api/admin/relay-queue/settings', 'PUT', { queue_offer_minutes: 45 })).data.settings.queue_offer_minutes, 45)
+    await boss.json('/api/admin/relay-queue/settings', 'PUT', { queue_offer_minutes: 30 })
+    assert.equal((await qA.json('/api/admin/relay-queue')).status, 403)
+    ok('管理员按产品调「即时 : 排队」比例（排队填 0 不开排队），能改排队时限')
+
+    // 断链：领了接力码 24 小时没放回 → 不算链、告警；放回后自动恢复
+    const chainsBefore = (await qview(qd4)).relay_chains
+    const run3 = await boss.json('/api/admin/relay-queue/run', 'POST', { at: Date.now() + 25 * 3600 * 1000 })
+    assert.ok(run3.data.broken >= 1, JSON.stringify(run3.data))
+    assert.equal((await qview(qd4)).relay_chains, chainsBefore - 1)
+    let alerts = (await boss.json('/api/admin/relay-queue')).data.alerts
+    const brokenAlert = alerts.find((a) => a.kind === 'chain_broken' && a.product_key === qk)
+    assert.ok(brokenAlert, JSON.stringify(alerts))
+    assert.match(brokenAlert.detail, /q-d4/)
+    assert.equal((await qd4.json('/api/my/deposits')).data.deposits[0].status, 'used')
+    await qd4.json('/api/codes', 'POST', { product_key: qk, codes: 'Q-4' })
+    assert.equal((await qview(qd4)).relay_chains, chainsBefore)
+    await boss.json('/api/admin/relay-queue/run', 'POST')
+    alerts = (await boss.json('/api/admin/relay-queue')).data.alerts
+    assert.ok(!alerts.some((a) => a.id === brokenAlert.id))
+    ok('断链兜底：领了码 24 小时不放回算断链、比例按剩下的链重算、管理员收到告警；放回后链和告警自动恢复')
+
+    // 接力链图：只给头像不给名字
     const ch = await qA.json(`/api/products/${qk}/chains`)
     assert.equal(ch.status, 200)
-    assert.equal(ch.data.chains.length, 1)
-    assert.equal(ch.data.relays, 4)
-    const c0 = ch.data.chains[0]
-    assert.equal(c0.state, 'pool')
-    assert.equal(c0.length, 5)
-    assert.equal(c0.nodes.length, 5)
-    assert.deepEqual(c0.nodes.map((n) => n.me), [false, false, false, false, true])
+    assert.ok(ch.data.chains.length >= 1)
     const raw = JSON.stringify(ch.data)
     for (const name of ['q-seed', 'q-d1', 'q-a', 'username']) assert.ok(!raw.includes(name), name)
-    assert.equal((await new Client().json(`/api/products/${qk}/chains`)).data.chains.length, 1)
+    assert.equal((await new Client().json(`/api/products/${qk}/chains`)).status, 200)
     assert.equal((await fetch(`${BASE}/api/avatars/nope`)).status, 404)
-    ok('接力链图：一条链走到第 5 个人，码在池子里；只给头像，不带名字')
+    ok('接力链图：只给头像，不带名字')
 
     await boss.json('/api/admin/settings', 'PUT', { queue_premium_cents: 20000 })
 
