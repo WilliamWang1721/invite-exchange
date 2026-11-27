@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { CircleHelp, Coins, FlaskConical, KeyRound, LogIn, LogOut, Ticket } from 'lucide-react'
+import { CircleHelp, Coins, FlaskConical, KeyRound, LogIn, LogOut, Search, Ticket } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
@@ -36,12 +36,13 @@ import { QueueWatcher } from '@/components/queue-watcher'
 import { PasskeyDialog } from '@/components/passkey-dialog'
 import { loginWithPasskey, passkeyApi, passkeySupported } from '@/lib/passkey'
 import { LeaderboardPage } from '@/pages/leaderboard'
+import { SearchPage } from '@/pages/search'
 import { OnboardingDialog } from '@/components/onboarding-dialog'
 import { TipDialog } from '@/components/tip-dialog'
 import { communityApi, type Prefs } from '@/lib/community-api'
 
-type Tab = 'square' | 'share' | 'mine' | 'rank' | 'trust' | 'admin'
-const TABS: Tab[] = ['square', 'share', 'mine', 'rank', 'trust', 'admin']
+type Tab = 'square' | 'share' | 'mine' | 'rank' | 'trust' | 'admin' | 'search'
+const TABS: Tab[] = ['square', 'share', 'mine', 'rank', 'trust', 'admin', 'search']
 
 const LOGIN_ERRORS: Record<string, string> = {
   state: '登录超时或被打断，请再试一次',
@@ -93,6 +94,8 @@ export default function App() {
   const [prefs, setPrefs] = useState<Prefs | null>(null)
   const [guideOpen, setGuideOpen] = useState(false)
   const [tipOpen, setTipOpen] = useState(false)
+  // 从搜索结果点开产品：回广场并把产品名填进广场的筛选框
+  const [squareQuery, setSquareQuery] = useState<{ text: string } | null>(null)
 
   const loadMe = useCallback(
     () =>
@@ -246,6 +249,9 @@ export default function App() {
               {user?.is_admin ? <TabsTrigger value="admin">管理</TabsTrigger> : null}
             </TabsList>
             <div className="ml-auto flex items-center gap-1">
+              <Button variant="ghost" size="icon" title="站内搜索" aria-label="站内搜索" onClick={() => go('search')}>
+                <Search />
+              </Button>
               <Button variant="ghost" size="icon" title="使用指南" aria-label="使用指南" onClick={() => setGuideOpen(true)}>
                 <CircleHelp />
               </Button>
@@ -317,7 +323,14 @@ export default function App() {
 
         <main className="mx-auto max-w-5xl px-4 py-8">
           <TabsContent value="square">
-            <SquarePage user={user} limits={limits} version={version} onChanged={refresh} onGoShare={() => go('share')} />
+            <SquarePage
+              user={user}
+              limits={limits}
+              version={version}
+              onChanged={refresh}
+              onGoShare={() => go('share')}
+              initialQuery={squareQuery}
+            />
           </TabsContent>
           <TabsContent value="share">
             <SharePage user={user} limits={limits} version={version} onShared={() => { refresh(); go('mine') }} />
@@ -334,6 +347,16 @@ export default function App() {
           </TabsContent>
           <TabsContent value="trust">
             <TrustPage user={user} version={version} />
+          </TabsContent>
+          <TabsContent value="search">
+            <SearchPage
+              user={user}
+              onGo={go}
+              onOpenProduct={(name) => {
+                setSquareQuery({ text: name })
+                go('square')
+              }}
+            />
           </TabsContent>
           {user?.is_admin ? (
             <TabsContent value="admin">

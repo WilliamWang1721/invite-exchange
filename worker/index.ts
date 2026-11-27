@@ -19,6 +19,7 @@ import {
   trustEffects, withTrustDeposit,
 } from './trust'
 import { relayLanes, queueTurn, type Lanes } from './relay-queue'
+import { mountSearch } from './search'
 
 export interface Env {
   DB: D1Database
@@ -1421,7 +1422,8 @@ app.post('/codes', async (c) => {
       ).bind(ids[i], user.id, product.key, codes[i], note, t, uses, hashes[i]),
     ),
   )
-  const added = res.reduce((a, r) => a + (r.meta.changes ?? 0), 0)
+  // 每条语句只插一行：按「插进去了没有」数（meta.changes 会把站内搜索索引触发器改的行也算进去）
+  const added = res.filter((r) => r.meta.changes).length
   // 放回了自己的码：这个产品已用来领码的押金记下这个码，等它被别人领走后退押金
   const firstNew = fresh.map((i) => ids[i]).find((_, k) => res[k].meta.changes)
   let relayed = 0
@@ -3718,6 +3720,7 @@ admin.route('/trust', trustAdmin)
 
 // 新手引导、贡献排行榜、感谢打赏（worker/community.ts）
 mountCommunity(app, admin)
+mountSearch(app, admin)
 
 app.route('/admin', admin)
 app.route('/trust', trustApp)

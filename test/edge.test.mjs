@@ -53,6 +53,11 @@ const origin = http.createServer((req, res) => {
     return res.end('PNG')
   }
   if (path === '/api/me') return json(200, { user: loggedIn ? { id: 1 } : null })
+  if (path === '/api/search') {
+    const q = new URL(req.url, 'http://x').searchParams.get('q')
+    if (q === 'flood') return json(429, { error: 'too_many_searches' })
+    return json(200, { q, who: loggedIn ? 'me' : 'public' })
+  }
   if (path === '/api/auth/logout') return json(200, { ok: true }, { 'set-cookie': 'sid=; Max-Age=0' })
   if (path === '/api/auth/callback') {
     res.writeHead(302, { location: '/#square', 'set-cookie': 'sid=new; HttpOnly' })
@@ -126,6 +131,25 @@ await t('接力链图：没登录走缓存，登录不走', async () => {
   assert.equal(hits['/api/products/muse/chains'], 1)
   await call('/api/products/muse/chains', login)
   assert.equal(hits['/api/products/muse/chains'], 2)
+})
+
+await t('站内搜索：没登录按完整网址缓存，登录不走缓存，限流的回应不缓存', async () => {
+  const a = await call('/api/search?q=' + encodeURIComponent('专用') + '&kind=all&page=1')
+  assert.equal(a.headers.get('x-edge-cache'), 'MISS')
+  const b = await call('/api/search?q=' + encodeURIComponent('专用') + '&kind=all&page=1')
+  assert.equal(b.headers.get('x-edge-cache'), 'HIT')
+  assert.equal(hits['/api/search'], 1)
+  // 换关键词或页码是另一份缓存
+  const c = await call('/api/search?q=' + encodeURIComponent('专用') + '&kind=all&page=2')
+  assert.equal(c.headers.get('x-edge-cache'), 'MISS')
+  assert.equal(hits['/api/search'], 2)
+  const me = await call('/api/search?q=' + encodeURIComponent('专用') + '&kind=all&page=1', login)
+  assert.equal((await me.json()).who, 'me')
+  assert.equal(hits['/api/search'], 3)
+  await call('/api/search?q=flood')
+  const again = await call('/api/search?q=flood')
+  assert.equal(again.status, 429)
+  assert.equal(hits['/api/search'], 5)
 })
 
 await t('头像：不管登没登录都缓存', async () => {
