@@ -21,6 +21,8 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
+import { CodeFormatEditor } from '@/components/code-format-editor'
+import { RedeemWindowSetting } from '@/components/redeem-window-setting'
 
 import {
   api,
@@ -33,6 +35,7 @@ import {
   timeAgo,
   timeUntil,
   type AdminCode,
+  type CodeFormat,
   type Credential,
   type CredentialKey,
   type AdminDeposit,
@@ -273,7 +276,16 @@ type ProductForm = {
   mode: Mode
   max_uses: string
   max_codes_per_user: string
+  /** 一次性码：分享者最多能设每个码用几次（1 或 2） */
+  single_uses: string
+  /** 旧正则（没设格式选项时还生效） */
   code_pattern: string
+  /** 提交格式选项；null = 不限制或沿用旧正则 */
+  format: CodeFormat | null
+  /** 旧正则能自动看懂时对应的选项 */
+  format_from_pattern: CodeFormat | null
+  /** 兑换时限（分钟），留空 = 跟随全站 */
+  redeem_window: string
   description: string
   share_reward: string
   claim_reward: string
@@ -296,7 +308,11 @@ const EMPTY_FORM: ProductForm = {
   mode: 'single',
   max_uses: '30',
   max_codes_per_user: '',
+  single_uses: '1',
   code_pattern: '',
+  format: null,
+  format_from_pattern: null,
+  redeem_window: '',
   description: '',
   share_reward: '',
   claim_reward: '',
@@ -361,7 +377,11 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
       mode: p.mode,
       max_uses: String(p.max_uses),
       max_codes_per_user: p.max_codes_per_user === null ? '' : String(p.max_codes_per_user),
+      single_uses: p.mode === 'single' ? String(p.max_uses) : '1',
       code_pattern: p.code_pattern ?? '',
+      format: p.code_format,
+      format_from_pattern: p.format_from_pattern,
+      redeem_window: p.redeem_window_minutes === null ? '' : String(p.redeem_window_minutes),
       description: p.description ?? '',
       share_reward: p.share_reward_cents === null ? '' : ldc(p.share_reward_cents),
       claim_reward: p.claim_reward_cents === null ? '' : ldc(p.claim_reward_cents),
@@ -392,12 +412,19 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
       return toast.error('分档押金：等级要是 0 到 4，押金不小于 0')
     }
     if (new Set(tiers.map((t) => t.level)).size !== tiers.length) return toast.error('分档押金的等级不能重复')
+    const redeemWindow = form.redeem_window.trim() === '' ? null : Number(form.redeem_window)
+    if (redeemWindow !== null && (!Number.isInteger(redeemWindow) || redeemWindow < 0 || redeemWindow > 10080)) {
+      return toast.error('兑换时限要是 0 到 10080 分钟，0 表示不提醒')
+    }
     const body = {
       name: form.name,
       mode: form.mode,
-      max_uses: form.mode === 'multi' ? Number(form.max_uses) : undefined,
+      max_uses: form.mode === 'multi' ? Number(form.max_uses) : Number(form.single_uses),
       max_codes_per_user: form.mode === 'single' && form.max_codes_per_user.trim() ? Number(form.max_codes_per_user) : null,
-      code_pattern: form.code_pattern.trim() || null,
+      // 设了格式选项就不用旧正则了；没设就保留旧正则
+      code_pattern: form.format ? null : form.code_pattern.trim() || null,
+      code_format: form.format,
+      redeem_window_minutes: redeemWindow,
       description: form.description.trim() || null,
       share_reward_cents: share,
       claim_reward_cents: claim,
@@ -590,7 +617,12 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
                     <TableCell className="text-sm">
                       {p.mode === 'multi'
                         ? `多人可用 · 每码 ${p.max_uses} 次`
-                        : `一次性 · ${p.max_codes_per_user === null ? '每人不限' : `每人 ${p.max_codes_per_user} 个`}`}
+                        : `一次性${p.max_uses > 1 ? ` · 每码可设 1–${p.max_uses} 次` : ''} · ${p.max_codes_per_user === null ? '每人不限' : `每人 ${p.max_codes_per_user} 个`}`}
+                      {p.format_hint ? (
+                        <span className="block text-xs text-muted-foreground">{p.format_hint}</span>
+                      ) : p.code_pattern ? (
+                        <span className="block text-xs text-muted-foreground">旧正则：{p.code_pattern}</span>
+                      ) : null}
                     </TableCell>
                     <TableCell className="tabular-nums">
                       {p.codes} / {p.available} / {p.claimed}
@@ -669,27 +701,66 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
                     />
                   </div>
                 ) : (
-                  <div className="flex flex-col gap-2">
-                    <Label htmlFor="p-per">每人最多分享几个码</Label>
-                    <Input
-                      id="p-per"
-                      type="number"
-                      min={1}
-                      placeholder="留空表示不限"
-                      value={form.max_codes_per_user}
-                      onChange={(e) => set({ max_codes_per_user: e.target.value })}
-                    />
-                  </div>
+                  <>
+                    <div className="flex flex-col gap-2">
+                      <Label htmlFor="p-per">每人最多分享几个码</Label>
+                      <Input
+                        id="p-per"
+                        type="number"
+                        min={1}
+                        placeholder="留空表示不限"
+                        value={form.max_codes_per_user}
+                        onChange={(e) => set({ max_codes_per_user: e.target.value })}
+                      />
+                    </div>
+                    <div className="flex flex-col gap-2">
+                      <Label>每个码能用几次</Label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <Button
+                          type="button"
+                          variant={form.single_uses === '2' ? 'outline' : 'default'}
+                          onClick={() => set({ single_uses: '1' })}
+                        >
+                          只能 1 次
+                        </Button>
+                        <Button
+                          type="button"
+                          variant={form.single_uses === '2' ? 'default' : 'outline'}
+                          onClick={() => set({ single_uses: '2' })}
+                        >
+                          分享者可选 1 或 2 次
+                        </Button>
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        {form.single_uses === '2'
+                          ? '有的码一个能用两次（比如小豆）。分享时让分享者自己选这个码给 1 个人还是 2 个人用，默认 1 次。'
+                          : '每个码只发给一个人。'}
+                      </p>
+                    </div>
+                  </>
                 )}
+                <CodeFormatEditor
+                  key={form.key ?? form.request_id ?? 'new'}
+                  value={form.format}
+                  onChange={(format) => set({ format })}
+                  legacyPattern={form.code_pattern.trim() || null}
+                  fromPattern={form.format_from_pattern}
+                />
                 <div className="flex flex-col gap-2">
-                  <Label htmlFor="p-pattern">邀请码格式（可选，正则）</Label>
+                  <Label htmlFor="p-window">兑换时限（分钟）</Label>
                   <Input
-                    id="p-pattern"
-                    className="font-mono"
-                    placeholder="比如 CF-[A-Z0-9]{8}，不符合的码放不进来"
-                    value={form.code_pattern}
-                    onChange={(e) => set({ code_pattern: e.target.value })}
+                    id="p-window"
+                    type="number"
+                    inputMode="numeric"
+                    min={0}
+                    max={10080}
+                    placeholder="留空跟随全站设置"
+                    value={form.redeem_window}
+                    onChange={(e) => set({ redeem_window: e.target.value })}
                   />
+                  <p className="text-xs text-muted-foreground">
+                    领到码后提醒用户在这段时间内去兑换，并显示倒计时。只是提醒，不会收回码。填 0 不提醒。
+                  </p>
                 </div>
                 <div className="flex flex-col gap-2">
                   <Label htmlFor="p-desc">说明（可选）</Label>
@@ -842,6 +913,8 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
           </DialogContent>
         </Dialog>
       </Card>
+
+      <RedeemWindowSetting version={version} />
     </div>
   )
 }

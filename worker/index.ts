@@ -12,6 +12,7 @@ import {
   type Alg,
 } from './webauthn'
 import { handleTipNotify, mountCommunity, runTipForwards } from './community'
+import { checkAgainstFormat, formatFromPattern, formatHint, looksLikeUrl, parseFormat, storedFormat } from './code-format'
 
 export interface Env {
   DB: D1Database
@@ -66,6 +67,12 @@ const LIMITS = {
   adminNote: 200,
   /** 单笔奖励上限：10000 LDC（单位：分） */
   rewardCents: 1_000_000,
+  /** 邀请链接最长多少字符（码本身还是 code） */
+  url: 1000,
+  /** 一次性码每个码最多能设几次 */
+  singleMaxUses: 2,
+  /** 兑换时限最长 7 天（分钟） */
+  redeemWindow: 7 * 24 * 60,
 }
 
 const app = new Hono<AppEnv>().basePath('/api')
@@ -125,6 +132,8 @@ type Settings = {
   relay_enabled: boolean
   relay_deposit_cents: number
   queue_premium_cents: number
+  /** 领到码后提醒多少分钟内去兑换；0 = 不提醒 */
+  redeem_window_minutes: number
 }
 
 const SETTING_DEFAULTS: Settings = {
@@ -136,6 +145,7 @@ const SETTING_DEFAULTS: Settings = {
   relay_enabled: false,
   relay_deposit_cents: 500,
   queue_premium_cents: 20000,
+  redeem_window_minutes: 30,
 }
 
 async function getSettings(db: D1Database): Promise<Settings> {
@@ -154,6 +164,7 @@ async function getSettings(db: D1Database): Promise<Settings> {
     relay_enabled: m.get('relay_enabled') === '1',
     relay_deposit_cents: int('relay_deposit_cents') || SETTING_DEFAULTS.relay_deposit_cents,
     queue_premium_cents: int('queue_premium_cents') || SETTING_DEFAULTS.queue_premium_cents,
+    redeem_window_minutes: int('redeem_window_minutes'),
   }
 }
 
@@ -716,6 +727,10 @@ type ProductRow = {
   min_trust_level: number | null
   /** 分档押金 JSON：[{"level":3,"cents":0}]，信任等级达到 level 时押金改成 cents */
   deposit_tiers: string | null
+  /** 领到后提醒多少分钟内兑换；null = 跟随全站，0 = 不提醒 */
+  redeem_window_minutes: number | null
+  /** 提交格式选项 JSON（见 code-format.ts）；null = 没设，看旧的 code_pattern */
+  code_format: string | null
 }
 
 type DepositTier = { level: number; cents: number }
@@ -796,6 +811,8 @@ type ProductInput = {
   deposit_cents?: unknown
   min_trust_level?: unknown
   deposit_tiers?: unknown
+  redeem_window_minutes?: unknown
+  code_format?: unknown
   /** 只在通过产品申请时用：给申请人的备注 */
   admin_note?: unknown
 }
@@ -808,11 +825,17 @@ function checkProduct(b: ProductInput):
   if (!name || name.length > LIMITS.productName) {
     return { error: 'bad_name', message: `产品名需要 1 到 ${LIMITS.productName} 个字` }
   }
+  const empty = (v: unknown) => v === null || v === undefined || v === ''
   const mode = b.mode === 'multi' ? 'multi' : b.mode === 'single' || b.mode === undefined ? 'single' : null
   if (!mode) return { error: 'bad_mode', message: '模式只能是一次性码或多人可用码' }
 
   let maxUses = 1
   let perUser: number | null = 1
+  if (mode === 'single') {
+    // 一次性码：管理员设分享者最多能选几次（1 或 2），默认 1。从多人可用码改过来时旧值超出就回到 1。
+    const n = typeof b.max_uses === 'string' && b.max_uses.trim() !== '' ? Number(b.max_uses) : b.max_uses
+    maxUses = typeof n === 'number' && Number.isInteger(n) && n >= 1 ? Math.min(n, LIMITS.singleMaxUses) : 1
+  }
   if (mode === 'multi') {
     const n = intIn(b.max_uses, 1, LIMITS.maxUses)
     if (n === null) return { error: 'bad_max_uses', message: `每个码可用次数需要 1 到 ${LIMITS.maxUses}` }
@@ -825,9 +848,17 @@ function checkProduct(b: ProductInput):
     perUser = n
   }
 
-  const pattern = typeof b.code_pattern === 'string' && b.code_pattern.trim() ? b.code_pattern.trim() : null
+  const fmt = parseFormat(b.code_format)
+  if ('error' in fmt) return { error: 'bad_format_options', message: fmt.error }
+  // 设了格式选项就不再用旧正则
+  let pattern = typeof b.code_pattern === 'string' && b.code_pattern.trim() ? b.code_pattern.trim() : null
+  if (fmt.value) pattern = null
   if (pattern && (pattern.length > LIMITS.pattern || compilePattern(pattern) === undefined)) {
     return { error: 'bad_pattern', message: '邀请码格式不是有效的正则表达式' }
+  }
+  const windowMin = empty(b.redeem_window_minutes) ? null : intIn(b.redeem_window_minutes, 0, LIMITS.redeemWindow)
+  if (windowMin === null && !empty(b.redeem_window_minutes)) {
+    return { error: 'bad_redeem_window', message: '兑换时限需要 0 到 10080 分钟（0 = 不提醒），或者留空跟随全站设置' }
   }
   const description =
     typeof b.description === 'string' && b.description.trim() ? b.description.trim().slice(0, LIMITS.description) : null
@@ -840,7 +871,6 @@ function checkProduct(b: ProductInput):
   if (share === undefined || claim === undefined) {
     return { error: 'bad_reward', message: '奖励金额需要 0 到 10000 LDC，最多两位小数，或者留空跟随全站设置' }
   }
-  const empty = (v: unknown) => v === null || v === undefined || v === ''
   const deposit = empty(b.deposit_cents) ? null : intIn(b.deposit_cents, 1, LIMITS.rewardCents)
   if (deposit === null && !empty(b.deposit_cents)) {
     return { error: 'bad_deposit', message: '押金需要大于 0、最多两位小数，或者留空跟随全站押金' }
@@ -866,6 +896,8 @@ function checkProduct(b: ProductInput):
       deposit_cents: deposit,
       min_trust_level: minTrust,
       deposit_tiers: tiers.length ? JSON.stringify(tiers) : null,
+      redeem_window_minutes: windowMin,
+      code_format: fmt.value ? JSON.stringify(fmt.value) : null,
     },
   }
 }
@@ -895,6 +927,8 @@ type PublicProductRow = {
   own_min_trust: number | null
   deposit_tiers: string | null
   has_pattern: number
+  code_format: string | null
+  own_redeem_window: number | null
   waiting_relays: number
   queue_count: number
   available_codes: number
@@ -915,7 +949,8 @@ async function loadPublicProducts(db: D1Database): Promise<PublicProducts> {
         `SELECT p.key, p.name, p.mode, p.max_uses, p.max_codes_per_user, p.description,
                 p.share_reward_cents, p.claim_reward_cents, p.relay_required,
                 p.deposit_cents AS own_deposit_cents, p.min_trust_level AS own_min_trust, p.deposit_tiers,
-                p.code_pattern IS NOT NULL AS has_pattern,
+                p.code_pattern IS NOT NULL AS has_pattern, p.code_format,
+                p.redeem_window_minutes AS own_redeem_window,
                 (SELECT COUNT(*) FROM relay_deposits d
                   WHERE d.product_key = p.key AND d.status = 'used' AND d.relay_code_id IS NULL) AS waiting_relays,
                 (SELECT COUNT(*) FROM relay_deposits q
@@ -1022,7 +1057,8 @@ app.get('/products', async (c) => {
   }
 
   const on = settings.ldc_enabled && ldcConfigured(c.env)
-  const products = rows.map(({ relay_required, own_deposit_cents, own_min_trust, deposit_tiers, ...p }) => {
+  const products = rows.map(({ relay_required, own_deposit_cents, own_min_trust, deposit_tiers, code_format, own_redeem_window, ...p }) => {
+    const fmt = storedFormat(code_format)
     const r = rulesFor(
       { relay_required, deposit_cents: own_deposit_cents, min_trust_level: own_min_trust, deposit_tiers },
       settings,
@@ -1051,6 +1087,11 @@ app.get('/products', async (c) => {
       deposit_tiers: r.base === null ? [] : r.tiers,
       // 这个人领要付的押金：null = 不用付（不是接力产品，或等级够了免押金）
       deposit_cents: user ? r.deposit : r.base,
+      // 提交格式：选项（前端提交前先查一遍）和一句话说明；没设选项时 has_pattern 表示还有旧正则
+      code_format: fmt,
+      format_hint: formatHint(fmt),
+      // 领到后提醒多少分钟内兑换；0 = 不提醒
+      redeem_window_minutes: own_redeem_window ?? settings.redeem_window_minutes,
     }
   })
   return c.json({ products, totals })
@@ -1260,10 +1301,20 @@ app.post('/codes', async (c) => {
   if (codes.length > LIMITS.codesPerPost) {
     return fail(c, 400, 'too_many', `一次最多 ${LIMITS.codesPerPost} 个`)
   }
-  if (codes.some((x) => x.length > LIMITS.code)) {
-    return fail(c, 400, 'code_too_long', `单个邀请码不超过 ${LIMITS.code} 个字符`)
+  if (codes.some((x) => x.length > (looksLikeUrl(x) ? LIMITS.url : LIMITS.code))) {
+    return fail(c, 400, 'code_too_long', `单个邀请码不超过 ${LIMITS.code} 个字符，链接不超过 ${LIMITS.url} 个字符`)
   }
-  const re = compilePattern(product.code_pattern)
+  const fmt = storedFormat(product.code_format)
+  const re = fmt ? null : compilePattern(product.code_pattern)
+  if (fmt) {
+    for (const x of codes) {
+      const why = checkAgainstFormat(fmt, x)
+      if (why) {
+        const show = x.length > 40 ? `${x.slice(0, 40)}…` : x
+        return fail(c, 400, 'bad_format', `「${show}」不符合 ${product.name} 的格式：${why}`)
+      }
+    }
+  }
   if (re) {
     const bad = codes.filter((x) => !re.test(x))
     if (bad.length) {
@@ -1279,6 +1330,12 @@ app.post('/codes', async (c) => {
   const have = mine?.n ?? 0
 
   let uses = 1
+  if (product.mode === 'single' && product.max_uses > 1) {
+    // 一次性码可以设每个码给 1 个人还是 2 个人用（比如小豆的码一个能用两次）；不填 = 1 次
+    const n = body?.uses === undefined || body?.uses === '' || body?.uses === null ? 1 : intIn(body.uses, 1, product.max_uses)
+    if (n === null) return fail(c, 400, 'bad_uses', `每个码可用次数需要 1 到 ${product.max_uses}`)
+    uses = n
+  }
   if (product.mode === 'multi') {
     if (codes.length > 1) return fail(c, 400, 'one_code', `${product.name} 每人只有一个邀请码，一次只能放一个`)
     if (have > 0) {
@@ -1768,7 +1825,7 @@ app.get('/my/queue', async (c) => {
     .all()
   const { results: served } = await db
     .prepare(
-      `SELECT d.id, x.id AS claim_id, p.name AS product, x.code, x.claimed_at
+      `SELECT d.id, x.id AS claim_id, p.name AS product, x.code, x.claimed_at, x.redeem_by
          FROM relay_deposits d JOIN claims x ON x.id = d.claim_id JOIN products p ON p.key = d.product_key
         WHERE d.user_id = ? AND d.queued = 1 AND x.void_at IS NULL AND x.claimed_at > ?
         ORDER BY x.claimed_at DESC LIMIT 20`,
@@ -1795,7 +1852,7 @@ app.post('/deposits/:id/refund', async (c) => {
 
 // ---------- 发码（现领和排队共用） ----------
 
-type Granted = { id: string; code_id: string; code: string; claimed_at: number }
+type Granted = { id: string; code_id: string; code: string; claimed_at: number; redeem_by: number | null }
 type WaitUntil = ((p: Promise<unknown>) => void) | undefined
 
 function waitUntilOf(c: { executionCtx: { waitUntil(p: Promise<unknown>): void } }): WaitUntil {
@@ -1817,12 +1874,14 @@ async function grantCode(
   waitUntil: WaitUntil,
 ): Promise<Granted | null> {
   const t = now()
+  const s = await getSettings(env.DB)
   // 一条语句完成：挑码 → 确认我没领过这个产品 → 确认没超每日上限 → 记一次领取。
   // 挑码时优先给被领得最少的分享者，同样少的随机挑，让每个分享者都能轮到。
   // 码用满时由触发器在同一条语句里标记为 claimed，D1 串行执行写操作，不会超发。
   const row = await env.DB.prepare(
-    `INSERT INTO claims (id, code_id, product_key, sharer_id, user_id, code, claimed_at)
-     SELECT ?1, c.id, c.product_key, c.sharer_id, ?2, c.code, ?3
+    `INSERT INTO claims (id, code_id, product_key, sharer_id, user_id, code, claimed_at, redeem_by)
+     SELECT ?1, c.id, c.product_key, c.sharer_id, ?2, c.code, ?3,
+            CASE WHEN COALESCE(p.redeem_window_minutes, ?7) > 0 THEN ?3 + COALESCE(p.redeem_window_minutes, ?7) * 60000 END
        FROM codes c JOIN products p ON p.key = c.product_key
       WHERE c.product_key = ?4 AND c.status = 'available' AND c.sharer_id <> ?2 AND p.active = 1
         AND ${REMAINING} > 0
@@ -1832,9 +1891,9 @@ async function grantCode(
       ORDER BY (SELECT COUNT(*) FROM claims s WHERE s.sharer_id = c.sharer_id AND s.product_key = c.product_key),
                random()
       LIMIT 1
-     RETURNING id, code_id, code, claimed_at`,
+     RETURNING id, code_id, code, claimed_at, redeem_by`,
   )
-    .bind(crypto.randomUUID(), userId, t, key, t - DAY, maxClaims ?? 1_000_000_000)
+    .bind(crypto.randomUUID(), userId, t, key, t - DAY, maxClaims ?? 1_000_000_000, s.redeem_window_minutes)
     .first<Granted>()
   if (!row) return null
 
@@ -1854,7 +1913,6 @@ async function grantCode(
       .run()
   }
   // 领到的是别人用来接力的码：那个人的押金在观察期后退回
-  const s = await getSettings(env.DB)
   await env.DB.prepare(
     `UPDATE relay_deposits SET status = 'refund_due', refund_due_at = ?, updated_at = ?
       WHERE relay_code_id = ? AND status = 'used'`,
@@ -1989,17 +2047,19 @@ app.post('/claim', async (c) => {
       .run()
     await serveQueue(c.env, key, waitUntilOf(c))
     const info = await c.env.DB.prepare(
-      `SELECT c.note, p.name AS product, p.mode, u.username AS sharer_username
+      `SELECT c.note, p.name AS product, p.mode, c.max_uses AS code_uses, u.username AS sharer_username
          FROM codes c JOIN products p ON p.key = c.product_key JOIN users u ON u.id = c.sharer_id
         WHERE c.id = ?`,
     )
       .bind(row.code_id)
-      .first<{ note: string | null; product: string; mode: Mode; sharer_username: string }>()
+      .first<{ note: string | null; product: string; mode: Mode; code_uses: number; sharer_username: string }>()
     return c.json({
       claim: {
         id: row.id,
         code: row.code,
         claimed_at: row.claimed_at,
+        // 建议在这个时间前完成兑换（只提醒，不强制）；null = 不提醒
+        redeem_by: row.redeem_by,
         ...info,
         deposit_cents: deposit ? depositCents : null,
       },
@@ -2312,7 +2372,7 @@ app.get('/my/claimed', async (c) => {
   const user = requireUser(c)
   if (!user) return fail(c, 401, 'login_required', '请先登录')
   const { results } = await c.env.DB.prepare(
-    `SELECT x.id, x.product_key, p.name AS product, p.mode, x.code, c.note, x.claimed_at, x.thanked_at, x.void_at,
+    `SELECT x.id, x.product_key, p.name AS product, p.mode, x.code, c.note, x.claimed_at, x.redeem_by, x.thanked_at, x.void_at,
             u.username AS sharer_username, u.avatar_url AS sharer_avatar,
             r.status AS report_status, r.self_return AS self_returned,
             d.id AS deposit_id, d.status AS deposit_status, d.amount_cents AS deposit_cents,
@@ -2387,7 +2447,7 @@ admin.get('/products', async (c) => {
   const { results } = await c.env.DB.prepare(
     `SELECT p.key, p.name, p.mode, p.max_uses, p.max_codes_per_user, p.code_pattern, p.description,
             p.active, p.created_at, p.share_reward_cents, p.claim_reward_cents, p.relay_required,
-            p.deposit_cents, p.min_trust_level, p.deposit_tiers,
+            p.deposit_cents, p.min_trust_level, p.deposit_tiers, p.redeem_window_minutes, p.code_format,
             (SELECT COUNT(*) FROM codes c WHERE c.product_key = p.key AND c.status <> 'withdrawn') AS codes,
             (SELECT COALESCE(SUM(${REMAINING}), 0) FROM codes c
               WHERE c.product_key = p.key AND c.status = 'available') AS available,
@@ -2396,8 +2456,20 @@ admin.get('/products', async (c) => {
               WHERE c.product_key = p.key AND c.status <> 'withdrawn') AS sharers
        FROM products p
       ORDER BY p.active DESC, p.created_at DESC`,
-  ).all<{ deposit_tiers: string | null }>()
-  return c.json({ products: results.map((p) => ({ ...p, deposit_tiers: parseTiers(p.deposit_tiers) ?? [] })) })
+  ).all<{ deposit_tiers: string | null; code_format: string | null; code_pattern: string | null }>()
+  return c.json({
+    products: results.map((p) => {
+      const fmt = storedFormat(p.code_format)
+      return {
+        ...p,
+        deposit_tiers: parseTiers(p.deposit_tiers) ?? [],
+        code_format: fmt,
+        format_hint: formatHint(fmt),
+        // 只有旧正则、还没设选项：能自动看懂的给出对应选项，页面上预先填好，管理员保存后生效
+        format_from_pattern: fmt ? null : formatFromPattern(p.code_pattern),
+      }
+    }),
+  })
 })
 
 admin.post('/products', async (c) => {
@@ -2410,8 +2482,9 @@ admin.post('/products', async (c) => {
   const r = await c.env.DB.prepare(
     `INSERT OR IGNORE INTO products
        (key, name, created_by, created_at, updated_at, mode, max_uses, max_codes_per_user, code_pattern, description,
-        share_reward_cents, claim_reward_cents, relay_required, deposit_cents, min_trust_level, deposit_tiers, active)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+        share_reward_cents, claim_reward_cents, relay_required, deposit_cents, min_trust_level, deposit_tiers,
+        redeem_window_minutes, code_format, active)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
   )
     .bind(
       key,
@@ -2430,6 +2503,8 @@ admin.post('/products', async (c) => {
       v.deposit_cents,
       v.min_trust_level,
       v.deposit_tiers,
+      v.redeem_window_minutes,
+      v.code_format,
     )
     .run()
   if (!r.meta.changes) return fail(c, 409, 'exists', `已经有 ${v.name} 这个产品了`)
@@ -2457,7 +2532,7 @@ admin.patch('/products/:key', async (c) => {
   await c.env.DB.prepare(
     `UPDATE products SET name = ?, mode = ?, max_uses = ?, max_codes_per_user = ?, code_pattern = ?,
             description = ?, share_reward_cents = ?, claim_reward_cents = ?, relay_required = ?, deposit_cents = ?,
-            min_trust_level = ?, deposit_tiers = ?, active = ?, updated_at = ?
+            min_trust_level = ?, deposit_tiers = ?, redeem_window_minutes = ?, code_format = ?, active = ?, updated_at = ?
       WHERE key = ?`,
   )
     .bind(
@@ -2473,6 +2548,8 @@ admin.patch('/products/:key', async (c) => {
       v.deposit_cents,
       v.min_trust_level,
       v.deposit_tiers,
+      v.redeem_window_minutes,
+      v.code_format,
       active,
       now(),
       key,
@@ -2624,6 +2701,11 @@ admin.put('/settings', async (c) => {
     if (n === null) return fail(c, 400, 'bad_queue_premium', '排队加价需要大于 0，最多两位小数')
     next.queue_premium_cents = n
   }
+  if (body.redeem_window_minutes !== undefined) {
+    const n = intIn(body.redeem_window_minutes, 0, LIMITS.redeemWindow)
+    if (n === null) return fail(c, 400, 'bad_redeem_window', '兑换时限需要 0 到 10080 分钟（0 = 不提醒）')
+    next.redeem_window_minutes = n
+  }
   const entries: [string, string][] = [
     ['ldc_enabled', next.ldc_enabled ? '1' : '0'],
     ['share_reward_cents', String(next.share_reward_cents)],
@@ -2633,6 +2715,7 @@ admin.put('/settings', async (c) => {
     ['relay_enabled', next.relay_enabled ? '1' : '0'],
     ['relay_deposit_cents', String(next.relay_deposit_cents)],
     ['queue_premium_cents', String(next.queue_premium_cents)],
+    ['redeem_window_minutes', String(next.redeem_window_minutes)],
   ]
   await c.env.DB.batch(
     entries.map(([k, v]) =>
@@ -2807,8 +2890,9 @@ admin.post('/product-requests/:id/approve', async (c) => {
     : c.env.DB.prepare(
         `INSERT INTO products
            (key, name, created_by, created_at, updated_at, mode, max_uses, max_codes_per_user, code_pattern, description,
-            share_reward_cents, claim_reward_cents, relay_required, deposit_cents, min_trust_level, deposit_tiers, active)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+            share_reward_cents, claim_reward_cents, relay_required, deposit_cents, min_trust_level, deposit_tiers,
+            redeem_window_minutes, code_format, active)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
       ).bind(
         key,
         v.name,
@@ -2826,6 +2910,8 @@ admin.post('/product-requests/:id/approve', async (c) => {
         v.deposit_cents,
         v.min_trust_level,
         v.deposit_tiers,
+        v.redeem_window_minutes,
+        v.code_format,
       )
   const note = typeof body.admin_note === 'string' ? body.admin_note.trim().slice(0, LIMITS.adminNote) || null : null
   await c.env.DB.batch([

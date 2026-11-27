@@ -22,6 +22,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
 import { CopyButton } from '@/components/copy-button'
+import { RedeemCountdown } from '@/components/redeem-countdown'
 import { ReportDialog } from '@/components/report-dialog'
 import { TipDialog, type TipClaim } from '@/components/tip-dialog'
 import { RequestProductDialog } from '@/components/request-product-dialog'
@@ -236,7 +237,7 @@ export function MinePage({ user, version, onChanged }: Props) {
                         </TableCell>
                         <TableCell className="max-w-40 truncate font-mono text-xs">{c.code}</TableCell>
                         <TableCell>
-                          {c.mode === 'multi' ? (
+                          {c.mode === 'multi' || c.max_uses > 1 ? (
                             <Badge variant={left > 0 ? 'outline' : 'secondary'}>
                               {left > 0 ? `剩 ${left} 次` : '已用完'} · 已用 {c.used}
                             </Badge>
@@ -332,6 +333,9 @@ export function MinePage({ user, version, onChanged }: Props) {
                           来自 {c.sharer_username} · {timeAgo(c.claimed_at)}
                         </span>
                         <ReportBadge claim={c} />
+                        {c.redeem_by && !c.void_at ? (
+                          <RedeemCountdown by={c.redeem_by} />
+                        ) : null}
                       </div>
                       <code className="truncate rounded-md bg-muted px-2 py-1 font-mono text-sm">{c.code}</code>
                       {c.note ? <span className="text-xs text-muted-foreground">留言：{c.note}</span> : null}

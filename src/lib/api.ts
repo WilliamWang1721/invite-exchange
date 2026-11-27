@@ -1,3 +1,7 @@
+import type { CodeFormat } from '../../worker/code-format'
+
+export type { CodeFormat }
+
 export type User = {
   id: number
   linuxdo_id: number
@@ -49,6 +53,12 @@ export type Product = {
   my_queue_pos: number | null
   /** 排队要付的押金（分）= 正常押金 + 排队加价；不是接力产品是 null */
   queue_deposit_cents: number | null
+  /** 提交格式选项；null = 没设（可能还有旧正则，看 has_pattern） */
+  code_format: CodeFormat | null
+  /** 给分享的人看的格式说明 */
+  format_hint: string | null
+  /** 领到后建议多少分钟内兑换；0 = 不提醒 */
+  redeem_window_minutes: number
 }
 
 export type DepositTier = { level: number; cents: number }
@@ -115,6 +125,8 @@ export type Claim = {
   code: string
   note: string | null
   claimed_at: number
+  /** 建议在这个时间前兑换（只提醒）；null = 不提醒 */
+  redeem_by: number | null
   thanked_at: number | null
   void_at: number | null
   report_status: 'open' | 'confirmed' | 'dismissed' | null
@@ -191,8 +203,11 @@ export type NewClaim = {
   code: string
   note: string | null
   claimed_at: number
+  redeem_by: number | null
   product: string
   mode: Mode
+  /** 这个码一共能给几个人用 */
+  code_uses: number
   sharer_username: string
   deposit_cents: number | null
 }
@@ -215,6 +230,12 @@ export type AdminProduct = {
   deposit_cents: number | null
   min_trust_level: number | null
   deposit_tiers: DepositTier[]
+  /** 兑换时限（分钟）；null = 跟随全站 */
+  redeem_window_minutes: number | null
+  code_format: CodeFormat | null
+  format_hint: string | null
+  /** 只有旧正则时：能自动看懂就给出对应选项 */
+  format_from_pattern: CodeFormat | null
   codes: number
   available: number
   claimed: number
@@ -234,6 +255,8 @@ export type ProductInput = {
   deposit_cents?: number | null
   min_trust_level?: number | null
   deposit_tiers?: DepositTier[]
+  redeem_window_minutes?: number | null
+  code_format?: CodeFormat | null
   active?: boolean
 }
 
@@ -291,6 +314,7 @@ export type Settings = {
   relay_enabled: boolean
   relay_deposit_cents: number
   queue_premium_cents: number
+  redeem_window_minutes: number
 }
 
 export type Chain = {
@@ -319,6 +343,7 @@ export type QueueServed = {
   product: string
   code: string | null
   claimed_at: number
+  redeem_by: number | null
 }
 
 export type PayoutStats = {
