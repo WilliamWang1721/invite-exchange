@@ -187,7 +187,7 @@ export const API_OPS: ApiOp[] = [
     path: '/products',
     tag: '广场与产品',
     summary: '广场产品列表（含库存、押金和我的状态）',
-    description: '公共部分缓存 30 秒。没登录时，设了「未登录不可查看」的产品只返回 key、name、description、login_required、locked。登录后带上我分享的、我领过的、我的押金和排队位置；押金按我的信任等级和信用等级计算。',
+    description: '产品按添加时间从早到晚固定排序，同一时间按 key 排序；库存、最近分享和产品改名不改变顺序。公共部分缓存 30 秒。没登录时，设了「未登录不可查看」的产品只返回 key、name、description、login_required、locked。登录后带上我分享的、我领过的、我的押金和排队位置；押金按我的信任等级和信用等级计算。',
     auth: 'optional',
     returns: '返回 products（key、name、mode、description、available、available_codes、claimed、queue_count、relay_chains、queue_lanes、deposit_cents、deposit_base_cents、deposit_tiers、queue_deposit_cents、min_trust_level、share_reward_cents、claim_reward_cents、code_format、format_hint、redeem_window_minutes、mine_available、mine_codes、i_claimed、has_deposit、my_queue_pos 等）和 totals（available、claimed、sharers、users、rewarded_cents）；users 为本站注册用户数，不含测试账号。',
   },

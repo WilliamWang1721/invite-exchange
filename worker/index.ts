@@ -1016,7 +1016,7 @@ async function loadPublicProducts(db: D1Database, anon = false): Promise<PublicP
                   WHERE c.product_key = p.key AND c.status <> 'withdrawn')`, 'NULL')} AS last_shared_at
            FROM products p
           WHERE p.active = 1
-          ORDER BY available > 0 DESC, last_shared_at DESC NULLS LAST, p.name
+          ORDER BY p.created_at ASC, p.key ASC
           LIMIT 200`,
       )
       .all<PublicProductRow>(),

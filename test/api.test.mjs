@@ -1793,6 +1793,43 @@ try {
     ok('旧正则照旧生效；能看懂的给出对应选项，保存选项后旧正则清掉；只改别的设置不会丢格式')
   }
 
+  console.log('广场固定排序')
+  {
+    const sharer = await new Client().devLogin('stable-order-sharer')
+    const taker = await new Client().devLogin('stable-order-taker')
+    const guest = new Client()
+    const order = async (client = guest) => (await client.json('/api/products')).data.products.map((p) => p.key)
+    const before = await order()
+    const keys = []
+    for (const name of ['AStableOrder', 'ZStableOrder']) {
+      const r = await boss.json('/api/admin/products', 'POST', { name, mode: 'single' })
+      assert.equal(r.status, 200, JSON.stringify(r.data))
+      keys.push(r.data.key)
+    }
+    const expected = [...before, ...keys]
+    const unchanged = async () => {
+      for (const client of [guest, sharer, taker]) assert.deepEqual(await order(client), expected)
+    }
+    await unchanged()
+    for (const key of keys) {
+      assert.equal((await sharer.json('/api/codes', 'POST', { product_key: key, codes: `ORDER-${key}` })).data.added, 1)
+      await unchanged()
+    }
+    for (const key of keys) {
+      const r = await taker.json('/api/claim', 'POST', { product_key: key })
+      assert.equal(r.status, 200, JSON.stringify(r.data))
+      assert.equal((await guest.json('/api/products')).data.products.find((p) => p.key === key).available, 0)
+      await unchanged()
+    }
+    assert.equal((await boss.json(`/api/admin/products/${keys[0]}`, 'PATCH', { name: '0StableRenamed', login_required: true })).status, 200)
+    await unchanged()
+    assert.equal((await sharer.json('/api/codes', 'POST', { product_key: keys[1], codes: 'ORDER-RESTOCKED' })).data.added, 1)
+    await unchanged()
+    for (const key of keys) assert.equal((await boss.json(`/api/admin/products/${key}`, 'PATCH', { active: false, login_required: false })).status, 200)
+    assert.deepEqual(await order(), before)
+    ok('新增产品排在末尾；分享、领空、补码、改名和登录状态变化都不改变已有产品顺序')
+  }
+
   console.log(`\n全部通过：${passed} 项`)
 } catch (e) {
   console.error('\n测试失败：', e)
