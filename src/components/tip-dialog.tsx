@@ -28,12 +28,14 @@ export function TipDialog({
   open,
   claim,
   loggedIn,
+  testAccount = false,
   onClose,
 }: {
   open: boolean
   /** 从领到的码打开时传入：可以选打赏给这个码的分享者 */
   claim?: TipClaim | null
   loggedIn: boolean
+  testAccount?: boolean
   onClose: () => void
 }) {
   const [target, setTarget] = useState<TipTarget>('platform')
@@ -67,7 +69,7 @@ export function TipDialog({
         amount: target === 'platform' ? amount.trim() : undefined,
       })
       await goPay(r)
-      if (MAPP) {
+      if (MAPP || r.simulated) {
         setBusy(false)
         onClose()
       }
@@ -83,7 +85,7 @@ export function TipDialog({
         <DialogHeader>
           <DialogTitle>感谢打赏</DialogTitle>
           <DialogDescription>
-            {target === 'sharer'
+            {testAccount ? '测试账号使用模拟打赏，不会向任何人转出真实 LDC。' : target === 'sharer'
               ? `直接打赏给贡献者 ${claim?.sharer_username}，付款在 LINUX DO Credit 完成。`
               : `打赏全凭心意，金额自己填，最少 ${TIP_MIN} LDC。付款在 LINUX DO Credit 完成，付完会回到这里。`}
           </DialogDescription>
@@ -145,7 +147,7 @@ export function TipDialog({
             </div> : null}
 
             <p className="text-xs text-muted-foreground">
-              {target === 'sharer'
+              {testAccount ? '仅体验打赏流程，不创建真实收款单，也不会向贡献者转账。' : target === 'sharer'
                 ? `积分直接进入 ${claim?.sharer_username} 的 LDC 收款账户，不经过本站。金额以对方收款页为准，本站无法确认付款状态。`
                 : '这笔 LDC 直接付给本站作者，用来维持服务器和继续开发。'}
             </p>
@@ -159,7 +161,7 @@ export function TipDialog({
           {loggedIn ? (
             <Button onClick={submit} disabled={busy || (target === 'platform' && Boolean(invalid))}>
               <Coins />
-              {busy ? '正在跳转…' : target === 'sharer' ? '去 LDC 打赏贡献者' : `去付 ${invalid ? '' : `${amount.trim()} `}LDC`}
+              {busy ? '正在处理…' : testAccount ? '模拟打赏' : target === 'sharer' ? '去 LDC 打赏贡献者' : `去付 ${invalid ? '' : `${amount.trim()} `}LDC`}
             </Button>
           ) : null}
         </DialogFooter>

@@ -42,6 +42,7 @@ import { createHash } from 'node:crypto'
 import type { AppEnv, Env } from './index'
 import { moneyCents } from './ldc'
 import { pageOf, paged } from './paging'
+import { isTestPayment } from './test-payments'
 
 const DAY = 24 * 60 * 60 * 1000
 const HOUR = 60 * 60 * 1000
@@ -290,11 +291,14 @@ type StakeRow = {
   amount_cents: number
   status: string
   trade_no: string | null
+  simulated: number
   release_at: number | null
 }
 
 // 退一笔信用押金。先改成 refunding 再调 LDC，状态不对就不调，不会重复退。
 export async function refundStake(env: Env, id: string, from: string[]) {
+  const order = await env.DB.prepare('SELECT simulated FROM trust_stakes WHERE id = ?').bind(id).first<{ simulated: number }>()
+  if (order && !order.simulated && !ldcConfigured(env)) return { ok: false as const, error: '还没设置 LDC 商户凭证' }
   const t = Date.now()
   const lock = await env.DB.prepare(
     `UPDATE trust_stakes SET status = 'refunding', attempts = attempts + 1, updated_at = ?1
@@ -305,7 +309,7 @@ export async function refundStake(env: Env, id: string, from: string[]) {
   if (!lock.meta.changes) return { ok: false as const, skipped: true as const, error: '这笔信用押金现在不能退' }
   const s = await env.DB.prepare('SELECT * FROM trust_stakes WHERE id = ?').bind(id).first<StakeRow>()
   let error: string | null = null
-  try {
+  if (!s!.simulated) try {
     const res = await fetch(`${epayBase(env)}/api.php`, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
@@ -345,11 +349,11 @@ const HOLD_MESSAGE = '有领了 48 小时还没补的接力码，补上后自动
 export async function runTrustJobs(env: Env, limit = 25) {
   const out = { refunded: 0, failed: 0, held: 0, recomputed: 0 }
   const t = Date.now()
-  if (ldcConfigured(env)) {
+  {
     const { results } = await env.DB.prepare(
-      "SELECT id, user_id FROM trust_stakes WHERE status = 'paid' AND release_at <= ? ORDER BY release_at LIMIT ?",
+      "SELECT id, user_id FROM trust_stakes WHERE status = 'paid' AND release_at <= ? AND (simulated = 1 OR ? = 1) ORDER BY release_at LIMIT ?",
     )
-      .bind(t, limit)
+      .bind(t, Number(ldcConfigured(env)), limit)
       .all<{ id: string; user_id: number }>()
     for (const s of results) {
       const rep = await computeTrust(env.DB, s.user_id, t)
@@ -379,11 +383,11 @@ export async function runTrustJobs(env: Env, limit = 25) {
 
 // LDC 付款回调里 out_trade_no 以 stk- 开头的走这里（签名、商户号、交易状态已经在调用方验过）
 export async function handleStakeNotify(c: Context<AppEnv>, q: Record<string, string>) {
-  const s = await c.env.DB.prepare('SELECT id, amount_cents FROM trust_stakes WHERE id = ?')
+  const s = await c.env.DB.prepare('SELECT id, amount_cents, simulated FROM trust_stakes WHERE id = ?')
     .bind(q.out_trade_no ?? '')
-    .first<{ id: string; amount_cents: number }>()
+    .first<{ id: string; amount_cents: number; simulated: number }>()
   // 金额按数值比（"10" 和 "10.00" 是同一笔），以下单时存的为准
-  if (!s || moneyCents(q.money) !== s.amount_cents) {
+  if (!s || s.simulated || moneyCents(q.money) !== s.amount_cents) {
     console.warn('ldc notify rejected: stake', q.out_trade_no)
     return c.text('fail', 400)
   }
@@ -420,7 +424,7 @@ function levelsForClient() {
   return TRUST_LEVELS.map((l) => ({ ...l, max: TRUST_LEVELS[l.level + 1]?.min ? TRUST_LEVELS[l.level + 1].min - 1 : 100 }))
 }
 
-const STAKE_COLUMNS = 'id, amount_cents, status, error, created_at, paid_at, release_at, refunded_at'
+const STAKE_COLUMNS = 'id, amount_cents, status, simulated, error, created_at, paid_at, release_at, refunded_at'
 
 export const trustApp = new Hono<AppEnv>()
 
@@ -439,13 +443,13 @@ trustApp.get('/me', async (c) => {
   const effects = enforced ? TRUST_LEVELS[report!.level] : NORMAL
   return c.json({
     trust: report,
-    effects,
+    effects: user.linuxdo_id < 0 ? { ...effects, can_moderate: false } : effects,
     enforced,
     levels: levelsForClient(),
     stake_tiers: [...STAKE_TIERS].reverse(),
     stake_period_days: STAKE_PERIOD_MS / DAY,
     stakes: stakes.results,
-    ldc_configured: ldcConfigured(c.env),
+    ldc_configured: ldcConfigured(c.env) || isTestPayment(c.env, user),
   })
 })
 
@@ -453,11 +457,12 @@ trustApp.get('/me', async (c) => {
 trustApp.post('/stakes', async (c) => {
   const user = c.get('user')
   if (!user) return fail(c, 401, 'login_required', '请先登录')
-  if (user.linuxdo_id < 0) return fail(c, 403, 'test_account', '测试账号不能交信用押金')
+  const simulated = isTestPayment(c.env, user)
+  if (user.linuxdo_id < 0 && !simulated) return fail(c, 403, 'test_account', '测试账号的模拟付款已关闭')
   const body = await c.req.json<{ amount_cents?: unknown }>().catch(() => null)
   const amount = intIn(body?.amount_cents, STAKE_MIN_CENTS, STAKE_MAX_CENTS)
   if (amount === null) return fail(c, 400, 'bad_amount', '信用押金需要 1 到 10000 LDC，最多两位小数')
-  if (!ldcConfigured(c.env)) return fail(c, 409, 'ldc_not_configured', '站点还没接上 LINUX DO Credit，暂时交不了押金')
+  if (!simulated && !ldcConfigured(c.env)) return fail(c, 409, 'ldc_not_configured', '站点还没接上 LINUX DO Credit，暂时交不了押金')
   const db = c.env.DB
   const t = Date.now()
   const [active, recent] = await Promise.all([
@@ -477,11 +482,15 @@ trustApp.post('/stakes', async (c) => {
   const id = `stk-${crypto.randomUUID()}`
   await db
     .prepare(
-      `INSERT INTO trust_stakes (id, user_id, amount_cents, status, created_at, updated_at)
-       VALUES (?, ?, ?, 'pending', ?, ?)`,
+      `INSERT INTO trust_stakes (id, user_id, amount_cents, status, created_at, updated_at, simulated)
+       VALUES (?, ?, ?, 'pending', ?, ?, ?)`,
     )
-    .bind(id, user.id, amount, t, t)
+    .bind(id, user.id, amount, t, t, Number(simulated))
     .run()
+  if (simulated) {
+    await settleStake(c.env, id, `simulated-${id}`)
+    return c.json({ id, url: null, amount_cents: amount, simulated: true })
+  }
   const origin = new URL(c.req.url).origin
   const params: Record<string, string> = {
     pid: c.env.LDC_CLIENT_ID!,
@@ -502,7 +511,7 @@ trustApp.get('/reviews', async (c) => {
   const user = c.get('user')
   if (!user) return fail(c, 401, 'login_required', '请先登录')
   const e = await trustEffects(c.env.DB, user.id)
-  if (!e.can_moderate) return fail(c, 403, 'not_moderator', '信用等级达到「优秀」才能参与协管')
+  if (user.linuxdo_id < 0 || !e.can_moderate) return fail(c, 403, 'not_moderator', '真实账号信用等级达到「优秀」才能参与协管')
   const { results } = await c.env.DB.prepare(
     `SELECT r.id, r.reason, r.self_return, r.created_at, p.name AS product, p.mode,
             (SELECT COUNT(*) FROM claims y WHERE y.code_id = r.code_id) AS used,
@@ -525,7 +534,7 @@ trustApp.post('/reviews/:id', async (c) => {
   const user = c.get('user')
   if (!user) return fail(c, 401, 'login_required', '请先登录')
   const e = await trustEffects(c.env.DB, user.id)
-  if (!e.can_moderate) return fail(c, 403, 'not_moderator', '信用等级达到「优秀」才能参与协管')
+  if (user.linuxdo_id < 0 || !e.can_moderate) return fail(c, 403, 'not_moderator', '真实账号信用等级达到「优秀」才能参与协管')
   const body = await c.req.json<{ opinion?: unknown; note?: unknown }>().catch(() => null)
   const opinion = body?.opinion === 'fake' || body?.opinion === 'ok' ? body.opinion : null
   if (!opinion) return fail(c, 400, 'bad_opinion', '只能选「像假码」或「码没问题」')
@@ -638,7 +647,7 @@ trustAdmin.get('/stakes', async (c) => {
   const page = pageOf(c.req)
   const status = c.req.query('status') ?? 'all'
   const { results } = await c.env.DB.prepare(
-    `SELECT s.id, s.user_id, s.amount_cents, s.status, s.trade_no, s.error, s.attempts, s.created_at, s.paid_at,
+    `SELECT s.id, s.user_id, s.amount_cents, s.status, s.simulated, s.trade_no, s.error, s.attempts, s.created_at, s.paid_at,
             s.release_at, s.refunded_at, u.username, u.avatar_url
        FROM trust_stakes s JOIN users u ON u.id = s.user_id
       WHERE s.status <> 'pending' AND (?1 = 'all' OR s.status = ?1)
@@ -652,7 +661,6 @@ trustAdmin.get('/stakes', async (c) => {
 
 // 提前退回 / 退款失败后重试
 trustAdmin.post('/stakes/:id/refund', async (c) => {
-  if (!ldcConfigured(c.env)) return fail(c, 409, 'ldc_not_configured', '还没设置 LDC 商户凭证')
   const r = await refundStake(c.env, c.req.param('id'), ['paid', 'refund_failed'])
   if (!r.ok) return fail(c, 409, 'refund_failed', `退款没成功：${r.error}`)
   return c.json({ ok: true })

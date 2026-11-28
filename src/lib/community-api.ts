@@ -62,7 +62,7 @@ export const communityApi = {
   setPrefs: (body: { onboarded?: true; show_on_leaderboard?: boolean; accept_tips?: boolean; tip_url?: string }) => post<Prefs>('/my/prefs', body),
   leaderboard: (range: BoardRange) => request<Board>(`/leaderboard?range=${range}`),
   tip: (body: { target: TipTarget; claim_id?: string; amount?: string }) =>
-    post<{ url: string; id: string; direct?: boolean; amount_cents?: number }>('/tips', body),
+    post<{ url: string | null; id: string; direct?: boolean; simulated?: boolean; amount_cents?: number }>('/tips', body),
   tipStatus: (id: string) =>
     request<{ tip: { id: string; target: TipTarget; amount_cents: number; status: TipStatus; to_username: string | null } }>(
       `/tips/${encodeURIComponent(id)}`,

@@ -427,7 +427,7 @@ function StakesCard({ version }: { version: number }) {
                   <TableCell>
                     <Who name={s.username} avatar={s.avatar_url} />
                   </TableCell>
-                  <TableCell>{ldc(s.amount_cents)} LDC</TableCell>
+                  <TableCell>{ldc(s.amount_cents)} LDC{s.simulated ? '（模拟）' : ''}</TableCell>
                   <TableCell>
                     <Badge variant={s.status === 'refund_failed' ? 'destructive' : 'secondary'}>{STAKE_STATUS[s.status]}</Badge>
                     {s.error ? <div className="mt-1 max-w-56 whitespace-normal text-xs text-muted-foreground">{s.error}</div> : null}
@@ -468,7 +468,7 @@ function StakesCard({ version }: { version: number }) {
             </DialogTitle>
             <DialogDescription>
               {confirm?.kind === 'refund'
-                ? '会通过 LINUX DO Credit 原路退给用户，退了就收不回。'
+                ? confirm.s.simulated ? '仅退回模拟信用押金，不会调用 LINUX DO Credit。' : '会通过 LINUX DO Credit 原路退给用户，退了就收不回。'
                 : '押金不再退给用户，信用押金加分也随之取消。这一步不能撤销。'}
             </DialogDescription>
           </DialogHeader>

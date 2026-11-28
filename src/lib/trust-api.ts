@@ -47,6 +47,7 @@ export const STAKE_STATUS: Record<StakeStatus, string> = {
 export type Stake = {
   id: string
   amount_cents: number
+  simulated: number
   status: StakeStatus
   error: string | null
   created_at: number
@@ -135,7 +136,7 @@ const send = <T>(path: string, body?: unknown, method = 'POST') =>
 
 export const trustApi = {
   me: () => request<MyTrust>('/trust/me'),
-  stake: (amount_cents: number) => send<{ url: string; id: string; amount_cents: number }>('/trust/stakes', { amount_cents }),
+  stake: (amount_cents: number) => send<{ url: string | null; id: string; amount_cents: number; simulated?: boolean }>('/trust/stakes', { amount_cents }),
   reviews: () => request<{ reports: ReviewReport[] }>('/trust/reviews'),
   review: (id: string, opinion: 'fake' | 'ok', note: string) => send<{ ok: true }>(`/trust/reviews/${id}`, { opinion, note }),
   admin: {

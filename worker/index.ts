@@ -15,6 +15,7 @@ import { ldcDistribute, ldcOrderPaid, moneyCents } from './ldc'
 import { handleTipNotify, mountCommunity, runTipForwards } from './community'
 import { mountSearch } from './search'
 import { mountFeedback } from './feedback'
+import { isTestPayment, TEST_ACCOUNT } from './test-payments'
 import { checkAgainstFormat, formatFromPattern, formatHint, looksLikeUrl, parseFormat, storedFormat } from './code-format'
 import {
   handleStakeNotify, restrictedMessage, settleStake, rewardPctFor, runTrustJobs, scaledLimit, trustAdmin, trustApp, trustDev,
@@ -109,10 +110,6 @@ async function sha256(s: string) {
 export function productKey(name: string) {
   return name.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()
 }
-
-// 测试账号：只有一个普通用户，永远不是管理员。linuxdo_id 用负数，真实 LinuxDO 账号不会撞上。
-// 用户名用中文，LinuxDO 不允许中文用户名。
-const TEST_ACCOUNT = { id: -2, username: '测试用户' } as const
 
 function isAdmin(env: Env, username: string, linuxdoId?: number) {
   // 负数 id 都是测试账号，一律不是管理员
@@ -1573,7 +1570,8 @@ async function recordRewards(db: D1Database, claimId: string, t: number) {
                      THEN 'held' ELSE 'pending' END,
                 ?3, ?4, ?4
            FROM claims x JOIN products p ON p.key = x.product_key JOIN users u ON u.id = x.sharer_id
-          WHERE x.id = ?5 AND ${amount} > 0 AND u.linuxdo_id > 0`,
+           JOIN users recipient ON recipient.id = x.user_id
+          WHERE x.id = ?5 AND ${amount} > 0 AND u.linuxdo_id > 0 AND recipient.linuxdo_id > 0`,
       )
       .bind(id, kind, due, t, claimId)
   const code = await db
@@ -1697,12 +1695,15 @@ type DepositRow = {
   amount_cents: number
   status: string
   trade_no: string | null
+  simulated: number
   claim_id: string | null
   relay_code_id: string | null
 }
 
 // 把一笔押金原路退回。from 是允许的当前状态，先改成 refunding 再调 LDC，防止重复退。
 async function refundDeposit(env: Env, id: string, from: string[]) {
+  const order = await env.DB.prepare('SELECT simulated FROM relay_deposits WHERE id = ?').bind(id).first<{ simulated: number }>()
+  if (order && !order.simulated && !ldcConfigured(env)) return { ok: false as const, error: '还没设置 LDC 商户凭证' }
   const t = now()
   const lock = await env.DB.prepare(
     `UPDATE relay_deposits SET status = 'refunding', attempts = attempts + 1, updated_at = ?1
@@ -1716,7 +1717,7 @@ async function refundDeposit(env: Env, id: string, from: string[]) {
   await cancelOffers(env, 'deposit', id)
   const d = await env.DB.prepare('SELECT * FROM relay_deposits WHERE id = ?').bind(id).first<DepositRow>()
   let error: string | null = null
-  try {
+  if (!d!.simulated) try {
     const res = await fetch(`${epayBase(env)}/api.php`, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
@@ -1749,16 +1750,17 @@ async function refundDeposit(env: Env, id: string, from: string[]) {
 }
 
 // 定时退押金：放回的码被别人领了、观察期过了、这个码没有待处理的无效反馈
-export async function runRefunds(env: Env, limit = 25) {
+export async function runRefunds(env: Env, limit = 25, only?: string[]) {
   const out = { refunded: 0, failed: 0 }
-  if (!ldcConfigured(env)) return out
   const { results } = await env.DB.prepare(
     `SELECT d.id FROM relay_deposits d
-      WHERE d.status = 'refund_due' AND d.refund_due_at <= ?
+      WHERE d.status = 'refund_due' AND d.refund_due_at <= ?1
+        AND (d.simulated = 1 OR ?2 = 1)
+        AND (?3 IS NULL OR d.id IN (SELECT value FROM json_each(?3)))
         AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.code_id = d.relay_code_id AND r.status = 'open')
-      ORDER BY d.refund_due_at LIMIT ?`,
+      ORDER BY d.refund_due_at LIMIT ?4`,
   )
-    .bind(now(), limit)
+    .bind(now(), Number(ldcConfigured(env)), only ? JSON.stringify(only) : null, limit)
     .all<{ id: string }>()
   for (const { id } of results) {
     const r = await refundDeposit(env, id, ['refund_due'])
@@ -1772,6 +1774,8 @@ export async function runRefunds(env: Env, limit = 25) {
 app.post('/products/:key/deposit', async (c) => {
   const user = requireUser(c)
   if (!user) return fail(c, 401, 'login_required', '请先登录')
+  const simulated = isTestPayment(c.env, user)
+  if (user.linuxdo_id < 0 && !simulated) return fail(c, 403, 'test_account', '测试账号的模拟付款已关闭')
   const key = c.req.param('key')
   const queue = Boolean((await c.req.json<{ queue?: unknown }>().catch(() => null))?.queue)
   const product = await c.env.DB.prepare('SELECT name FROM products WHERE key = ? AND active = 1')
@@ -1790,13 +1794,13 @@ app.post('/products/:key/deposit', async (c) => {
   // 排队押金 = 你领这个产品的正常押金 + 排队加价，放回码被别人领走后一起退
   const amount = (rules.deposit ?? 0) + premium
   if (!amount) return fail(c, 409, 'no_deposit_needed', `你领 ${product.name} 不用押金`)
-  if (!ldcConfigured(c.env)) return fail(c, 409, 'ldc_not_configured', '站点还没接上 LINUX DO Credit，暂时付不了押金')
+  if (!simulated && !ldcConfigured(c.env)) return fail(c, 409, 'ldc_not_configured', '站点还没接上 LINUX DO Credit，暂时付不了押金')
   const db = c.env.DB
   if (await db.prepare('SELECT 1 FROM claims WHERE user_id = ? AND product_key = ? AND void_at IS NULL').bind(user.id, key).first()) {
     return fail(c, 409, 'already_claimed', '这个产品你已经领过一个了')
   }
   // 之前开的单可能已经付了、只是 LDC 回调没到：先问 LDC 补记，免得再开一张让人重复付
-  await reconcileUserDeposits(c.env, user.id, key, waitUntilOf(c))
+  if (!simulated) await reconcileUserDeposits(c.env, user.id, key, waitUntilOf(c))
   if (
     await db
       .prepare("SELECT 1 FROM relay_deposits WHERE user_id = ? AND product_key = ? AND status = 'paid'")
@@ -1841,11 +1845,15 @@ app.post('/products/:key/deposit', async (c) => {
   const id = `dep-${crypto.randomUUID()}`
   await db
     .prepare(
-      `INSERT INTO relay_deposits (id, user_id, product_key, amount_cents, status, queued, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)`,
+      `INSERT INTO relay_deposits (id, user_id, product_key, amount_cents, status, queued, created_at, updated_at, simulated)
+       VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
     )
-    .bind(id, user.id, key, amount, queue ? 1 : 0, t, t)
+    .bind(id, user.id, key, amount, queue ? 1 : 0, t, t, Number(simulated))
     .run()
+  if (simulated) {
+    await settleDeposit(c.env, { id, queued: Number(queue), product_key: key }, `simulated-${id}`, waitUntilOf(c))
+    return c.json({ id, url: null, amount_cents: amount, queued: queue, simulated: true })
+  }
   const origin = new URL(c.req.url).origin
   const params: Record<string, string> = {
     pid: c.env.LDC_CLIENT_ID!,
@@ -1894,7 +1902,7 @@ app.on(['GET', 'POST'], '/ldc/notify', async (c) => {
   const d = await c.env.DB.prepare('SELECT * FROM relay_deposits WHERE id = ?')
     .bind(q.out_trade_no ?? '')
     .first<DepositRow>()
-  if (!d) return bad('order')
+  if (!d || d.simulated) return bad('order')
   // 金额按数值比，以下单时存在押金单上的数为准（LDC 回 "2.5" 和下单时的 "2.50" 是同一笔）
   if (moneyCents(q.money) !== d.amount_cents) return bad('money')
   const fresh = await settleDeposit(c.env, d, q.trade_no || null, waitUntilOf(c))
@@ -1958,7 +1966,8 @@ async function reconcileUserDeposits(env: Env, userId: number, productKey: strin
   const t = now()
   const { results } = await env.DB.prepare(
     `SELECT id, queued, product_key, amount_cents FROM relay_deposits
-      WHERE user_id = ? AND product_key = ? AND status = 'pending' AND created_at > ?
+      WHERE user_id = ? AND product_key = ? AND status = 'pending' AND simulated = 0 AND created_at > ?
+        AND EXISTS (SELECT 1 FROM users u WHERE u.id = relay_deposits.user_id AND u.linuxdo_id > 0)
       ORDER BY created_at DESC LIMIT 3`,
   )
     .bind(userId, productKey, t - 7 * DAY)
@@ -1998,11 +2007,11 @@ export async function reconcilePendingPayments(env: Env, opts: { limit?: number;
               d.amount_cents AS amount_cents, d.queued AS queued, d.product_key AS product_key, d.created_at AS created_at,
               d.pay_checked_at AS pay_checked_at
          FROM relay_deposits d JOIN users u ON u.id = d.user_id LEFT JOIN products p ON p.key = d.product_key
-        WHERE d.status = 'pending' AND d.created_at > ?1 AND d.created_at < ?2
+        WHERE d.status = 'pending' AND d.simulated = 0 AND u.linuxdo_id > 0 AND d.created_at > ?1 AND d.created_at < ?2
        UNION ALL
        SELECT 'stake', s.id, s.user_id, u.username, NULL, s.amount_cents, 0, NULL, s.created_at, s.pay_checked_at
          FROM trust_stakes s JOIN users u ON u.id = s.user_id
-        WHERE s.status = 'pending' AND s.created_at > ?1 AND s.created_at < ?2
+        WHERE s.status = 'pending' AND s.simulated = 0 AND u.linuxdo_id > 0 AND s.created_at > ?1 AND s.created_at < ?2
      ) ORDER BY COALESCE(pay_checked_at, 0), created_at DESC LIMIT ?3`,
   )
     .bind(since, t - 2 * 60 * 1000, opts.dryRun ? 500 : limit)
@@ -2066,7 +2075,7 @@ app.get('/my/deposits', async (c) => {
   const user = requireUser(c)
   if (!user) return fail(c, 401, 'login_required', '请先登录')
   const { results } = await c.env.DB.prepare(
-    `SELECT d.id, d.product_key, p.name AS product, d.amount_cents, d.status, d.claim_id, d.queued,
+    `SELECT d.id, d.product_key, p.name AS product, d.amount_cents, d.status, d.claim_id, d.queued, d.simulated,
             d.relay_code_id IS NOT NULL AS relayed, d.refund_due_at, d.error, d.created_at, d.paid_at, d.refunded_at,
             (SELECT n.kind FROM relay_notices n WHERE n.deposit_id = d.id AND n.kind IN ('chains_dead', 'idle') ORDER BY n.created_at DESC LIMIT 1) AS auto_refund
        FROM relay_deposits d JOIN products p ON p.key = d.product_key
@@ -2139,7 +2148,7 @@ app.get('/my/queue', async (c) => {
   // 系统自动退了押金的站内通知（没看过的）：页面上弹出来写清楚为什么退、退多少、退到哪、退好了没
   const { results: notices } = await db
     .prepare(
-      `SELECT n.id, n.kind, n.amount_cents, n.created_at, p.name AS product, d.status AS deposit_status, d.refunded_at
+      `SELECT n.id, n.kind, n.amount_cents, n.created_at, p.name AS product, d.status AS deposit_status, d.refunded_at, d.simulated
          FROM relay_notices n JOIN products p ON p.key = n.product_key JOIN relay_deposits d ON d.id = n.deposit_id
         WHERE n.user_id = ? AND n.read_at IS NULL
         ORDER BY n.created_at DESC LIMIT 20`,
@@ -2171,12 +2180,12 @@ app.post('/my/notices/:id/read', async (c) => {
 app.post('/deposits/:id/refund', async (c) => {
   const user = requireUser(c)
   if (!user) return fail(c, 401, 'login_required', '请先登录')
-  const d = await c.env.DB.prepare('SELECT id, status FROM relay_deposits WHERE id = ? AND user_id = ?')
+  const d = await c.env.DB.prepare('SELECT id, status, simulated FROM relay_deposits WHERE id = ? AND user_id = ?')
     .bind(c.req.param('id'), user.id)
-    .first<{ id: string; status: string }>()
+    .first<{ id: string; status: string; simulated: number }>()
   if (!d) return fail(c, 404, 'not_found', '没有这笔押金')
   if (d.status !== 'paid') return fail(c, 409, 'not_refundable', '这笔押金已经用来领码了，要等你放回的码被别人领走才退')
-  if (!ldcConfigured(c.env)) return fail(c, 409, 'ldc_not_configured', '站点还没接上 LINUX DO Credit')
+  if (!d.simulated && !ldcConfigured(c.env)) return fail(c, 409, 'ldc_not_configured', '站点还没接上 LINUX DO Credit')
   const r = await refundDeposit(c.env, d.id, ['paid'])
   if (!r.ok) return fail(c, 409, 'refund_failed', `退款没成功：${r.error}`)
   return c.json({ ok: true })
@@ -2216,8 +2225,11 @@ async function grantCode(
     `INSERT INTO claims (id, code_id, product_key, sharer_id, user_id, code, claimed_at, redeem_by)
      SELECT ?1, c.id, c.product_key, c.sharer_id, ?2, c.code, ?3,
             CASE WHEN COALESCE(p.redeem_window_minutes, ?9) > 0 THEN ?3 + (COALESCE(p.redeem_window_minutes, ?9) + ?10) * 60000 END
-       FROM codes c JOIN products p ON p.key = c.product_key
+       FROM codes c JOIN products p ON p.key = c.product_key JOIN users recipient ON recipient.id = ?2
       WHERE c.product_key = ?4 AND c.status = 'available' AND c.sharer_id <> ?2 AND p.active = 1
+        AND (recipient.linuxdo_id > 0 OR NOT EXISTS (
+          SELECT 1 FROM relay_deposits d WHERE d.relay_code_id = c.id AND d.simulated = 0
+            AND d.status IN ('used', 'refund_due', 'refund_failed', 'refunding')))
         AND ${REMAINING} - (SELECT COUNT(*) FROM relay_queue_offers o
                              WHERE o.code_id = c.id AND o.status = 'offered' AND o.expires_at > ?3
                                AND o.deposit_id IS NOT ?7) > 0
@@ -2264,22 +2276,27 @@ async function grantCode(
   // 领到的是别人用来接力的码：那个人的押金在观察期后退回
   await env.DB.prepare(
     `UPDATE relay_deposits SET status = 'refund_due', refund_due_at = ?, updated_at = ?
-      WHERE relay_code_id = ? AND status = 'used'`,
+      WHERE relay_code_id = ? AND status = 'used'
+        AND (simulated = 1 OR (SELECT linuxdo_id FROM users WHERE id = ?) > 0)`,
   )
-    .bind(t + s.hold_hours * 60 * 60 * 1000, t, row.code_id)
+    .bind(t + s.hold_hours * 60 * 60 * 1000, t, row.code_id, userId)
     .run()
   // 接力链：A 分享 → B 领了 A 的码 → B 放回自己的码 → 现在被领走。
   // 说明 B 用 A 的码注册成功了，A 的押金不用再等观察期，马上退。
   const proven = await env.DB.prepare(
     `UPDATE relay_deposits SET refund_due_at = ?1, updated_at = ?1
       WHERE status = 'refund_due' AND refund_due_at > ?1
+        AND (simulated = 1 OR (SELECT linuxdo_id FROM users WHERE id = ?3) > 0)
         AND relay_code_id IN (
           SELECT x.code_id FROM claims x JOIN codes k ON k.id = ?2
-           WHERE x.user_id = k.sharer_id AND x.product_key = k.product_key AND x.void_at IS NULL)`,
+           JOIN users relayer ON relayer.id = x.user_id
+           WHERE x.user_id = k.sharer_id AND x.product_key = k.product_key AND x.void_at IS NULL
+             AND (relay_deposits.simulated = 1 OR relayer.linuxdo_id > 0))
+      RETURNING id`,
   )
-    .bind(t, row.code_id)
-    .run()
-  if (proven.meta.changes && waitUntil) waitUntil(runRefunds(env))
+    .bind(t, row.code_id, userId)
+    .all<{ id: string }>()
+  if (proven.results.length && waitUntil) waitUntil(runRefunds(env, proven.results.length, proven.results.map((d) => d.id)))
   return row
 }
 
@@ -2503,8 +2520,11 @@ async function serveQueueNow(env: Env, key: string, at: number) {
       const offer = await env.DB.prepare(
         `INSERT INTO relay_queue_offers (id, product_key, deposit_id, user_id, code_id, status, credit_cost, offered_at, expires_at, updated_at)
          SELECT ?1, c.product_key, ?2, ?3, c.id, 'offered', ?4, ?5, ?6, ?5
-           FROM codes c JOIN products p ON p.key = c.product_key
+           FROM codes c JOIN products p ON p.key = c.product_key JOIN users recipient ON recipient.id = ?3
           WHERE c.product_key = ?7 AND c.status = 'available' AND c.sharer_id <> ?3 AND p.active = 1
+            AND (recipient.linuxdo_id > 0 OR NOT EXISTS (
+              SELECT 1 FROM relay_deposits d WHERE d.relay_code_id = c.id AND d.simulated = 0
+                AND d.status IN ('used', 'refund_due', 'refund_failed', 'refunding')))
             AND ${REMAINING} - (SELECT COUNT(*) FROM relay_queue_offers o
                                  WHERE o.code_id = c.id AND o.status = 'offered' AND o.expires_at > ?5) > 0
             AND NOT EXISTS (SELECT 1 FROM claims v WHERE v.user_id = ?3 AND v.code_id = c.id)
@@ -2602,9 +2622,9 @@ export async function runRelayHousekeeping(env: Env, at = now()) {
   // 3. 链全断
   type Dep = { id: string; user_id: number; product_key: string; amount_cents: number }
   const { results: unused } = await env.DB.prepare(
-    `SELECT product_key, COUNT(*) AS n FROM relay_deposits
+    `SELECT product_key, COUNT(*) AS n, MIN(simulated) AS simulated FROM relay_deposits
       WHERE status = 'paid' AND trade_no IS NOT NULL GROUP BY product_key`,
-  ).all<{ product_key: string; n: number }>()
+  ).all<{ product_key: string; n: number; simulated: number }>()
   const deadKeys = new Set<string>()
   for (const u of unused) {
     if ((await relayChainCount(env.DB, u.product_key)) > 0) continue
@@ -2617,12 +2637,11 @@ export async function runRelayHousekeeping(env: Env, at = now()) {
       'chains_dead',
       u.product_key,
       u.product_key,
-      ldc
+      ldc || u.simulated
         ? `${name} 的接力链全断了，还有 ${u.n} 笔押金没用上。${qs.dead_chain_refund_minutes} 分钟内没恢复会自动全部退回，不用处理`
         : `${name} 的接力链全断了，还有 ${u.n} 笔押金没用上。站点没接上 LINUX DO Credit，没法自动退款，接上后会自动退`,
       at,
     )
-    if (!ldc) continue
     const a = await env.DB.prepare(
       "SELECT created_at FROM relay_alerts WHERE kind = 'chains_dead' AND ref_id = ? AND resolved_at IS NULL",
     )
@@ -2631,10 +2650,11 @@ export async function runRelayHousekeeping(env: Env, at = now()) {
     if (!a || a.created_at > at - qs.dead_chain_refund_minutes * 60_000) continue
     const { results: deps } = await env.DB.prepare(
       `SELECT id, user_id, product_key, amount_cents FROM relay_deposits
-        WHERE product_key = ? AND status = 'paid' AND trade_no IS NOT NULL`,
+        WHERE product_key = ? AND status = 'paid' AND trade_no IS NOT NULL AND (simulated = 1 OR ? = 1)`,
     )
-      .bind(u.product_key)
+      .bind(u.product_key, Number(ldc))
       .all<Dep>()
+    if (!deps.length) continue
     let ok = 0
     let failed = 0
     let cents = 0
@@ -2646,6 +2666,7 @@ export async function runRelayHousekeeping(env: Env, at = now()) {
       else failed++
     }
     out.dead_refunded += ok + failed
+    if (!ldc && !u.simulated) continue
     // 告警改成「已自动退款」的通知并关掉；这次没退成的走自动重试，一直失败另有告警
     await env.DB.prepare(
       "UPDATE relay_alerts SET detail = ?, resolved_at = ? WHERE kind = 'chains_dead' AND ref_id = ? AND resolved_at IS NULL",
@@ -2670,14 +2691,14 @@ export async function runRelayHousekeeping(env: Env, at = now()) {
   }
 
   // 4. 付了押金一直没用上
-  if (ldc) {
+  {
     const { results: idle } = await env.DB.prepare(
       `SELECT d.id, d.user_id, d.product_key, d.amount_cents FROM relay_deposits d
-        WHERE d.status = 'paid' AND d.queued = 0 AND d.trade_no IS NOT NULL AND d.updated_at <= ?
+        WHERE d.status = 'paid' AND d.queued = 0 AND d.trade_no IS NOT NULL AND d.updated_at <= ? AND (d.simulated = 1 OR ? = 1)
           AND NOT EXISTS (SELECT 1 FROM relay_queue_offers o WHERE o.deposit_id = d.id AND o.status = 'offered')
         ORDER BY d.updated_at LIMIT 25`,
     )
-      .bind(at - qs.idle_deposit_refund_hours * 3600_000)
+      .bind(at - qs.idle_deposit_refund_hours * 3600_000, Number(ldc))
       .all<Dep>()
     for (const d of idle) {
       const r = await autoRefund(env, d, 'idle', at)
@@ -2686,14 +2707,14 @@ export async function runRelayHousekeeping(env: Env, at = now()) {
   }
 
   // 5. 退款失败自动重试
-  if (ldc) {
+  {
     const { results: retry } = await env.DB.prepare(
       `SELECT id FROM relay_deposits
-        WHERE status = 'refund_failed' AND attempts < ?1
+        WHERE status = 'refund_failed' AND attempts < ?1 AND (simulated = 1 OR ?5 = 1)
           AND updated_at <= CASE WHEN attempts < ?2 THEN ?3 ELSE ?4 END
         ORDER BY updated_at LIMIT 10`,
     )
-      .bind(REFUND_RETRY_MAX, REFUND_RETRY_FAST, at - REFUND_RETRY_GAP_MS, at - REFUND_RETRY_SLOW_GAP_MS)
+      .bind(REFUND_RETRY_MAX, REFUND_RETRY_FAST, at - REFUND_RETRY_GAP_MS, at - REFUND_RETRY_SLOW_GAP_MS, Number(ldc))
       .all<{ id: string }>()
     for (const r of retry) {
       await refundDeposit(env, r.id, ['refund_failed'])
@@ -3816,7 +3837,7 @@ admin.get('/deposits', async (c) => {
   const page = pageOf(c.req)
   const status = c.req.query('status') ?? 'all'
   const { results } = await c.env.DB.prepare(
-    `SELECT d.id, d.amount_cents, d.status, d.trade_no, d.claim_id, d.queued, d.relay_code_id IS NOT NULL AS relayed,
+    `SELECT d.id, d.amount_cents, d.status, d.trade_no, d.claim_id, d.queued, d.simulated, d.relay_code_id IS NOT NULL AS relayed,
             d.refund_due_at, d.error, d.attempts, d.created_at, d.paid_at, d.refunded_at,
             p.name AS product, u.username, u.avatar_url,
             (SELECT COUNT(*) FROM claims y WHERE y.code_id = d.relay_code_id) AS relay_claims
@@ -3831,7 +3852,6 @@ admin.get('/deposits', async (c) => {
 })
 
 admin.post('/deposits/:id/refund', async (c) => {
-  if (!ldcConfigured(c.env)) return fail(c, 409, 'ldc_not_configured', '还没设置 LDC 商户凭证')
   const r = await refundDeposit(c.env, c.req.param('id'), ['paid', 'used', 'refund_due', 'refund_failed'])
   if (!r.ok) return fail(c, 409, 'refund_failed', `退款没成功：${r.error}`)
   return c.json({ ok: true })
@@ -3844,13 +3864,13 @@ const BULK_REFUNDABLE = ['paid', 'used', 'refund_due', 'refund_failed', 'forfeit
 admin.get('/deposits/refundable', async (c) => {
   const { results } = await c.env.DB.prepare(
     `SELECT id, status, amount_cents FROM relay_deposits
-      WHERE status IN (SELECT value FROM json_each(?1)) AND trade_no IS NOT NULL
+      WHERE status IN (SELECT value FROM json_each(?1)) AND trade_no IS NOT NULL AND simulated = 0
       ORDER BY created_at`,
   )
     .bind(JSON.stringify(BULK_REFUNDABLE))
     .all<{ id: string; status: string; amount_cents: number }>()
   const refunding = await c.env.DB.prepare(
-    "SELECT COUNT(*) AS n, COALESCE(SUM(amount_cents), 0) AS cents FROM relay_deposits WHERE status = 'refunding'",
+    "SELECT COUNT(*) AS n, COALESCE(SUM(amount_cents), 0) AS cents FROM relay_deposits WHERE status = 'refunding' AND simulated = 0",
   ).first<{ n: number; cents: number }>()
   return c.json({
     statuses: BULK_REFUNDABLE,

@@ -1746,7 +1746,7 @@ function RelayPanel({ version, onChanged }: { version: number; onChanged: () => 
                       </div>
                       <div className="text-xs text-muted-foreground">付于 {timeAgo(d.paid_at ?? d.created_at)}</div>
                     </TableCell>
-                    <TableCell className="tabular-nums">{ldc(d.amount_cents)} LDC</TableCell>
+                    <TableCell className="tabular-nums">{ldc(d.amount_cents)} LDC{d.simulated ? '（模拟）' : ''}</TableCell>
                     <TableCell className="max-w-56 whitespace-normal">
                       <Badge
                         variant={
@@ -1808,7 +1808,7 @@ function RelayPanel({ version, onChanged }: { version: number; onChanged: () => 
             </DialogTitle>
             <DialogDescription>
               {confirm?.kind === 'refund'
-                ? `马上通过 LINUX DO Credit 把 ${ldc(confirm?.d.amount_cents)} LDC 原路退给 ${confirm?.d.username}，退了收不回来。`
+                ? confirm?.d.simulated ? '仅退回模拟押金，不会调用 LINUX DO Credit。' : `马上通过 LINUX DO Credit 把 ${ldc(confirm?.d.amount_cents)} LDC 原路退给 ${confirm?.d.username}，退了收不回来。`
                 : `这笔 ${ldc(confirm?.d.amount_cents)} LDC 押金不再退回，用户在「我的 → 押金」里会看到已没收。`}
             </DialogDescription>
           </DialogHeader>

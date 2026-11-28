@@ -360,6 +360,7 @@ export default function App() {
         </header>
 
         <main className="mx-auto w-full min-w-0 max-w-5xl px-4 py-6 sm:py-8">
+          {user && user.linuxdo_id < 0 ? <p role="status" className="mb-4 rounded-lg border p-3 text-sm text-muted-foreground">当前为测试账号：付款、退款和打赏均为模拟，不会发生真实 LDC 转账。</p> : null}
           <TabsContent value="square">
             <SquarePage
               user={user}
@@ -417,7 +418,7 @@ export default function App() {
           打赏服务商
         </Button>
       </footer>
-      <TipDialog open={tipOpen} loggedIn={Boolean(user)} onClose={() => setTipOpen(false)} />
+      <TipDialog open={tipOpen} loggedIn={Boolean(user)} testAccount={Boolean(user && user.linuxdo_id < 0)} onClose={() => setTipOpen(false)} />
       {feedbackOpen ? <FeedbackDialog loggedIn={Boolean(user)} onClose={() => setFeedbackOpen(false)} /> : null}
       <OnboardingDialog
         open={guideOpen}
