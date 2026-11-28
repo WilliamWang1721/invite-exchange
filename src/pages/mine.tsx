@@ -26,6 +26,7 @@ import { CodeExpiry, RedeemCountdown } from '@/components/redeem-countdown'
 import { ReportDialog } from '@/components/report-dialog'
 import { TipDialog, type TipClaim } from '@/components/tip-dialog'
 import { TipSettings } from '@/components/tip-settings'
+import { DmSettings } from '@/components/dm-settings'
 import { RequestProductDialog } from '@/components/request-product-dialog'
 import {
   api,
@@ -193,7 +194,14 @@ export function MinePage({ user, version, onChanged, onOpenProduct }: Props) {
             {idleDeposits ? <Badge variant="secondary">{idleDeposits}</Badge> : null}
           </TabsTrigger>
         ) : null}
+        {user.linuxdo_id > 0 ? <TabsTrigger value="dm">私信通知</TabsTrigger> : null}
       </TabsList>
+
+      {user.linuxdo_id > 0 ? (
+        <TabsContent value="dm">
+          <DmSettings key={user.id} />
+        </TabsContent>
+      ) : null}
 
       <TabsContent value="shared" className="flex flex-col gap-6">
         <div className={`grid gap-3 ${hasRewards ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'}`}>

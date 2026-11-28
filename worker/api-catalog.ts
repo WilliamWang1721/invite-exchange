@@ -122,6 +122,54 @@ export const API_OPS: ApiOp[] = [
     method: 'post', path: '/admin/feedback/{id}/resolve', tag: '管理后台', summary: '标记网站反馈已处理', auth: 'admin',
     params: [path('id', '反馈编号')], returns: '返回 ok: true；不存在或已处理返回 404。',
   },
+  // ===== 论坛私信通知 =====
+  {
+    method: 'get', path: '/my/dm', tag: '我的', summary: '我的论坛私信通知设置', auth: 'user',
+    description: '站内的事（排到了、押金、码被领、奖励、打赏、举报结果、管理员消息等）用 LINUX DO 私信发给本人。默认全开；同一时间的几件事合成一条，每人每天有上限。',
+    returns: '返回 enabled（总开关）、types（各类别开关，键见 categories）、categories（key、label、hint）、ready（网站是否已连上发私信的论坛账号）、bot（发信账号用户名）、forum、topic_url（我的通知私信会话地址，没收到过为 null）、last_sent_at、problem（上次论坛没收下的原因，没有为 null）。',
+  },
+  {
+    method: 'post', path: '/my/dm', tag: '我的', summary: '修改我的论坛私信通知设置', auth: 'user', bodyRequired: true,
+    body: [
+      { name: 'enabled', type: 'boolean', description: '总开关' },
+      { name: 'types', type: 'object', description: '要改的类别开关，如 {"claimed": false}；类别：queue、relay、deposit、claimed、thanks、reward、report、request、trust、admin' },
+    ],
+    returns: '返回修改后的 enabled 和 types。',
+  },
+  {
+    method: 'get', path: '/admin/dm', tag: '管理后台', summary: '论坛私信通知状态', auth: 'admin',
+    returns: '返回 connected、bot、forum、site、backoff_until、last_error、pending、sent_24h、new_threads_24h、failed_24h、opted_out、limits。',
+  },
+  {
+    method: 'post', path: '/admin/dm/connect', tag: '管理后台', summary: '生成论坛授权链接（连接发私信的论坛账号）', auth: 'admin', cookieOnly: true,
+    description: '生成一对密钥，返回论坛「用户 API 密钥」授权页地址。用要发私信的论坛账号打开、同意后，把页面上显示的那段文字交给 /admin/dm/connect/finish。30 分钟内有效。',
+    returns: '返回 url 和 expires_at。',
+  },
+  {
+    method: 'post', path: '/admin/dm/connect/finish', tag: '管理后台', summary: '完成论坛授权', auth: 'admin', cookieOnly: true, bodyRequired: true,
+    body: [{ name: 'payload', type: 'string', required: true, description: '论坛授权后页面上显示的那段加密文字' }],
+    returns: '返回 ok、bot（发信账号用户名；验证不了为 null）和 check（验证失败的原因）。',
+  },
+  {
+    method: 'delete', path: '/admin/dm/connect', tag: '管理后台', summary: '断开发私信的论坛账号', auth: 'admin', cookieOnly: true,
+    returns: '返回 ok: true。会顺手在论坛撤销这个密钥。',
+  },
+  {
+    method: 'post', path: '/admin/dm/check', tag: '管理后台', summary: '检查发私信的论坛账号还能不能用', auth: 'admin',
+    returns: '返回 ok、username、trust_level；不能用时返回 ok: false 和 error。',
+  },
+  {
+    method: 'post', path: '/admin/dm/message', tag: '管理后台', summary: '给用户发一条管理员私信', auth: 'admin', bodyRequired: true,
+    body: [
+      { name: 'username', type: 'string', description: '本站用户的论坛用户名；不填 = 发给自己（测试用）' },
+      { name: 'text', type: 'string', required: true, description: '消息内容，2–2000 字，支持论坛 Markdown' },
+    ],
+    returns: '返回 ok（发出去了没有）、to、queued（没马上发出去、留着等下次）、reason、error。',
+  },
+  {
+    method: 'post', path: '/admin/dm/run', tag: '管理后台', summary: '立即发送待发的私信通知', auth: 'admin',
+    returns: '返回 sent、skipped、waiting（还在等合并或频率限制的人数）、reason。',
+  },
   // ===== 账号 =====
   {
     method: 'get',
@@ -1361,7 +1409,7 @@ export const API_OPS: ApiOp[] = [
 // ---------- 令牌的接口规则（worker/api-tokens.ts 用；放这里是因为这个文件没有依赖，测试能直接加载） ----------
 
 /** 只能在网页上（会话 Cookie）用的路径前缀，令牌一律不能调 */
-const COOKIE_ONLY_PREFIXES = ['/auth/', '/my/passkeys', '/my/api-tokens', '/admin/credentials', '/dev/', '/ldc/', '/mapp/']
+const COOKIE_ONLY_PREFIXES = ['/auth/', '/my/passkeys', '/my/api-tokens', '/admin/credentials', '/admin/dm/connect', '/dev/', '/ldc/', '/mapp/']
 
 type Matcher = { method: string; re: RegExp }
 const toMatcher = (o: ApiOp): Matcher => ({

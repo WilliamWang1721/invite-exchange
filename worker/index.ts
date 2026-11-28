@@ -26,8 +26,9 @@ import { relayLanes, queueTurn, type Lanes } from './relay-queue'
 import { pageOf, paged } from './paging'
 import { auditTokenCall, authenticateToken, bearerOf, mountApiTokens, pruneTokenLogs, rewriteV1, type TokenInfo } from './api-tokens'
 import { deliverQueueTurnNotices, mountMapp, mountMappEntry, mountMappRoutes } from './mapp'
+import { mountDm, mountDmKick, pruneDm, runDmDispatch, type DmVars } from './dm'
 
-export interface Env {
+export interface Env extends DmVars {
   DB: D1Database
   LINUXDO_CLIENT_ID: string
   LINUXDO_CLIENT_SECRET: string
@@ -193,6 +194,9 @@ export const CREDENTIAL_KEYS = [
   'LDC_CLIENT_ID',
   'LDC_CLIENT_SECRET',
   'TEST_LOGIN_SECRET',
+  // 论坛私信通知用的论坛账号密钥：后台「论坛私信」里授权后自动存进来
+  'FORUM_PM_API_KEY',
+  'FORUM_PM_CLIENT_ID',
 ] as const
 type CredentialKey = (typeof CREDENTIAL_KEYS)[number]
 const CREDENTIALS_TTL_MS = 30_000
@@ -262,6 +266,9 @@ app.use('*', async (c, next) => {
 
 // 微应用转发来的请求用平台 JWT 对应的用户
 mountMapp(app)
+
+// 论坛私信通知：任何请求之后顺手把待发的私信发出去（最多 15 秒一次）
+mountDmKick(app, { waitUntil: (c, p) => waitUntilOf(c)?.(p) })
 
 // 写操作只接受同源请求（Cookie 是 SameSite=Lax，这里再加一道）。
 // 用 API 令牌的请求不需要：浏览器不会自动带 Authorization 头，跨站伪造不了。
@@ -4082,6 +4089,12 @@ mountUserSupport(admin)
 // 个人 API 令牌和 /api/v1 文档（worker/api-tokens.ts）
 mountApiTokens(app)
 mountMappRoutes(app)
+mountDm(app, admin, {
+  resetCredentials: () => {
+    credentialCache = null
+  },
+  waitUntil: (c, p) => waitUntilOf(c)?.(p),
+})
 
 app.route('/admin', admin)
 app.route('/trust', trustApp)
@@ -4103,6 +4116,7 @@ export default {
       await env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(now()).run()
       await env.DB.prepare('DELETE FROM passkey_challenges WHERE expires_at < ?').bind(now()).run()
       await pruneTokenLogs(env.DB)
+      await pruneDm(env.DB)
     }
     await backfillCodeHashes(env, 500)
     await runRelayHousekeeping(env)
@@ -4112,6 +4126,8 @@ export default {
     await runTipForwards(env)
     await runTrustJobs(env)
     await reconcilePendingPayments(env)
+    // 先走站点私信账号，再用微应用一次性许可兜底（它会跳过已经用私信发过的）
+    await runDmDispatch(env)
     await deliverQueueTurnNotices(env)
   },
 } satisfies ExportedHandler<Env>

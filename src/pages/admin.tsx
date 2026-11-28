@@ -20,6 +20,7 @@ import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { AdminDmPanel } from '@/components/admin-dm-panel'
 import { trustApi } from '@/lib/trust-api'
 import { TrustAdminPanel } from '@/pages/trust-admin'
 import { Textarea } from '@/components/ui/textarea'
@@ -139,6 +140,7 @@ export function AdminPage({ version }: { version: number }) {
         <TabsTrigger value="ldc">LDC 奖励</TabsTrigger>
         <TabsTrigger value="relay">接力押金</TabsTrigger>
         <TabsTrigger value="tips">打赏</TabsTrigger>
+        <TabsTrigger value="dm">论坛私信</TabsTrigger>
         <TabsTrigger value="trust">信用</TabsTrigger>
         <TabsTrigger value="credentials">凭证</TabsTrigger>
       </TabsList>
@@ -169,6 +171,9 @@ export function AdminPage({ version }: { version: number }) {
       </TabsContent>
       <TabsContent value="tips">
         <AdminTipsPanel version={v} />
+      </TabsContent>
+      <TabsContent value="dm">
+        <AdminDmPanel version={v} />
       </TabsContent>
       <TabsContent value="trust">
         <TrustAdminPanel version={v} onChanged={changed} />
@@ -2094,6 +2099,8 @@ const CREDENTIAL_INFO: Record<CredentialKey, { title: string; hint: string; secr
   LDC_CLIENT_ID: { title: 'LDC 商户 Client ID', hint: 'LINUX DO Credit 商户应用里看，发奖励和收押金用', secret: false },
   LDC_CLIENT_SECRET: { title: 'LDC 商户 Client Secret', hint: '和上面是同一个商户应用', secret: true },
   TEST_LOGIN_SECRET: { title: '测试账号密码', hint: '可以不填；不填就没有测试账号入口', secret: true },
+  FORUM_PM_API_KEY: { title: '论坛私信密钥', hint: '发论坛私信通知用。一般不用手填，在「论坛私信」标签页点授权就会自动存上', secret: true },
+  FORUM_PM_CLIENT_ID: { title: '论坛私信 Client ID', hint: '和上面的密钥是一对，授权时自动存上', secret: false },
 }
 
 function CredentialsPanel() {

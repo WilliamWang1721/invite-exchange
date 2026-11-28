@@ -47,6 +47,8 @@ const ALLOW: [string, RegExp][] = [
   ['GET', /^\/leaderboard$/],
   ['GET', /^\/my\/(shared|claimed|deposits|queue|product-requests|prefs)$/],
   ['POST', /^\/my\/prefs$/],
+  ['GET', /^\/my\/dm$/],
+  ['POST', /^\/my\/dm$/],
   ['POST', /^\/codes$/],
   ['PATCH', /^\/codes\/[^/]+$/],
   ['DELETE', /^\/codes\/[^/]+$/],
@@ -363,9 +365,12 @@ export async function deliverQueueTurnNotices(env: Env, at = Date.now()) {
                    ORDER BY expires_at LIMIT 1)
             WHERE o.status = 'offered' AND o.expires_at > ?1
               AND NOT EXISTS (SELECT 1 FROM mapp_notified_offers m WHERE m.offer_id = o.id)
+              -- 站点私信账号已经发过、或者正在发（连上了且不到 5 分钟），就不再用一次性许可重复提醒
+              AND NOT EXISTS (SELECT 1 FROM dm_events e WHERE e.kind = 'queue_turn' AND e.ref = o.id
+                               AND (e.status = 'sent' OR (e.status = 'pending' AND ?2 = 1 AND e.created_at > ?1 - 300000)))
             ORDER BY o.offered_at LIMIT 50`,
         )
-        .bind(at)
+        .bind(at, env.FORUM_PM_API_KEY ? 1 : 0)
         .all<(typeof rows)[number]>()
     ).results
   } catch {
@@ -401,6 +406,11 @@ export async function deliverQueueTurnNotices(env: Env, at = Date.now()) {
         .prepare('INSERT OR IGNORE INTO mapp_notified_offers (offer_id, user_id, permit_id, sent_at) VALUES (?, ?, ?, ?)')
         .bind(r.offer_id, r.user_id, r.permit_id, at)
         .run()
+      await db
+        .prepare("UPDATE dm_events SET status = 'sent', channel = 'mapp', done_at = ? WHERE kind = 'queue_turn' AND ref = ? AND status = 'pending'")
+        .bind(at, r.offer_id)
+        .run()
+        .catch(() => null)
       await db.prepare('UPDATE mapp_notify_permits SET token = NULL, last_status = ? WHERE id = ?').bind(status, r.permit_id).run()
       sent++
     } else if (status >= 400 && status < 500 && status !== 429) {

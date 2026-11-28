@@ -533,6 +533,8 @@ export type CredentialKey =
   | 'LDC_CLIENT_ID'
   | 'LDC_CLIENT_SECRET'
   | 'TEST_LOGIN_SECRET'
+  | 'FORUM_PM_API_KEY'
+  | 'FORUM_PM_CLIENT_ID'
 
 export type Credential = {
   key: CredentialKey
