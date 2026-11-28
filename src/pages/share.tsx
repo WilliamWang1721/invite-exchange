@@ -23,6 +23,7 @@ export function SharePage({ user, limits, version, onShared }: Props) {
   const [codes, setCodes] = useState('')
   const [uses, setUses] = useState('')
   const [note, setNote] = useState('')
+  const [expires, setExpires] = useState('')
   const [busy, setBusy] = useState(false)
   const [requesting, setRequesting] = useState(false)
 
@@ -68,17 +69,21 @@ export function SharePage({ user, limits, version, onShared }: Props) {
     setKey(k)
     setCodes('')
     setUses('')
+    setExpires('')
   }
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
     if (!product) return
+    const expiresAt = product.allow_code_expiry && expires ? new Date(expires).getTime() : null
+    if (expiresAt !== null && (!Number.isFinite(expiresAt) || expiresAt <= Date.now())) return toast.error('请选择将来的失效时间')
     setBusy(true)
     try {
       const r = await api.share({
         product_key: product.key,
         codes: multi ? codes.trim() : codes,
         note,
+        expires_at: expiresAt,
         uses: (multi || singleChoice) && uses.trim() ? Number(uses) : undefined,
       })
       if (r.added === 0) {
@@ -260,6 +265,12 @@ export function SharePage({ user, limits, version, onShared }: Props) {
                   「{badLine.l.length > 40 ? `${badLine.l.slice(0, 40)}…` : badLine.l}」不符合格式：{badLine.why}
                 </p>
               ) : null}
+
+              {product.allow_code_expiry && !blocked ? <div className="flex flex-col gap-2">
+                <Label htmlFor="code-expiry">邀请码失效时间（可选）</Label>
+                <Input id="code-expiry" type="datetime-local" value={expires} onChange={(e) => setExpires(e.target.value)} />
+                <p className="text-xs text-muted-foreground">按当前设备时区填写，留空不设有效期。此次提交的所有邀请码使用同一失效时间，到期后停止发放。</p>
+              </div> : null}
 
               {blocked ? null : (
                 <div className="flex flex-col gap-2">

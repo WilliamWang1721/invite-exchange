@@ -252,6 +252,18 @@ try {
     assert.equal(pay.searchParams.get('out_trade_no'), stakeId)
     ok('网页版：先用 LINUX DO 登录，回来直接跳到这张单的付款页')
 
+    // 微应用先建的账号用的是占位名，或者用户在论坛改过名：网页版再登录要能把名字换过来，不能 500
+    await d1("UPDATE users SET username = 'ld770001', name = NULL WHERE linuxdo_id = 770001")
+    const again = new Jar()
+    res = await again.get('/api/auth/login')
+    const state2 = new URL(res.headers.get('location')).searchParams.get('state')
+    res = await again.get(`/api/auth/callback?code=abc&state=${state2}`)
+    assert.equal(res.status, 302, `改过名的老用户登录不该出错：${res.status}`)
+    assert.ok(again.jar.sid, '改名后登录也有会话')
+    const me = await again.get('/api/me')
+    assert.equal((await me.json()).user.username, 'mapp_user')
+    ok('改过名（或微应用占位名）的老用户用 LINUX DO 网页登录：正常登录并换成新名字')
+
     // LDC 回调照常记账，微应用查到已到账
     const q = Object.fromEntries(pay.searchParams)
     const n = { pid: q.pid, trade_no: `T-${q.out_trade_no}`, out_trade_no: q.out_trade_no, type: 'epay', name: q.name, money: q.money, trade_status: 'TRADE_SUCCESS', sign_type: 'MD5' }
@@ -344,6 +356,16 @@ try {
     const after = await rpc(tok(), 'GET', '/mapp/notify')
     assert.equal(after.data.armed, false)
     ok('排到时把许可交给论坛发私信，一张许可只发一次')
+
+    // 通用的「微应用通知」许可：单独计数，不算排到提醒
+    assert.equal((await rpc(tok(), 'POST', '/mapp/notify', { template: 'other', token: 'p', deliveryUrl: `${FORUM}/mini-app-api/notification-deliveries` })).status, 400)
+    const nr = await rpc(tok(), 'POST', '/mapp/notify', { template: 'notice', token: 'notice-1', deliveryUrl: `${FORUM}/mini-app-api/notification-deliveries`, expiresAt: Date.now() + 86400000 })
+    assert.equal(nr.status, 200, JSON.stringify(nr.data))
+    const ns = (await rpc(tok(), 'GET', '/mapp/notify')).data
+    assert.deepEqual([ns.armed, ns.notice], [false, 1])
+    const dm = (await rpc(tok(), 'GET', '/my/dm')).data
+    assert.deepEqual([dm.ready, dm.mapp_permits], [true, 1])
+    ok('通用微应用通知许可：只收认识的模板，和排到提醒分开计数，私信设置里看得到次数')
   }
 
   console.log(`\n微应用入口：${passed} 项通过`)

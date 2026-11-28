@@ -68,18 +68,29 @@ export async function mappRequest(path: string, init?: RequestInit): Promise<{ s
     .catch(() => null)
   const body = typeof init?.body === 'string' && init.body ? JSON.parse(init.body) : undefined
   let res: Awaited<ReturnType<MiniAppSDK['http']['request']>>
-  try {
-    res = await sdk().http.request('api', {
-      json: { method: (init?.method ?? 'GET').toUpperCase(), path, body, profile: (await profile) ?? undefined },
-      timeoutMs: 30_000,
-    })
-  } catch (e) {
-    // 请求根本没到（跨域被拦、网络断、平台拒绝）：把平台给的错误码带出来，方便排查
-    const code = (e as { code?: string })?.code
-    const detail = code || (e instanceof Error ? e.message : '')
-    throw new Error(`连不上服务器${detail ? `（${detail}）` : ''}`)
+  // 平台的登录凭证 15 分钟过期；手机上应用切到后台再回来，可能带着过期凭证发请求。
+  // 服务器在验凭证这一步就拒了（请求根本没执行），平台说下次调用会重新取凭证，所以原样再发一次是安全的。
+  for (let attempt = 0; ; attempt++) {
+    try {
+      // 平台只收纯 JSON 值：值为 undefined 的键会被当成参数错误（INVALID_ARGUMENTS），所以没有的字段直接不放
+      const user = await profile
+      const json: Record<string, unknown> = { method: (init?.method ?? 'GET').toUpperCase(), path }
+      if (body !== undefined) json.body = body
+      if (user) json.profile = user
+      res = await sdk().http.request('api', {
+        json: JSON.parse(JSON.stringify(json)),
+        timeoutMs: 30_000,
+      })
+    } catch (e) {
+      // 请求根本没到（跨域被拦、网络断、平台拒绝）：把平台给的错误码带出来，方便排查
+      const code = (e as { code?: string })?.code
+      const detail = code || (e instanceof Error ? e.message : '')
+      throw new Error(`连不上服务器${detail ? `（${detail}）` : ''}`)
+    }
+    const authFailed = res.status === 401 && (res.body as { error?: unknown } | null)?.error === 'mapp_auth'
+    if (authFailed && attempt === 0) continue
+    return { status: res.status, body: res.body }
   }
-  return { status: res.status, body: res.body }
 }
 
 // ---------- 付款：跳出微应用到网页版付，付完回来自动刷新 ----------
@@ -154,7 +165,7 @@ export async function copyText(text: string) {
 
 export async function queueNoticeStatus() {
   const r = await mappRequest('/mapp/notify')
-  return r.body as { armed: boolean; permits: number; until: number | null }
+  return r.body as { armed: boolean; permits: number; until: number | null; notice: number; notice_until: number | null }
 }
 
 /** 必须在按钮点击里调用：向平台申请一次提醒许可，交给服务器，排到时由服务器让论坛发私信 */
@@ -180,6 +191,31 @@ export async function armQueueNotice() {
     const t = errorText(e)
     if (t) toast.error(t)
     return false
+  }
+}
+
+/** 必须在按钮点击里调用：要一次通用的微应用通知许可（什么通知都能用，发一条用掉一次，30 天内有效） */
+export async function armNotice() {
+  try {
+    const permit = await sdk().notifications.request('notice', {
+      mode: 'backend',
+      reason: '网站有你的通知（排队、押金、码被领、奖励等）时，用论坛私信告诉你一次',
+      query: { view: 'mine' },
+    })
+    if (permit.mode !== 'backend') return null
+    const r = await mappRequest('/mapp/notify', {
+      method: 'POST',
+      body: JSON.stringify({ template: 'notice', token: permit.token, deliveryUrl: permit.deliveryUrl, expiresAt: permit.expiresAt }),
+    })
+    if (r.status !== 200) {
+      toast.error((r.body as { message?: string })?.message ?? '没加上，稍后再试')
+      return null
+    }
+    return (r.body as { permits: number }).permits
+  } catch (e) {
+    const t = errorText(e)
+    if (t) toast.error(t)
+    return null
   }
 }
 

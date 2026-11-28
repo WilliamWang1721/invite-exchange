@@ -1552,7 +1552,7 @@ try {
     assert.equal(list.status, 200)
     assert.deepEqual(
       list.data.credentials.map((x) => x.key),
-      ['LINUXDO_CLIENT_ID', 'LINUXDO_CLIENT_SECRET', 'LDC_CLIENT_ID', 'LDC_CLIENT_SECRET', 'TEST_LOGIN_SECRET'],
+      ['LINUXDO_CLIENT_ID', 'LINUXDO_CLIENT_SECRET', 'LDC_CLIENT_ID', 'LDC_CLIENT_SECRET', 'TEST_LOGIN_SECRET', 'FORUM_PM_API_KEY', 'FORUM_PM_CLIENT_ID'],
     )
     const raw = JSON.stringify(list.data)
     assert.ok(!raw.includes('test-pass') && !raw.includes('test-secret') && !raw.includes('"value"'))

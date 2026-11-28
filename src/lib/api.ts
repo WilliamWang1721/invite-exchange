@@ -20,6 +20,7 @@ export type Mode = 'single' | 'multi'
 export type Product = {
   key: string
   name: string
+  allow_code_expiry: number
   /** 产品开关「未登录不可查看」 */
   login_required?: number
   /**
@@ -88,11 +89,13 @@ export type Totals = {
 }
 
 export type SharedCode = {
+  expired: number
   id: string
   product_key: string
   product: string
   mode: Mode
   code: string
+  expires_at: number | null
   note: string | null
   status: 'available' | 'claimed'
   created_at: number
@@ -140,6 +143,7 @@ export type Claim = {
   product: string
   mode: Mode
   code: string
+  expires_at: number | null
   note: string | null
   claimed_at: number
   /** 建议在这个时间前兑换（只提醒）；null = 不提醒 */
@@ -222,6 +226,7 @@ export type BulkRefundResult = { id: string; result: 'refunded' | 'failed' | 'sk
 export type NewClaim = {
   id: string
   code: string
+  expires_at: number | null
   note: string | null
   claimed_at: number
   redeem_by: number | null
@@ -258,6 +263,7 @@ export type AdminProduct = {
   format_hint: string | null
   /** 只有旧正则时：能自动看懂就给出对应选项 */
   format_from_pattern: CodeFormat | null
+  allow_code_expiry: number
   /** 「未登录不可查看」：1 = 没登录的人只看到名称和说明，服务器不为他们查数据 */
   login_required: number
   codes: number
@@ -282,6 +288,7 @@ export type ProductInput = {
   redeem_window_minutes?: number | null
   code_format?: CodeFormat | null
   active?: boolean
+  allow_code_expiry?: boolean
   /** 「未登录不可查看」开关 */
   login_required?: boolean
 }
@@ -444,6 +451,7 @@ export type RelayNotice = {
 }
 
 export type QueueServed = {
+  expires_at: number | null
   id: string
   claim_id: string
   product: string
@@ -527,6 +535,8 @@ export type CredentialKey =
   | 'LDC_CLIENT_ID'
   | 'LDC_CLIENT_SECRET'
   | 'TEST_LOGIN_SECRET'
+  | 'FORUM_PM_API_KEY'
+  | 'FORUM_PM_CLIENT_ID'
 
 export type Credential = {
   key: CredentialKey
@@ -572,7 +582,7 @@ export const api = {
   testLogin: (password: string) => post<{ ok: true }>('/auth/test-login', { password }),
   logout: () => post<{ ok: true }>('/auth/logout'),
   products: () => request<{ products: Product[]; totals: Totals }>('/products'),
-  share: (body: { product_key: string; codes: string; note: string; uses?: number }) =>
+  share: (body: { product_key: string; codes: string; note: string; uses?: number; expires_at?: number | null }) =>
     post<{ added: number; duplicates: number; product_key: string; relayed: number }>('/codes', body),
   withdraw: (id: string) => post<{ ok: true }>(`/codes/${id}`, undefined, 'DELETE'),
   setRemaining: (id: string, remaining: number) =>
@@ -594,7 +604,7 @@ export const api = {
   myQueue: () => request<MyQueue>('/my/queue'),
   claimQueueOffer: (id: string) =>
     post<{
-      claim: { id: string; code: string; claimed_at: number; redeem_by: number | null; product: string }
+      claim: { id: string; code: string; claimed_at: number; redeem_by: number | null; expires_at: number | null; product: string }
       redeem_extra_minutes: number
     }>(
       `/queue-offers/${id}/claim`,

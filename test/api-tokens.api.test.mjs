@@ -170,6 +170,8 @@ try {
     assert.equal(bulk.status, 428)
     const payout = await call(bossTok, '/api/v1/admin/payouts/999999/send-now', 'POST')
     assert.equal(payout.status, 428)
+    const resolve = await call(bossTok, '/api/v1/admin/reports/999999/resolve', 'POST', { action: 'dismiss' })
+    assert.equal(resolve.status, 428)
     ok('退押金、发奖励这类发钱的操作要带 X-Confirm-Money: yes，否则 428')
   }
 
@@ -202,6 +204,11 @@ try {
     assert.deepEqual(many, Array(9).fill(200))
     const fast = (await bob.json('/api/my/api-tokens', 'POST', { name: 'fast' })).data.token
     assert.equal((await bob.json('/api/my/api-tokens', 'POST', { name: 'eleventh' })).status, 409)
+    // 同时发好几个生成请求也不会超过上限
+    const carol = await new Client().devLogin('tok_carol')
+    const burst = await Promise.all(Array.from({ length: 14 }, (_, i) => carol.json('/api/my/api-tokens', 'POST', { name: `b${i}` })))
+    assert.equal(burst.filter((r) => r.status === 200).length, 10)
+    assert.equal((await carol.json('/api/my/api-tokens')).data.tokens.length, 10)
     ok('每人最多 10 个令牌')
 
     let limited = null
@@ -225,6 +232,9 @@ try {
     assert.ok(spec.data.paths['/products/{key}/deposit'].post['x-creates-payment'])
     assert.ok(spec.data.paths['/deposits/{id}/refund'].post['x-money'])
     assert.equal(spec.data.paths['/my/api-tokens'], undefined)
+    assert.deepEqual(spec.data.paths['/me'].get.security, [{ bearer: [] }, {}])
+    assert.equal(spec.data.paths['/admin/settings'].put.requestBody.required, true)
+    assert.ok(spec.data.paths['/admin/reports/{id}/resolve'].post['x-money'])
     assert.equal(spec.data.paths['/auth/logout'], undefined)
     assert.equal(spec.data.paths['/admin/credentials'], undefined)
     const ids = Object.values(spec.data.paths).flatMap((p) => Object.values(p).map((o) => o.operationId))

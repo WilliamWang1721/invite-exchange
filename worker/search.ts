@@ -11,6 +11,7 @@
 // 没登录的结果在源站内存里缓存 60 秒（前面的 Workers 也按网址缓存 60 秒），按人 / IP 限流。
 import type { Context, Hono } from 'hono'
 import { clientIp } from './client-ip'
+import { CODE_UNEXPIRED } from './code-expiry'
 import type { AppEnv } from './index'
 
 type Ctx = Context<AppEnv>
@@ -262,7 +263,7 @@ async function describe(db: D1Database, viewer: Viewer, hits: Hit[]) {
       'product',
       `SELECT p.key, p.name, p.description, p.active, ${locked} AS locked,
               CASE WHEN ${locked} THEN NULL
-                   ELSE (SELECT COUNT(*) FROM codes c WHERE c.product_key = p.key AND c.status = 'available') END AS available
+                   ELSE (SELECT COUNT(*) FROM codes c WHERE c.product_key = p.key AND c.status = 'available' AND ${CODE_UNEXPIRED}) END AS available
          FROM products p WHERE p.key ${IN}`,
     ).then((rs) => {
       for (const r of rs)

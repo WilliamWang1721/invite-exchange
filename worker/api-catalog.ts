@@ -32,6 +32,8 @@ export type ApiOp = {
   paged?: boolean
   params?: ApiParam[]
   body?: ApiField[]
+  /** true if the handler rejects a missing JSON body (400 bad_body) even though no single field is required */
+  bodyRequired?: boolean
   /** one short Chinese sentence describing the JSON response, naming the main fields */
   returns: string
 }
@@ -72,6 +74,7 @@ const productFields = (nameRequired: boolean): ApiField[] => [
   { name: 'code_format', type: 'object', description: '提交格式选项：accept(code|url|both)、min_len/max_len(1–200)、digits/letters/chinese/symbols、letter_case(any|upper|lower)、require_upper/require_digit/require_cn_en、url_hosts(最多 10 个域名)；null = 不设' },
   { name: 'description', type: 'string', description: '产品说明，最长 200 字' },
   { name: 'active', type: 'boolean', description: '是否上架（只在 PATCH 生效；新建默认上架）' },
+  { name: 'allow_code_expiry', type: 'boolean', description: '允许分享者填写邀请码失效时间，默认关闭；关闭后已设置的失效时间继续生效' },
   { name: 'login_required', type: 'boolean', description: '「未登录不可查看」：开了以后没登录的人只看到名称和说明' },
   { name: 'share_reward_cents', type: 'integer', description: '分享奖励（分）0–1000000，留空 = 跟随全站设置' },
   { name: 'claim_reward_cents', type: 'integer', description: '领取奖励（分）0–1000000，留空 = 跟随全站设置' },
@@ -85,6 +88,21 @@ const productFields = (nameRequired: boolean): ApiField[] => [
 // ---------- 目录 ----------
 
 export const API_OPS: ApiOp[] = [
+  {
+    method: 'get', path: '/admin/users/{id}/overview', tag: '管理后台', summary: '问题处理：用户站内概况', auth: 'admin',
+    params: [path('id', '本站用户编号', { type: 'integer' })],
+    returns: '返回 user（账号、偏好、Passkey 和有效令牌数量）、trust（实时信用）、enforced、effects、summary（各类历史数量、待接力和待处理反馈）。不返回认证凭证；不缓存。',
+  },
+  {
+    method: 'get', path: '/admin/users/{id}/records', tag: '管理后台', summary: '问题处理：用户业务历史', auth: 'admin', paged: true,
+    params: [path('id', '本站用户编号', { type: 'integer' }), { name: 'kind', in: 'query', type: 'string', enum: ['claims', 'codes', 'given', 'deposits', 'queue', 'reports', 'payouts', 'stakes', 'tips', 'requests', 'feedback', 'notices', 'reviews'], description: '记录类型，默认 claims' }, ...PAGE],
+    returns: `返回 records（业务记录、关联人、编号、状态和时间），${PAGED_RETURNS}。不缓存。`,
+  },
+  {
+    method: 'get', path: '/admin/users/{id}/chains/{claim}', tag: '管理后台', summary: '问题处理：用户参与的接力链历史', auth: 'admin', paged: true,
+    params: [path('id', '本站用户编号', { type: 'integer' }), path('claim', '该用户领取或分享的领取记录编号'), ...PAGE],
+    returns: `返回 records（按时间排列的实际押金关联上下游、分支、补码及退款信息，含作废记录），${PAGED_RETURNS}。不缓存。`,
+  },
   {
     method: 'post', path: '/feedback', tag: '社区', summary: '提交网站反馈', auth: 'user',
     description: '错误报告或问题建议，仅管理员可见。每人每 24 小时最多 5 条，请求体最多 16 KiB。',
@@ -103,6 +121,54 @@ export const API_OPS: ApiOp[] = [
   {
     method: 'post', path: '/admin/feedback/{id}/resolve', tag: '管理后台', summary: '标记网站反馈已处理', auth: 'admin',
     params: [path('id', '反馈编号')], returns: '返回 ok: true；不存在或已处理返回 404。',
+  },
+  // ===== 论坛私信通知 =====
+  {
+    method: 'get', path: '/my/dm', tag: '我的', summary: '我的论坛私信通知设置', auth: 'user',
+    description: '站内的事（排到了、押金、码被领、奖励、打赏、举报结果、管理员消息等）用 LINUX DO 私信发给本人。默认全开；同一时间的几件事合成一条，每人每天有上限。',
+    returns: '返回 enabled（总开关）、types（各类别开关，键见 categories）、categories（key、label、hint）、ready（网站是否已连上发私信的论坛账号）、bot（发信账号用户名）、forum、topic_url（我的通知私信会话地址，没收到过为 null）、last_sent_at、problem（上次论坛没收下的原因，没有为 null）。',
+  },
+  {
+    method: 'post', path: '/my/dm', tag: '我的', summary: '修改我的论坛私信通知设置', auth: 'user', bodyRequired: true,
+    body: [
+      { name: 'enabled', type: 'boolean', description: '总开关' },
+      { name: 'types', type: 'object', description: '要改的类别开关，如 {"claimed": false}；类别：queue、relay、deposit、claimed、thanks、reward、report、request、trust、admin' },
+    ],
+    returns: '返回修改后的 enabled 和 types。',
+  },
+  {
+    method: 'get', path: '/admin/dm', tag: '管理后台', summary: '论坛私信通知状态', auth: 'admin',
+    returns: '返回 connected、bot、forum、site、backoff_until、last_error、pending、sent_24h、new_threads_24h、failed_24h、opted_out、limits。',
+  },
+  {
+    method: 'post', path: '/admin/dm/connect', tag: '管理后台', summary: '生成论坛授权链接（连接发私信的论坛账号）', auth: 'admin', cookieOnly: true,
+    description: '生成一对密钥，返回论坛「用户 API 密钥」授权页地址。用要发私信的论坛账号打开、同意后，把页面上显示的那段文字交给 /admin/dm/connect/finish。30 分钟内有效。',
+    returns: '返回 url 和 expires_at。',
+  },
+  {
+    method: 'post', path: '/admin/dm/connect/finish', tag: '管理后台', summary: '完成论坛授权', auth: 'admin', cookieOnly: true, bodyRequired: true,
+    body: [{ name: 'payload', type: 'string', required: true, description: '论坛授权后页面上显示的那段加密文字' }],
+    returns: '返回 ok、bot（发信账号用户名；验证不了为 null）和 check（验证失败的原因）。',
+  },
+  {
+    method: 'delete', path: '/admin/dm/connect', tag: '管理后台', summary: '断开发私信的论坛账号', auth: 'admin', cookieOnly: true,
+    returns: '返回 ok: true。会顺手在论坛撤销这个密钥。',
+  },
+  {
+    method: 'post', path: '/admin/dm/check', tag: '管理后台', summary: '检查发私信的论坛账号还能不能用', auth: 'admin',
+    returns: '返回 ok、username、trust_level；不能用时返回 ok: false 和 error。',
+  },
+  {
+    method: 'post', path: '/admin/dm/message', tag: '管理后台', summary: '给用户发一条管理员私信', auth: 'admin', bodyRequired: true,
+    body: [
+      { name: 'username', type: 'string', description: '本站用户的论坛用户名；不填 = 发给自己（测试用）' },
+      { name: 'text', type: 'string', required: true, description: '消息内容，2–2000 字，支持论坛 Markdown' },
+    ],
+    returns: '返回 ok（发出去了没有）、to、queued（没马上发出去、留着等下次）、reason、error。',
+  },
+  {
+    method: 'post', path: '/admin/dm/run', tag: '管理后台', summary: '立即发送待发的私信通知', auth: 'admin',
+    returns: '返回 sent、skipped、waiting（还在等合并或频率限制的人数）、reason。',
   },
   // ===== 账号 =====
   {
@@ -213,6 +279,7 @@ export const API_OPS: ApiOp[] = [
       { name: 'product_key', type: 'string', required: true, description: '广场上已上架产品的 key' },
       { name: 'codes', type: 'string', required: true, description: '邀请码或邀请链接，一行一个，最多 20 个' },
       { name: 'note', type: 'string', description: '备注，最长 200 字' },
+      { name: 'expires_at', type: 'integer', description: '可选的失效时间（Unix 毫秒），必须是将来的有效时间；null 或省略表示不设有效期，仅产品 allow_code_expiry 开启时接受' },
       { name: 'uses', type: 'integer', description: '每个码可用次数：single 产品 1 到产品 max_uses（默认 1），multi 产品 1 到 max_uses（默认 max_uses）' },
     ],
     returns: '返回 added（新放进去几个）、duplicates（重复跳过几个）、product_key 和 relayed（是否挂上了接力押金）。',
@@ -355,6 +422,7 @@ export const API_OPS: ApiOp[] = [
   {
     method: 'post',
     path: '/my/prefs',
+    bodyRequired: true,
     tag: '我的',
     summary: '修改我的偏好',
     auth: 'user',
@@ -795,6 +863,7 @@ export const API_OPS: ApiOp[] = [
   {
     method: 'put',
     path: '/admin/relay-queue/settings',
+    bodyRequired: true,
     tag: '管理后台',
     summary: '修改排队设置',
     description: '只传要改的字段。',
@@ -824,6 +893,7 @@ export const API_OPS: ApiOp[] = [
   {
     method: 'post',
     path: '/admin/reports/{id}/resolve',
+    money: true,
     tag: '管理后台',
     summary: '处理一条无效反馈',
     description: 'confirm：码确实不能用，撤下码、取消它没发的奖励、作废反馈人的领取（押金回到已付）；dismiss：码没问题，关闭反馈，没有别的待处理反馈时恢复发奖励。',
@@ -856,6 +926,7 @@ export const API_OPS: ApiOp[] = [
   {
     method: 'put',
     path: '/admin/settings',
+    bodyRequired: true,
     tag: '管理后台',
     summary: '修改全站设置',
     description: '只传要改的字段。金额单位是分。',
@@ -969,6 +1040,7 @@ export const API_OPS: ApiOp[] = [
   {
     method: 'put',
     path: '/admin/trust/settings',
+    bodyRequired: true,
     tag: '管理后台 · Exchange Trust',
     summary: '开关 Exchange Trust',
     auth: 'admin',
@@ -1337,7 +1409,7 @@ export const API_OPS: ApiOp[] = [
 // ---------- 令牌的接口规则（worker/api-tokens.ts 用；放这里是因为这个文件没有依赖，测试能直接加载） ----------
 
 /** 只能在网页上（会话 Cookie）用的路径前缀，令牌一律不能调 */
-const COOKIE_ONLY_PREFIXES = ['/auth/', '/my/passkeys', '/my/api-tokens', '/admin/credentials', '/dev/', '/ldc/', '/mapp/']
+const COOKIE_ONLY_PREFIXES = ['/auth/', '/my/passkeys', '/my/api-tokens', '/admin/credentials', '/admin/dm/connect', '/dev/', '/ldc/', '/mapp/']
 
 type Matcher = { method: string; re: RegExp }
 const toMatcher = (o: ApiOp): Matcher => ({

@@ -22,7 +22,7 @@ import { CopyButton } from '@/components/copy-button'
 import { ReportDialog } from '@/components/report-dialog'
 import { ChainDialog } from '@/components/chain-dialog'
 import { TipDialog, type TipClaim } from '@/components/tip-dialog'
-import { RedeemCountdown } from '@/components/redeem-countdown'
+import { CodeExpiry, RedeemCountdown } from '@/components/redeem-countdown'
 import { prepareQueueAlerts } from '@/lib/queue-alerts'
 import {
   api,
@@ -354,6 +354,7 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
             </Button>
           ) : null}
           <RedeemCountdown by={claim?.redeem_by ?? null} variant="alert" />
+          <CodeExpiry at={claim?.expires_at} />
           {claim?.note ? <p className="text-sm text-muted-foreground">分享者留言：{claim.note}</p> : null}
           {claim?.deposit_cents ? (
             <Alert>

@@ -43,6 +43,7 @@ import type { AppEnv, Env } from './index'
 import { moneyCents } from './ldc'
 import { pageOf, paged } from './paging'
 import { isTestPayment } from './test-payments'
+import { CODE_UNEXPIRED } from './code-expiry'
 
 const DAY = 24 * 60 * 60 * 1000
 const HOUR = 60 * 60 * 1000
@@ -154,7 +155,7 @@ export async function computeTrust(db: D1Database, userId: number, t = Date.now(
         `SELECT x.claimed_at,
                 (SELECT MIN(c.created_at) FROM codes c
                   WHERE c.sharer_id = x.user_id AND c.product_key = x.product_key AND c.invalid_at IS NULL
-                    AND (c.status <> 'withdrawn' OR EXISTS (SELECT 1 FROM claims y WHERE y.code_id = c.id))) AS put_at
+                    AND ((c.status <> 'withdrawn' AND ${CODE_UNEXPIRED}) OR EXISTS (SELECT 1 FROM claims y WHERE y.code_id = c.id))) AS put_at
            FROM claims x JOIN products p ON p.key = x.product_key
           WHERE x.user_id = ? AND x.void_at IS NULL AND p.relay_required = 1
           ORDER BY x.claimed_at DESC LIMIT 200`,
