@@ -79,7 +79,7 @@ export async function contributorTipUrl(db: D1Database, userId: number, claimId:
   return validTipUrl(row?.tip_url)
 }
 
-async function getPrefs(db: D1Database, userId: number): Promise<Prefs> {
+export async function getPrefs(db: D1Database, userId: number): Promise<Prefs> {
   const row = await db
     .prepare('SELECT onboarded_at, show_on_leaderboard, accept_tips, tip_url FROM user_prefs WHERE user_id = ?')
     .bind(userId)

@@ -158,6 +158,11 @@ try {
     assert.deepEqual(p2.data, { onboarded: true, show_on_leaderboard: true, accept_tips: false, tip_url: null })
     ok('看完引导记一次，之后改展示设置不会把引导状态清掉')
 
+    // /api/me 登录后直接带上偏好（网页不用再单独请求 /my/prefs）；没登录不带
+    assert.deepEqual((await giver.json('/api/me')).data.prefs, p2.data)
+    assert.equal('prefs' in (await new Client().json('/api/me')).data, false)
+    ok('/api/me 登录后带上偏好，没登录不带')
+
     const bad = await giver.raw('/api/my/prefs', {
       method: 'POST',
       headers: { origin: 'https://evil.example', 'content-type': 'application/json' },

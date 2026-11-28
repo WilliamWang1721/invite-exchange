@@ -144,7 +144,8 @@ function watchPayment(id: string) {
     window.removeEventListener('focus', onVisible)
     if (watching?.id === id) watching = null
   }
-  timer = setInterval(check, 5000)
+  // 每 10 秒查一次；切回微应用时马上查
+  timer = setInterval(check, 10_000)
   document.addEventListener('visibilitychange', onVisible)
   window.addEventListener('focus', onVisible)
   watching = { id, stop }

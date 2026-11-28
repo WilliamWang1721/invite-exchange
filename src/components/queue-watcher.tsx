@@ -18,7 +18,9 @@ import { CodeExpiry, RedeemCountdown } from '@/components/redeem-countdown'
 import { api, ApiError, type QueueOffer, type QueueServed, type RelayNotice, type User } from '@/lib/api'
 import { chime, unlockAudio } from '@/lib/queue-alerts'
 
-const POLL_MS = 15_000
+// 排队中每 30 秒查一次；网页在后台时 3 分钟一次（排到了等领取时不放慢）
+const POLL_MS = 30_000
+const HIDDEN_POLL_MS = 180_000
 
 function seenKey(userId: number) {
   return `queue-served-seen:${userId}`
@@ -132,8 +134,8 @@ export function QueueWatcher({
     const tick = async () => {
       clearTimeout(timer)
       try {
-        // 网页在后台时少查：每次轮询改成 1 分钟（排到了等领取时不放慢）
-        if (active && !offersRef.current.length && document.visibilityState === 'hidden' && Date.now() - last < 60_000) {
+        // 网页在后台时少查（排到了等领取时不放慢）
+        if (active && !offersRef.current.length && document.visibilityState === 'hidden' && Date.now() - last < HIDDEN_POLL_MS) {
           timer = setTimeout(tick, POLL_MS)
           return
         }

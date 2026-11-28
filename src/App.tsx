@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Bot, CircleHelp, Coins, FlaskConical, KeyRound, LogIn, LogOut, MessageSquare, Scale, Search, Ticket } from 'lucide-react'
 import { toast } from 'sonner'
 
@@ -26,7 +26,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Toaster } from '@/components/ui/sonner'
 
-import { api, ApiError, loginUrl, type Limits, type User } from '@/lib/api'
+import { api, ApiError, clearApiCache, loginUrl, type Limits, type User } from '@/lib/api'
 import { SquarePage } from '@/pages/square'
 import { SharePage } from '@/pages/share'
 import { MinePage } from '@/pages/mine'
@@ -95,7 +95,11 @@ export default function App() {
   const [passkeyOpen, setPasskeyOpen] = useState(false)
   const [tokensOpen, setTokensOpen] = useState(false)
   const [passkeyBusy, setPasskeyBusy] = useState(false)
-  const refresh = useCallback(() => setVersion((v) => v + 1), [])
+  // 刷新：丢掉网页里短时缓存的列表，再让各页重新拉
+  const refresh = useCallback(() => {
+    clearApiCache()
+    setVersion((v) => v + 1)
+  }, [])
   // 新手引导、排行榜展示设置、打赏
   const [prefs, setPrefs] = useState<Prefs | null>(null)
   const [guideOpen, setGuideOpen] = useState(false)
@@ -105,9 +109,16 @@ export default function App() {
   // 从搜索结果点开产品：回广场并把产品名填进广场的筛选框
   const [squareQuery, setSquareQuery] = useState<{ text: string } | null>(null)
 
+  // /me 已经带回偏好的账号：不用再单独请求 /my/prefs
+  const prefsFromMe = useRef<number | null>(null)
   const loadMe = useCallback(
     () =>
       api.me().then((r) => {
+        if (r.user && r.prefs) {
+          prefsFromMe.current = r.user.id
+          setPrefs(r.prefs)
+          if (!r.prefs.onboarded) setGuideOpen(true)
+        }
         setUser(r.user)
         setLimits(r.limits)
         setTestLogin(r.test_login)
@@ -116,13 +127,14 @@ export default function App() {
     [],
   )
 
-  // 登录后读偏好：还没看过引导就弹出来
+  // 登录后读偏好：还没看过引导就弹出来（旧服务端的 /me 不带偏好时才单独请求）
   const uid = user?.id
   useEffect(() => {
     if (!uid) {
       setPrefs(null)
       return
     }
+    if (prefsFromMe.current === uid) return
     communityApi
       .prefs()
       .then((p) => {
