@@ -128,14 +128,19 @@ async function setSetting(db: D1Database, key: string, value: string) {
 
 // ---------- 用户设置 ----------
 
-export type DmPrefs = { enabled: boolean; types: Record<DmCategory, boolean> }
+export type DmChannel = 'auto' | 'forum' | 'mapp'
+export const DM_CHANNELS: DmChannel[] = ['auto', 'forum', 'mapp']
+export type DmPrefs = { enabled: boolean; types: Record<DmCategory, boolean>; channel: DmChannel }
 
 function defaultTypes() {
   return Object.fromEntries(CATEGORY_KEYS.map((k) => [k, true])) as Record<DmCategory, boolean>
 }
 
 export async function getDmPrefs(db: D1Database, userId: number): Promise<DmPrefs> {
-  const row = await db.prepare('SELECT enabled, types FROM dm_prefs WHERE user_id = ?').bind(userId).first<{ enabled: number; types: string }>()
+  const row = await db
+    .prepare('SELECT enabled, types, channel FROM dm_prefs WHERE user_id = ?')
+    .bind(userId)
+    .first<{ enabled: number; types: string; channel: string | null }>()
   const types = defaultTypes()
   if (row) {
     try {
@@ -145,7 +150,8 @@ export async function getDmPrefs(db: D1Database, userId: number): Promise<DmPref
       // 坏数据按默认
     }
   }
-  return { enabled: row ? row.enabled === 1 : true, types }
+  const channel = DM_CHANNELS.includes(row?.channel as DmChannel) ? (row!.channel as DmChannel) : 'auto'
+  return { enabled: row ? row.enabled === 1 : true, types, channel }
 }
 
 // ---------- 站点链接、论坛地址 ----------
@@ -470,6 +476,102 @@ async function scanTimed(db: D1Database, at: number) {
     .run()
 }
 
+// ---------- 微应用通知（一次性许可） ----------
+//
+// 用户在微应用里点「加一次微应用通知」，平台给一张一次性许可（30 天内有效、只能发一条私信、模板固定）。
+// 模板写在 mapp/manifest.json：notice 是通用模板（标题 + 正文），queueTurn 是「排到了」专用模板（由 worker/mapp.ts 发）。
+
+type Permit = { id: string; token: string; delivery_url: string }
+
+async function anyNoticePermit(db: D1Database, at: number) {
+  try {
+    const r = await db
+      .prepare("SELECT 1 AS x FROM mapp_notify_permits WHERE template = 'notice' AND used_at IS NULL AND token IS NOT NULL AND expires_at > ? LIMIT 1")
+      .bind(at)
+      .first()
+    return Boolean(r)
+  } catch {
+    return false // 还没跑迁移 0026
+  }
+}
+
+async function hasPermit(db: D1Database, userId: number, template: string, at: number) {
+  try {
+    const r = await db
+      .prepare('SELECT 1 AS x FROM mapp_notify_permits WHERE user_id = ? AND template = ? AND used_at IS NULL AND token IS NOT NULL AND expires_at > ? LIMIT 1')
+      .bind(userId, template, at)
+      .first()
+    return Boolean(r)
+  } catch {
+    return false
+  }
+}
+
+/** 占住这个人最早到期的一张通用许可（防止两次发送同时用同一张） */
+async function claimPermit(db: D1Database, userId: number, at: number): Promise<Permit | null> {
+  for (let i = 0; i < 3; i++) {
+    const p = await db
+      .prepare(
+        `SELECT id, token, delivery_url FROM mapp_notify_permits
+          WHERE user_id = ? AND template = 'notice' AND used_at IS NULL AND token IS NOT NULL AND expires_at > ?
+          ORDER BY expires_at LIMIT 1`,
+      )
+      .bind(userId, at)
+      .first<Permit>()
+    if (!p) return null
+    const r = await db.prepare('UPDATE mapp_notify_permits SET used_at = ? WHERE id = ? AND used_at IS NULL').bind(at, p.id).run()
+    if (r.meta.changes === 1) return p
+  }
+  return null
+}
+
+/** 去掉论坛格式（转义、加粗、零宽空格），微应用通知只认纯文本 */
+export function plainText(s: string) {
+  return s.replace(/\u200b/g, '').replace(/\*\*/g, '').replace(/\\([\\`*_[\]()<>#!|~+-])/g, '$1')
+}
+
+/** 微应用通用模板的两个变量：标题、正文（纯文本；平台会自动加应用名、打开链接和关闭通知提示） */
+export function mappParams(lines: Line[], _prefs?: unknown) {
+  const texts: string[] = []
+  const claimed = new Map<string, number>()
+  let rewardCents = 0
+  let rewardCount = 0
+  for (const l of lines) {
+    if (l.group === 'claimed') claimed.set(l.product ?? '', (claimed.get(l.product ?? '') ?? 0) + 1)
+    else if (l.group === 'reward') {
+      rewardCents += l.cents ?? 0
+      rewardCount++
+    } else texts.push(plainText(l.text))
+  }
+  if (claimed.size) {
+    const total = [...claimed.values()].reduce((a, b) => a + b, 0)
+    const parts = [...claimed].map(([p, n]) => `「${(p || '某产品').slice(0, 40)}」${n > 1 ? ` ×${n}` : ''}`)
+    texts.push(total === 1 ? `你分享的${parts[0]}码被人领走了。` : `你分享的码被领走了 ${total} 次：${parts.join('、')}。`)
+  }
+  if (rewardCount) texts.push(`LDC 奖励 ${ldc(rewardCents)} LDC 已发到你的账户${rewardCount > 1 ? `（${rewardCount} 笔）` : ''}。`)
+  const urgent = lines.find((l) => l.urgent)
+  const title = urgent ? plainText(urgent.text).split(/[：:]/)[0].slice(0, 20) : texts.length === 1 ? '新通知' : `${texts.length} 条新通知`
+  // 不用换行（平台的变量可能不收控制字符），多条用（1）（2）分开；太长截断，详情在网站上
+  let text = texts.length === 1 ? texts[0] : texts.map((t, i) => `（${i + 1}）${t}`).join(' ')
+  if (text.length > 300) text = `${text.slice(0, 285)}……更多请打开网站查看`
+  return { title, text }
+}
+
+async function mappDeliver(p: Permit, params: { title: string; text: string }) {
+  try {
+    const res = await fetch(p.delivery_url, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${p.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ params, query: { view: 'mine' } }),
+      redirect: 'manual',
+      signal: AbortSignal.timeout(8000),
+    })
+    return res.status
+  } catch {
+    return 0
+  }
+}
+
 export type DispatchResult = { sent: number; skipped: number; waiting: number; reason?: string }
 
 /**
@@ -493,9 +595,12 @@ export async function runDmDispatch(rawEnv: Env, opts: { at?: number; maxSends?:
   } catch {
     return { ...out, reason: 'not_migrated' } // 还没跑迁移 0025
   }
-  if (!dmReady(env)) return { ...out, reason: 'not_connected' }
+  // 两条渠道：站点通知号（论坛账号发私信）和微应用通知（用户在微应用里同意过的一次性许可）
+  const forumKey = dmReady(env)
   const backoff = Number(await getSetting(db, 'dm_backoff_until')) || 0
-  if (backoff > at) return { ...out, reason: 'backoff' }
+  let forumOn = forumKey && backoff <= at
+  const mappOn = await anyNoticePermit(db, at)
+  if (!forumOn && !mappOn) return { ...out, reason: forumKey ? 'backoff' : 'not_connected' }
   const maxSends = opts.maxSends ?? lim.per_run
   // 管理员点发送的那一条：别的发送正在跑时稍等几秒，不让它白白排到下一轮
   let locked = await takeLock(db, at, maxSends * lim.post_gap_ms + 2 * MIN)
@@ -555,29 +660,24 @@ export async function runDmDispatch(rawEnv: Env, opts: { at?: number; maxSends?:
         last_sent_at: number | null
         blocked_until: number | null
       }>()
-      if (thread?.blocked_until && thread.blocked_until > at && !opts.userId) {
-        out.waiting++
-        continue
-      }
+      // 论坛不收这个人的私信（关了私信、屏蔽了通知号）：通知号这条路先停一天，微应用那条照常
+      const forumBlocked = Boolean(thread?.blocked_until && thread.blocked_until > at && !opts.userId)
 
       // 渲染；过时的直接跳过
-      const lines: Line[] = []
-      const use: number[] = []
+      const items: { e: Ev; l: Line }[] = []
       const outdated: number[] = []
       for (const e of todo) {
         const l = await render(db, e, at).catch(() => null)
-        if (l) {
-          lines.push(URGENT.has(e.kind) ? { ...l, urgent: true } : l)
-          use.push(e.id)
-        } else outdated.push(e.id)
+        if (l) items.push({ e, l: URGENT.has(e.kind) ? { ...l, urgent: true } : l })
+        else outdated.push(e.id)
       }
       await done(outdated, 'skipped', 'outdated')
       out.skipped += outdated.length
-      if (!lines.length) continue
+      if (!items.length) continue
 
       // 要不要现在发
-      const urgent = lines.some((l) => l.urgent)
-      const firstAt = Math.min(...todo.filter((e) => use.includes(e.id)).map((e) => e.created_at))
+      const urgent = items.some((x) => x.l.urgent)
+      const firstAt = Math.min(...items.map((x) => x.e.created_at))
       const { n: sent24 } = (await db
         .prepare('SELECT COUNT(*) AS n FROM dm_sends WHERE user_id = ? AND at > ?')
         .bind(u.user_id, at - DAY)
@@ -593,10 +693,76 @@ export async function runDmDispatch(rawEnv: Env, opts: { at?: number; maxSends?:
           continue
         }
       }
+
+      // 选渠道：auto 先通知号、发不了用微应用；mapp 先微应用、没许可了用通知号；forum 只用通知号
+      const order: ('forum' | 'mapp')[] = prefs.channel === 'forum' ? ['forum'] : prefs.channel === 'mapp' ? ['mapp', 'forum'] : ['forum', 'mapp']
+      let channel: 'forum' | 'mapp' | null = null
+      let permit: Permit | null = null
+      let mappItems = items
+      for (const ch of order) {
+        if (ch === 'forum' && forumOn && !forumBlocked) {
+          channel = 'forum'
+          break
+        }
+        if (ch === 'mapp' && mappOn) {
+          // 「排到了」有专门的模板许可时留给它（worker/mapp.ts 发），这里不抢
+          if (await hasPermit(db, u.user_id, 'queueTurn', at)) mappItems = items.filter((x) => x.e.kind !== 'queue_turn')
+          if (!mappItems.length) continue
+          permit = await claimPermit(db, u.user_id, at)
+          if (permit) {
+            channel = 'mapp'
+            break
+          }
+        }
+      }
+      if (!channel) {
+        out.waiting++
+        continue
+      }
+
+      if (channel === 'mapp') {
+        const use = mappItems.map((x) => x.e.id)
+        const status = await mappDeliver(permit!, mappParams(mappItems.map((x) => x.l), prefs))
+        if (status >= 200 && status < 300) {
+          await db.batch([
+            db
+              .prepare(
+                `INSERT INTO dm_threads (user_id, topic_id, created_at, last_sent_at) VALUES (?1, NULL, ?2, ?2)
+                 ON CONFLICT(user_id) DO UPDATE SET last_sent_at = excluded.last_sent_at`,
+              )
+              .bind(u.user_id, at),
+            db.prepare("INSERT INTO dm_sends (user_id, at, new_thread, events, channel) VALUES (?, ?, 0, ?, 'mapp')").bind(u.user_id, at, use.length),
+            db
+              .prepare(
+                `UPDATE dm_events SET status = 'sent', channel = 'mapp', done_at = ?1, note = NULL
+                  WHERE status = 'pending' AND id IN (SELECT value FROM json_each(?2))`,
+              )
+              .bind(at, JSON.stringify(use)),
+            db.prepare('UPDATE mapp_notify_permits SET token = NULL, last_status = ? WHERE id = ?').bind(status, permit!.id),
+          ])
+          out.sent++
+        } else if (status === 400) {
+          // 内容不合模板（没入队，许可还能用）：许可放回去，这批事件不再用微应用重试，免得一张张许可白白耗掉
+          await db.prepare('UPDATE mapp_notify_permits SET used_at = NULL, last_status = ? WHERE id = ?').bind(status, permit!.id).run()
+          await done(use, 'failed', 'mapp_invalid_arguments')
+        } else if (status >= 400 && status < 500 && status !== 429) {
+          // 许可失效（过期、用户关了这个应用的通知）：作废，事件留着下次用别的许可或通知号发
+          await db.prepare('UPDATE mapp_notify_permits SET token = NULL, last_status = ? WHERE id = ?').bind(status, permit!.id).run()
+          out.waiting++
+        } else {
+          // 平台暂时不可用：许可放回去，下次用同一个 token 重试
+          await db.prepare('UPDATE mapp_notify_permits SET used_at = NULL, last_status = ? WHERE id = ?').bind(status, permit!.id).run()
+          out.waiting++
+        }
+        continue
+      }
+
+      const lines = items.map((x) => x.l)
+      const use = items.map((x) => x.e.id)
       let topicId = thread?.topic_id ?? null
       if (!topicId) {
         const { n: newThreads } = (await db
-          .prepare('SELECT COUNT(*) AS n FROM dm_sends WHERE new_thread = 1 AND at > ?')
+          .prepare("SELECT COUNT(*) AS n FROM dm_sends WHERE new_thread = 1 AND channel = 'forum' AND at > ?")
           .bind(at - DAY)
           .first<{ n: number }>())!
         if (newThreads >= lim.new_threads_daily) {
@@ -633,7 +799,7 @@ export async function runDmDispatch(rawEnv: Env, opts: { at?: number; maxSends?:
                ON CONFLICT(user_id) DO UPDATE SET topic_id = excluded.topic_id, last_sent_at = excluded.last_sent_at, blocked_until = NULL, last_error = NULL`,
             )
             .bind(u.user_id, r.topicId, at),
-          db.prepare('INSERT INTO dm_sends (user_id, at, new_thread, events) VALUES (?, ?, ?, ?)').bind(u.user_id, at, newThread ? 1 : 0, use.length),
+          db.prepare("INSERT INTO dm_sends (user_id, at, new_thread, events, channel) VALUES (?, ?, ?, ?, 'forum')").bind(u.user_id, at, newThread ? 1 : 0, use.length),
           db
             .prepare(
               `UPDATE dm_events SET status = 'sent', channel = 'forum', done_at = ?1, note = NULL
@@ -649,18 +815,20 @@ export async function runDmDispatch(rawEnv: Env, opts: { at?: number; maxSends?:
       if (r.status === 429) {
         await setSetting(db, 'dm_backoff_until', String(at + Math.min(r.retryAfter ?? 60, 3600) * 1000))
         await setSetting(db, 'dm_last_error', `论坛说发得太快了（${r.error}），暂停一会儿`)
+        forumOn = false // 通知号这条路暂停，后面的人还可以走微应用
         out.waiting++
-        break
+        continue
       }
       if (r.status === 0 || r.status >= 500 || r.status === 401 || r.errorType === 'invalid_access' || r.errorType === 'not_logged_in') {
         // 论坛连不上、或者密钥失效：整体暂停，不算这个人的错
         const bad = r.status !== 0 && r.status < 500
         await setSetting(db, 'dm_backoff_until', String(at + (bad ? 30 : 2) * MIN))
         await setSetting(db, 'dm_last_error', bad ? `论坛拒绝了发私信的账号（${r.error}），请到后台重新授权` : `论坛暂时连不上（${r.error}）`)
+        forumOn = false
         out.waiting++
-        break
+        continue
       }
-      // 这个人收不了（关了私信、屏蔽了发信账号、用户名变了……）：这批作废，一天后再试
+      // 这个人收不了（关了私信、屏蔽了发信账号、用户名变了……）：通知号这条路停一天；事件留着，有微应用许可的下一轮走微应用
       await db
         .prepare(
           `INSERT INTO dm_threads (user_id, topic_id, blocked_until, last_error) VALUES (?1, NULL, ?2, ?3)
@@ -668,7 +836,8 @@ export async function runDmDispatch(rawEnv: Env, opts: { at?: number; maxSends?:
         )
         .bind(u.user_id, at + DAY, r.error)
         .run()
-      await done(use, 'failed', r.error.slice(0, 200))
+      if (await hasPermit(db, u.user_id, 'notice', at)) out.waiting++
+      else await done(use, 'failed', r.error.slice(0, 200))
     }
   } finally {
     await db.prepare("UPDATE settings SET value = '0' WHERE key = 'dm_lock_until'").run()
@@ -822,10 +991,23 @@ export function mountDm(app: Hono<AppEnv>, admin: Hono<AppEnv>, hooks: Hooks) {
       .bind(user.id)
       .first<{ topic_id: number | null; last_sent_at: number | null; blocked_until: number | null; last_error: string | null }>()
     const bot = dmReady(c.env) ? await getSetting(c.env.DB, 'dm_bot_username') : null
+    const t = now()
+    const permits = await c.env.DB.prepare(
+      `SELECT COUNT(*) AS n, MAX(expires_at) AS until FROM mapp_notify_permits
+        WHERE user_id = ? AND template = 'notice' AND used_at IS NULL AND token IS NOT NULL AND expires_at > ?`,
+    )
+      .bind(user.id, t)
+      .first<{ n: number; until: number | null }>()
+      .catch(() => null)
+    const forumReady = dmReady(c.env) && user.linuxdo_id > 0
+    const mappPermits = permits?.n ?? 0
     return c.json({
       ...prefs,
       categories: DM_CATEGORIES,
-      ready: dmReady(c.env) && user.linuxdo_id > 0,
+      ready: forumReady || mappPermits > 0,
+      forum_ready: forumReady,
+      mapp_permits: mappPermits,
+      mapp_until: permits?.until ?? null,
       bot,
       forum: forumBase(c.env as DEnv),
       topic_url: thread?.topic_id ? `${forumBase(c.env as DEnv)}/t/${thread.topic_id}` : null,
@@ -837,10 +1019,11 @@ export function mountDm(app: Hono<AppEnv>, admin: Hono<AppEnv>, hooks: Hooks) {
   app.post('/my/dm', async (c) => {
     const user = c.get('user')
     if (!user) return c.json({ error: 'login_required', message: '请先登录' }, 401)
-    const b = await c.req.json<{ enabled?: unknown; types?: unknown }>().catch(() => null)
+    const b = await c.req.json<{ enabled?: unknown; types?: unknown; channel?: unknown }>().catch(() => null)
     if (!b || typeof b !== 'object' || Array.isArray(b)) return c.json({ error: 'bad_request', message: '请求格式不对' }, 400)
     const cur = await getDmPrefs(c.env.DB, user.id)
     const enabled = typeof b.enabled === 'boolean' ? b.enabled : cur.enabled
+    const channel = DM_CHANNELS.includes(b.channel as DmChannel) ? (b.channel as DmChannel) : cur.channel
     const types = { ...cur.types }
     if (b.types && typeof b.types === 'object') {
       for (const [k, v] of Object.entries(b.types as Record<string, unknown>)) {
@@ -849,14 +1032,14 @@ export function mountDm(app: Hono<AppEnv>, admin: Hono<AppEnv>, hooks: Hooks) {
     }
     const changed = Object.fromEntries(Object.entries(types).filter(([, v]) => v !== true))
     await c.env.DB.prepare(
-      `INSERT INTO dm_prefs (user_id, enabled, types, updated_at) VALUES (?, ?, ?, ?)
-       ON CONFLICT(user_id) DO UPDATE SET enabled = excluded.enabled, types = excluded.types, updated_at = excluded.updated_at`,
+      `INSERT INTO dm_prefs (user_id, enabled, types, channel, updated_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET enabled = excluded.enabled, types = excluded.types, channel = excluded.channel, updated_at = excluded.updated_at`,
     )
-      .bind(user.id, enabled ? 1 : 0, JSON.stringify(changed), now())
+      .bind(user.id, enabled ? 1 : 0, JSON.stringify(changed), channel, now())
       .run()
     // 被拒收停着的：用户改了设置说明在处理，马上可以再试
     await c.env.DB.prepare('UPDATE dm_threads SET blocked_until = NULL WHERE user_id = ?').bind(user.id).run()
-    return c.json({ enabled, types })
+    return c.json({ enabled, types, channel })
   })
 
   // ---------- 后台 ----------
@@ -875,9 +1058,14 @@ export function mountDm(app: Hono<AppEnv>, admin: Hono<AppEnv>, hooks: Hooks) {
       last_error: (await getSetting(db, 'dm_last_error')) || null,
       pending: await n("SELECT COUNT(*) AS n FROM dm_events WHERE status = 'pending'"),
       sent_24h: await n('SELECT COUNT(*) AS n FROM dm_sends WHERE at > ?', t - DAY),
-      new_threads_24h: await n('SELECT COUNT(*) AS n FROM dm_sends WHERE new_thread = 1 AND at > ?', t - DAY),
+      new_threads_24h: await n("SELECT COUNT(*) AS n FROM dm_sends WHERE new_thread = 1 AND channel = 'forum' AND at > ?", t - DAY),
       failed_24h: await n("SELECT COUNT(*) AS n FROM dm_events WHERE status = 'failed' AND done_at > ?", t - DAY),
       opted_out: await n('SELECT COUNT(*) AS n FROM dm_prefs WHERE enabled = 0'),
+      mapp_sent_24h: await n("SELECT COUNT(*) AS n FROM dm_sends WHERE channel = 'mapp' AND at > ?", t - DAY),
+      mapp_users: await n(
+        "SELECT COUNT(DISTINCT user_id) AS n FROM mapp_notify_permits WHERE template = 'notice' AND used_at IS NULL AND token IS NOT NULL AND expires_at > ?",
+        t,
+      ),
       limits: lim,
     })
   })
@@ -915,7 +1103,6 @@ export function mountDm(app: Hono<AppEnv>, admin: Hono<AppEnv>, hooks: Hooks) {
 
   // 给某个用户（默认自己）发一条管理员消息，马上发
   admin.post('/dm/message', async (c) => {
-    if (!dmReady(c.env)) return c.json({ error: 'not_connected', message: '还没连上发私信的论坛账号' }, 409)
     const b = await c.req.json<{ username?: unknown; text?: unknown }>().catch(() => null)
     const text = typeof b?.text === 'string' ? b.text.trim() : ''
     if (text.length < 2 || text.length > 2000) return c.json({ error: 'bad_text', message: '消息要 2–2000 个字' }, 400)
@@ -925,6 +1112,9 @@ export function mountDm(app: Hono<AppEnv>, admin: Hono<AppEnv>, hooks: Hooks) {
       ? await c.env.DB.prepare('SELECT id, username FROM users WHERE username = ? COLLATE NOCASE').bind(name).first<{ id: number; username: string }>()
       : { id: me.id, username: me.username }
     if (!target) return c.json({ error: 'no_user', message: '本站没有这个用户（要登录过本站才行）' }, 404)
+    if (!dmReady(c.env) && !(await hasPermit(c.env.DB, target.id, 'notice', now()))) {
+      return c.json({ error: 'not_connected', message: '还没连上通知号，这个人也没有微应用通知次数' }, 409)
+    }
     await c.env.DB.prepare('INSERT INTO dm_events (user_id, kind, ref, body, created_at) VALUES (?, ?, ?, ?, ?)')
       .bind(target.id, 'admin_message', crypto.randomUUID(), text, now())
       .run()

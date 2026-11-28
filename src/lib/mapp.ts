@@ -155,7 +155,7 @@ export async function copyText(text: string) {
 
 export async function queueNoticeStatus() {
   const r = await mappRequest('/mapp/notify')
-  return r.body as { armed: boolean; permits: number; until: number | null }
+  return r.body as { armed: boolean; permits: number; until: number | null; notice: number; notice_until: number | null }
 }
 
 /** 必须在按钮点击里调用：向平台申请一次提醒许可，交给服务器，排到时由服务器让论坛发私信 */
@@ -181,6 +181,31 @@ export async function armQueueNotice() {
     const t = errorText(e)
     if (t) toast.error(t)
     return false
+  }
+}
+
+/** 必须在按钮点击里调用：要一次通用的微应用通知许可（什么通知都能用，发一条用掉一次，30 天内有效） */
+export async function armNotice() {
+  try {
+    const permit = await sdk().notifications.request('notice', {
+      mode: 'backend',
+      reason: '网站有你的通知（排队、押金、码被领、奖励等）时，用论坛私信告诉你一次',
+      query: { view: 'mine' },
+    })
+    if (permit.mode !== 'backend') return null
+    const r = await mappRequest('/mapp/notify', {
+      method: 'POST',
+      body: JSON.stringify({ template: 'notice', token: permit.token, deliveryUrl: permit.deliveryUrl, expiresAt: permit.expiresAt }),
+    })
+    if (r.status !== 200) {
+      toast.error((r.body as { message?: string })?.message ?? '没加上，稍后再试')
+      return null
+    }
+    return (r.body as { permits: number }).permits
+  } catch (e) {
+    const t = errorText(e)
+    if (t) toast.error(t)
+    return null
   }
 }
 

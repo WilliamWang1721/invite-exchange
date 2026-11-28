@@ -15,7 +15,7 @@ export function MappQueueNotice() {
   useEffect(() => {
     dmApi
       .get()
-      .then((d) => setAuto(d.ready && d.enabled && d.types.queue !== false))
+      .then((d) => setAuto(d.forum_ready && d.enabled && d.types.queue !== false))
       .catch(() => setAuto(false))
     queueNoticeStatus()
       .then((s) => setArmed(s.armed))

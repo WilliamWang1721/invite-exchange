@@ -27,6 +27,11 @@
       "title": "%app_name%：排到你了",
       "body": "你排队的 %product% 轮到你了，%minutes% 分钟内回来领取。",
       "examples": { "product": "Some AI", "minutes": "30" }
+    },
+    "notice": {
+      "title": "%app_name%：%title%",
+      "body": "%text%",
+      "examples": { "title": "2 条新通知", "text": "（1）你分享的「Some AI」码被人领走了。（2）LDC 奖励 1 LDC 已发到你的账户。" }
     }
   }
 }

@@ -2,13 +2,20 @@
 import { post, request } from '@/lib/api'
 
 export type DmCategory = { key: string; label: string; hint: string }
+export type DmChannel = 'auto' | 'forum' | 'mapp'
 
 export type DmSettings = {
   enabled: boolean
   types: Record<string, boolean>
   categories: DmCategory[]
-  /** 网站已经连上发私信的论坛账号，而且你是 LINUX DO 账号 */
+  /** 至少有一条渠道能发：通知号连上了，或者你还有微应用通知次数 */
   ready: boolean
+  /** 网站已经连上通知号，而且你是 LINUX DO 账号 */
+  forum_ready: boolean
+  /** 还剩几次微应用通知（每次发一条） */
+  mapp_permits: number
+  mapp_until: number | null
+  channel: DmChannel
   bot: string | null
   forum: string
   topic_url: string | null
@@ -28,13 +35,15 @@ export type DmAdminStatus = {
   new_threads_24h: number
   failed_24h: number
   opted_out: number
+  mapp_sent_24h: number
+  mapp_users: number
   limits: Record<string, number>
 }
 
 export const dmApi = {
   get: () => request<DmSettings>('/my/dm'),
-  save: (body: { enabled?: boolean; types?: Record<string, boolean> }) =>
-    post<{ enabled: boolean; types: Record<string, boolean> }>('/my/dm', body),
+  save: (body: { enabled?: boolean; types?: Record<string, boolean>; channel?: DmChannel }) =>
+    post<{ enabled: boolean; types: Record<string, boolean>; channel: DmChannel }>('/my/dm', body),
   admin: {
     status: () => request<DmAdminStatus>('/admin/dm'),
     connect: () => post<{ url: string; expires_at: number }>('/admin/dm/connect'),

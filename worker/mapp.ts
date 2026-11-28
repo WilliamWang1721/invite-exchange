@@ -361,7 +361,7 @@ export async function deliverQueueTurnNotices(env: Env, at = Date.now()) {
              JOIN products p ON p.key = o.product_key
              JOIN mapp_notify_permits n ON n.id = (
                   SELECT id FROM mapp_notify_permits
-                   WHERE user_id = o.user_id AND used_at IS NULL AND expires_at > ?1
+                   WHERE user_id = o.user_id AND template = 'queueTurn' AND used_at IS NULL AND expires_at > ?1
                    ORDER BY expires_at LIMIT 1)
             WHERE o.status = 'offered' AND o.expires_at > ?1
               AND NOT EXISTS (SELECT 1 FROM mapp_notified_offers m WHERE m.offer_id = o.id)
@@ -610,20 +610,32 @@ export function mountMappRoutes(app: Hono<AppEnv>) {
   app.get('/mapp/notify', async (c) => {
     const user = c.get('user')
     if (!user || !mappUsers.has(c.req.raw)) return c.json({ error: 'login_required', message: '请在论坛微应用里使用' }, 401)
-    const row = await c.env.DB.prepare(
-      `SELECT COUNT(*) AS n, MAX(expires_at) AS until FROM mapp_notify_permits
-        WHERE user_id = ? AND used_at IS NULL AND token IS NOT NULL AND expires_at > ?`,
-    )
-      .bind(user.id, Date.now())
-      .first<{ n: number; until: number | null }>()
-    return c.json({ armed: (row?.n ?? 0) > 0, permits: row?.n ?? 0, until: row?.until ?? null })
+    const count = (template: string) =>
+      c.env.DB.prepare(
+        `SELECT COUNT(*) AS n, MAX(expires_at) AS until FROM mapp_notify_permits
+          WHERE user_id = ? AND template = ? AND used_at IS NULL AND token IS NOT NULL AND expires_at > ?`,
+      )
+        .bind(user.id, template, Date.now())
+        .first<{ n: number; until: number | null }>()
+    const [row, notice] = await Promise.all([count('queueTurn'), count('notice')])
+    return c.json({
+      armed: (row?.n ?? 0) > 0,
+      permits: row?.n ?? 0,
+      until: row?.until ?? null,
+      notice: notice?.n ?? 0,
+      notice_until: notice?.until ?? null,
+    })
   })
 
   app.post('/mapp/notify', async (c) => {
     const user = c.get('user')
     const cfg = config(c)
     if (!cfg || !user || !mappUsers.has(c.req.raw)) return c.json({ error: 'login_required', message: '请在论坛微应用里使用' }, 401)
-    const b = await c.req.json<{ token?: unknown; deliveryUrl?: unknown; expiresAt?: unknown }>().catch(() => null)
+    const b = await c.req.json<{ token?: unknown; deliveryUrl?: unknown; expiresAt?: unknown; template?: unknown }>().catch(() => null)
+    // queueTurn：「排到了」专用；notice：通用，什么通知都能用（模板写在 mapp/manifest.json）
+    const template = b?.template === undefined || b?.template === 'queueTurn' ? 'queueTurn' : b?.template === 'notice' ? 'notice' : null
+    if (!template) return c.json({ error: 'bad_permit', message: '提醒许可格式不对' }, 400)
+    const cap = template === 'notice' ? 10 : 5
     const deliveryUrl = validDeliveryUrl(cfg.forum, b?.deliveryUrl)
     const token = typeof b?.token === 'string' && b.token.length > 0 && b.token.length <= 4096 ? b.token : null
     const t = Date.now()
@@ -631,16 +643,16 @@ export function mountMappRoutes(app: Hono<AppEnv>) {
     const expiresAt = Number.isSafeInteger(b?.expiresAt) ? Math.min(Number(b!.expiresAt), maxExp) : t + 30 * 24 * 60 * 60 * 1000
     if (!deliveryUrl || !token || expiresAt <= t) return c.json({ error: 'bad_permit', message: '提醒许可格式不对' }, 400)
     const { n } = (await c.env.DB.prepare(
-      'SELECT COUNT(*) AS n FROM mapp_notify_permits WHERE user_id = ? AND used_at IS NULL AND token IS NOT NULL AND expires_at > ?',
+      'SELECT COUNT(*) AS n FROM mapp_notify_permits WHERE user_id = ? AND template = ? AND used_at IS NULL AND token IS NOT NULL AND expires_at > ?',
     )
-      .bind(user.id, t)
+      .bind(user.id, template, t)
       .first<{ n: number }>())!
-    if (n >= 5) return c.json({ error: 'too_many', message: '已经开了 5 次提醒，用掉一些再开' }, 409)
+    if (n >= cap) return c.json({ error: 'too_many', message: `已经存了 ${cap} 次，用掉一些再加` }, 409)
     await c.env.DB.prepare(
-      `INSERT INTO mapp_notify_permits (id, user_id, token, delivery_url, expires_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO mapp_notify_permits (id, user_id, token, delivery_url, expires_at, created_at, template)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
     )
-      .bind(crypto.randomUUID(), user.id, token, deliveryUrl, expiresAt, t)
+      .bind(crypto.randomUUID(), user.id, token, deliveryUrl, expiresAt, t, template)
       .run()
     return c.json({ ok: true, permits: n + 1 })
   })

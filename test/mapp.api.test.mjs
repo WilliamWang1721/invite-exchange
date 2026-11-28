@@ -344,6 +344,16 @@ try {
     const after = await rpc(tok(), 'GET', '/mapp/notify')
     assert.equal(after.data.armed, false)
     ok('排到时把许可交给论坛发私信，一张许可只发一次')
+
+    // 通用的「微应用通知」许可：单独计数，不算排到提醒
+    assert.equal((await rpc(tok(), 'POST', '/mapp/notify', { template: 'other', token: 'p', deliveryUrl: `${FORUM}/mini-app-api/notification-deliveries` })).status, 400)
+    const nr = await rpc(tok(), 'POST', '/mapp/notify', { template: 'notice', token: 'notice-1', deliveryUrl: `${FORUM}/mini-app-api/notification-deliveries`, expiresAt: Date.now() + 86400000 })
+    assert.equal(nr.status, 200, JSON.stringify(nr.data))
+    const ns = (await rpc(tok(), 'GET', '/mapp/notify')).data
+    assert.deepEqual([ns.armed, ns.notice], [false, 1])
+    const dm = (await rpc(tok(), 'GET', '/my/dm')).data
+    assert.deepEqual([dm.ready, dm.mapp_permits], [true, 1])
+    ok('通用微应用通知许可：只收认识的模板，和排到提醒分开计数，私信设置里看得到次数')
   }
 
   console.log(`\n微应用入口：${passed} 项通过`)

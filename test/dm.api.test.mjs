@@ -18,6 +18,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 // ---------- 假论坛 ----------
 const posts = []
+const deliveries = [] // 微应用通知投递
 let nextTopic = 5000
 let failNext = null // { status, body } 下一次发帖返回这个
 let revoked = 0
@@ -33,6 +34,10 @@ const forum = http.createServer((req, res) => {
     if (req.url === '/user-api-key/revoke' && req.method === 'POST') {
       revoked++
       return send(200, { success: 'OK' })
+    }
+    if (req.url === '/mini-app-api/notification-deliveries' && req.method === 'POST') {
+      deliveries.push({ auth: req.headers.authorization, body: JSON.parse(body) })
+      return res.writeHead(202).end()
     }
     if (req.url === '/posts.json' && req.method === 'POST') {
       if (!authed) return send(403, { errors: ['bad key'], error_type: 'invalid_access' })
@@ -288,6 +293,68 @@ try {
     assert.equal((await call(admin, '/admin/dm')).data.connected, false)
     assert.equal((await call(a, '/my/dm')).data.ready, false)
     ok('断开后撤销论坛密钥，不再发私信')
+  }
+
+  // ---------- 微应用通知：通知号没连上时也能发 ----------
+  {
+    const alice = `(SELECT id FROM users WHERE username = 'dm_alice')`
+    const permit = (id, template = 'notice') =>
+      sql(`INSERT INTO mapp_notify_permits (id, user_id, token, delivery_url, expires_at, created_at, template)
+           VALUES ('${id}', ${alice}, 'tok-${id}', 'http://127.0.0.1:8802/mini-app-api/notification-deliveries', ${Date.now() + 86400000}, ${Date.now()}, '${template}')`)
+    await permit('np1')
+    const me = (await call(a, '/my/dm')).data
+    assert.deepEqual([me.ready, me.forum_ready, me.mapp_permits, me.channel], [true, false, 1, 'auto'])
+
+    const f = await feedback(a, '微应用渠道测试')
+    await call(admin, `/admin/feedback/${f}/resolve`, 'POST')
+    await sql(`INSERT INTO dm_events (user_id, kind, ref, body, created_at) VALUES (${alice}, 'admin_message', 'm-mapp-1', '后台测试：微应用渠道', ${Date.now()})`)
+    await age('dm_alice')
+    let d
+    for (let i = 0; i < 20 && !d; i++) {
+      await call(admin, '/admin/dm/run', 'POST')
+      d = deliveries.find((x) => x.auth === 'Bearer tok-np1')
+      if (!d) await sleep(150)
+    }
+    assert.ok(d, '应该用微应用许可投递')
+    assert.equal(d.body.params.title, '管理员消息', '急事放进标题')
+    assert.match(d.body.params.text, /（1）/)
+    assert.match(d.body.params.text, /微应用渠道测试/)
+    assert.match(d.body.params.text, /后台测试：微应用渠道/)
+    assert.ok(!/[\n*\\\u200b]/.test(d.body.params.text), '纯文本：没有换行、论坛格式和零宽字符')
+    assert.deepEqual(d.body.query, { view: 'mine' })
+    assert.equal(deliveries.filter((x) => x.auth === 'Bearer tok-np1').length, 1, '两件事合成一条，只用掉一次')
+    assert.equal((await call(a, '/my/dm')).data.mapp_permits, 0)
+    const ev = await sql(`SELECT DISTINCT channel FROM dm_events WHERE user_id = ${alice} AND status = 'sent' AND done_at > ${Date.now() - 60000}`)
+    assert.ok(ev.some((e) => e.channel === 'mapp'))
+    assert.equal((await call(admin, '/admin/dm')).data.mapp_sent_24h, 1)
+
+    // 次数用完：事件留着等，不丢
+    await sql(`INSERT INTO dm_events (user_id, kind, ref, body, created_at) VALUES (${alice}, 'admin_message', 'm-mapp-2', '等下一次', ${Date.now()})`)
+    await call(admin, '/admin/dm/run', 'POST')
+    assert.equal(deliveries.length, 1)
+    assert.equal((await sql(`SELECT status FROM dm_events WHERE ref = 'm-mapp-2'`))[0].status, 'pending')
+    // 补一次就发出去
+    await permit('np2')
+    for (let i = 0; i < 20 && deliveries.length < 2; i++) {
+      await call(admin, '/admin/dm/run', 'POST')
+      await sleep(100)
+    }
+    assert.equal(deliveries[1]?.auth, 'Bearer tok-np2')
+    assert.match(deliveries[1].body.params.text, /等下一次/)
+
+    // 发送方式只能是三种之一；选「只用通知号」时不用微应用次数
+    assert.equal((await call(a, '/my/dm', 'POST', { channel: 'forum' })).data.channel, 'forum')
+    assert.equal((await call(a, '/my/dm', 'POST', { channel: 'bogus' })).data.channel, 'forum')
+    await permit('np4')
+    await sql(`INSERT INTO dm_events (user_id, kind, ref, body, created_at) VALUES (${alice}, 'admin_message', 'm-mapp-3', '只用通知号', ${Date.now()})`)
+    await call(admin, '/admin/dm/run', 'POST')
+    assert.ok(!deliveries.some((x) => x.auth === 'Bearer tok-np4'))
+    await call(a, '/my/dm', 'POST', { channel: 'auto' })
+    await sql(`UPDATE dm_events SET status = 'skipped' WHERE ref = 'm-mapp-3'; DELETE FROM mapp_notify_permits WHERE id = 'np4'`)
+
+    // 后台管理员消息：通知号没连上、对方也没次数时拒绝
+    assert.equal((await call(admin, '/admin/dm/message', 'POST', { username: 'dm_bob', text: '你好啊' })).status, 409)
+    ok('微应用通知：通知号没连上时用许可发，几件事合成一条纯文本；次数用完就等，补了再发；按用户选的方式走')
   }
 
   console.log(`dm: ${passed} passed`)

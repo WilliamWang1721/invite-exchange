@@ -116,7 +116,7 @@ export function AdminDmPanel({ version }: { version: number }) {
             {st.connected ? <Badge>已连上 {st.bot ?? ''}</Badge> : <Badge variant="secondary">没连上</Badge>}
           </CardTitle>
           <CardDescription>
-            用一个论坛账号（你自己的或专门的通知号）给用户发 LINUX DO 私信：排到了、押金、码被领、奖励、打赏、举报结果、反馈处理等。
+            两条渠道：一个专门的论坛通知号给用户发 LINUX DO 私信（主要渠道），以及用户在微应用里存的「微应用通知」次数（兜底，或用户选了优先用它）。通知包括排到了、押金、码被领、奖励、打赏、举报结果、反馈处理等。
             每个用户一个私信会话，第一次新建、之后都回复在里面；同一时间的几件事合成一条。用户默认全收，可以在「我的 → 私信通知」里关。
           </CardDescription>
         </CardHeader>
@@ -134,7 +134,7 @@ export function AdminDmPanel({ version }: { version: number }) {
               ) : null}
               {st.last_error ? <p className="text-destructive">最近的问题：{st.last_error}</p> : null}
               <p className="text-xs text-muted-foreground">
-                关了总开关的用户 {st.opted_out} 人。私信里的链接用 {st.site || '（还不知道网站地址，设 PUBLIC_ORIGIN）'}。
+                微应用通知：{st.mapp_users} 人存了次数，24 小时用它发出 {st.mapp_sent_24h} 条。关了总开关的用户 {st.opted_out} 人。私信里的链接用 {st.site || '（还不知道网站地址，设 PUBLIC_ORIGIN）'}。
               </p>
               <div className="flex flex-wrap gap-2">
                 <Button size="sm" variant="outline" disabled={!!busy} onClick={check}>检查密钥</Button>
@@ -169,11 +169,11 @@ export function AdminDmPanel({ version }: { version: number }) {
         </CardContent>
       </Card>
 
-      {st.connected ? (
+      {st.connected || st.mapp_users > 0 ? (
         <Card>
           <CardHeader>
             <CardTitle>发一条管理员私信</CardTitle>
-            <CardDescription>发到对方的通知会话里，马上发。不填用户名就发给你自己，用来测试。</CardDescription>
+            <CardDescription>马上发：有通知号就发到对方的通知会话里，没有就用对方的微应用通知次数。不填用户名就发给你自己，用来测试。</CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
             <div className="flex flex-col gap-2">
