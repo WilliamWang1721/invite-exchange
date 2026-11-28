@@ -1,3 +1,4 @@
+import type { Prefs } from './community-api'
 import { MAPP, mappRequest } from './mapp'
 import type { CodeFormat } from '../../worker/code-format'
 
@@ -543,7 +544,41 @@ export type Credential = {
   updated_at: number | null
 }
 
+// 网页里的短时缓存：切换标签页时各页会重新挂载、重新拉同样的列表。
+// 这些只读列表 20 秒内直接用上次的结果（同时发出的同一请求也只发一次）；
+// 任何写操作（POST/DELETE 等）或调用 clearApiCache()（页面「刷新」时）都会清空，保证操作后看到的是新数据。
+// 轮询类接口（排队、付款状态）不缓存。
+const GET_CACHE_MS = 20_000
+const CACHEABLE = /^\/(products|products\/[^/?]+\/chains|my\/shared|my\/claimed|my\/deposits|my\/product-requests|my\/prefs)(\?.*)?$/
+const getCache = new Map<string, { at: number; p: Promise<unknown> }>()
+
+export function clearApiCache() {
+  getCache.clear()
+}
+
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const method = (init?.method ?? 'GET').toUpperCase()
+  if (method !== 'GET') {
+    clearApiCache()
+    try {
+      return await rawRequest<T>(path, init)
+    } finally {
+      clearApiCache()
+    }
+  }
+  if (!CACHEABLE.test(path)) return rawRequest<T>(path, init)
+  const hit = getCache.get(path)
+  if (hit && Date.now() - hit.at < GET_CACHE_MS) return hit.p as Promise<T>
+  const p = rawRequest<T>(path, init)
+  const entry = { at: Date.now(), p }
+  getCache.set(path, entry)
+  p.catch(() => {
+    if (getCache.get(path) === entry) getCache.delete(path)
+  })
+  return p
+}
+
+async function rawRequest<T>(path: string, init?: RequestInit): Promise<T> {
   if (MAPP) {
     // LINUX DO 微应用：走平台 SDK（带论坛登录令牌），见 lib/mapp.ts
     const res = await mappRequest(path, init)
@@ -576,7 +611,7 @@ export const post = <T>(path: string, body?: unknown, method = 'POST') =>
   request<T>(path, { method, body: body === undefined ? undefined : JSON.stringify(body) })
 
 export const api = {
-  me: () => request<{ user: User | null; limits: Limits; test_login: boolean }>('/me'),
+  me: () => request<{ user: User | null; limits: Limits; test_login: boolean; prefs?: Prefs }>('/me'),
   testLogin: (password: string) => post<{ ok: true }>('/auth/test-login', { password }),
   logout: () => post<{ ok: true }>('/auth/logout'),
   products: () => request<{ products: Product[]; totals: Totals }>('/products'),

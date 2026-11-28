@@ -12,7 +12,7 @@ import {
   type Alg,
 } from './webauthn'
 import { ldcDistribute, ldcOrderPaid, moneyCents } from './ldc'
-import { handleTipNotify, mountCommunity, runTipForwards } from './community'
+import { getPrefs, handleTipNotify, mountCommunity, runTipForwards } from './community'
 import { mountSearch } from './search'
 import { mountFeedback } from './feedback'
 import { mountAppeals } from './appeals'
@@ -753,10 +753,12 @@ app.delete('/my/passkeys/:id', async (c) => {
 app.get('/me', async (c) => {
   const u = c.get('user')
   // 信用「观察」的用户每日上限按比例缩小，这里给前端的也是缩小后的
-  const xt = u ? await trustEffects(c.env.DB, u.id) : null
+  const [xt, prefs] = u ? await Promise.all([trustEffects(c.env.DB, u.id), getPrefs(c.env.DB, u.id)]) : [null, null]
   const scale = (n: number) => (xt ? scaledLimit(n, xt) : n)
   return c.json({
     user: u,
+    // 登录了就把偏好一起带上，网页不用再单独请求 /my/prefs（省一次请求）
+    ...(prefs ? { prefs } : {}),
     test_login: Boolean(c.env.TEST_LOGIN_SECRET),
     limits: {
       minTrustLevel: num(c.env.MIN_TRUST_LEVEL, 1),
