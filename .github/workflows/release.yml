@@ -1,0 +1,194 @@
+# 打 Tag 自动部署：推一个 v 开头的 Tag（比如 v1.4.0）就部署到 oracle 源站和 Workers 前门。
+#   git tag v1.4.0 && git push origin v1.4.0
+# 也可以在 Actions 页面手动运行，填一个已有的 Tag，用来重新部署或退回到旧版本。
+# 步骤：测试 → 打包 → 传到 oracle → 备份数据库、跑迁移、切换、重启、本机检查（不过自动回到上一版）
+#       → 部署前门 → 公网检查（不过就把前门和源站都退回上一版）。
+# 只部署已经合进 main 的提交。要填的密钥见 deploy/github-actions.md。
+name: Deploy
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 要部署的 Tag（比如 v1.4.0）
+        required: true
+        type: string
+
+# 同一时间只跑一次部署，后来的排队等，不取消正在跑的
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  SITE_URL: https://exchange.fshark.cloud
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    steps:
+      - name: 检查 Tag 名字
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9A-Za-z._-]+$ ]]; then
+            echo "::error::Tag 要以 v 开头，只能有字母、数字、点、下划线、横线：$TAG"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          fetch-depth: 0
+
+      - name: 确认这个提交已经合进 main
+        run: |
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::$TAG 指向的提交 $(git rev-parse --short HEAD) 还没合进 main，不部署。先合并 PR，再在 main 上打 Tag。"
+            exit 1
+          fi
+          echo "部署 $TAG → $(git rev-parse --short HEAD)"
+
+      - name: 检查部署密钥都填了
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          missing=""
+          for k in SSH_HOST SSH_USER SSH_PRIVATE_KEY SSH_KNOWN_HOSTS CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID; do
+            [ -n "${!k}" ] || missing="$missing $k"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::仓库 Settings → Secrets and variables → Actions 里还缺：$missing（见 deploy/github-actions.md）"
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+
+      - name: 测试
+        run: |
+          npm run typecheck:worker
+          npm run build
+          npm test
+          npm run test:edge
+          npm run test:passkey
+          npm run test:format
+          npm run test:lanes
+
+      - name: 打包
+        run: bash scripts/package-server.sh dist/release.tar.gz
+
+      - name: 设置 SSH
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<EOF
+          Host oracle
+            HostName $SSH_HOST
+            User $SSH_USER
+            Port ${SSH_PORT:-22}
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            ServerAliveInterval 15
+            ConnectTimeout 20
+          EOF
+          ssh oracle 'echo "已连上 $(hostname)"'
+
+      - name: 上传到 oracle
+        run: |
+          ssh oracle 'mkdir -p ~/invite-exchange/incoming'
+          scp dist/release.tar.gz "oracle:invite-exchange/incoming/$TAG.tar.gz"
+          scp deploy/remote-deploy.sh oracle:invite-exchange/incoming/remote-deploy.sh
+
+      - name: 部署源站（备份数据库、迁移、重启、检查）
+        id: origin
+        run: |
+          # shellcheck disable=SC2029 # TAG 已在第一步校验过，故意在本地展开
+          ssh oracle "bash ~/invite-exchange/incoming/remote-deploy.sh deploy ~/invite-exchange/incoming/$TAG.tar.gz $TAG" | tee origin.log
+          echo "previous=$(sed -nE 's/^PREVIOUS_RELEASE=(.*)/\1/p' origin.log | tail -1)" >> "$GITHUB_OUTPUT"
+          echo "release=$(sed -nE 's/^NEW_RELEASE=(.*)/\1/p' origin.log | tail -1)" >> "$GITHUB_OUTPUT"
+
+      - name: 部署 Workers 前门
+        id: edge
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: bash scripts/deploy-edge.sh
+
+      - name: 公网检查
+        run: |
+          check() {
+            local path=$1 code
+            for _ in $(seq 1 10); do
+              code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$SITE_URL$path" || true)
+              if [ "$code" = 200 ]; then echo "  $path: 200"; return 0; fi
+              sleep 6
+            done
+            echo "::error::$SITE_URL$path 一分钟内没有返回 200（最后一次：${code:-无响应}）"
+            return 1
+          }
+          check /
+          check /api/products
+          # 首页引用的脚本要能取到，防止前门发了旧网页、新网页对不上
+          js=$(curl -fsS --max-time 10 "$SITE_URL/" | grep -oE '/assets/[^"]+\.js' | head -1 || true)
+          if [ -n "$js" ]; then check "$js"; fi
+
+      - name: 失败时退回前门
+        if: failure() && steps.edge.outcome == 'success'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler rollback -c wrangler.edge.jsonc --message "自动回滚：$TAG 公网检查没过"
+
+      - name: 失败时退回源站
+        if: failure() && steps.origin.outcome == 'success' && steps.origin.outputs.previous != '' && steps.origin.outputs.previous != 'none'
+        env:
+          PREVIOUS: ${{ steps.origin.outputs.previous }}
+        run: |
+          # shellcheck disable=SC2029 # 版本目录名由服务器脚本生成，服务器上还会再校验
+          ssh oracle "bash ~/invite-exchange/incoming/remote-deploy.sh rollback $PREVIOUS"
+
+      - name: 写部署摘要
+        if: always()
+        env:
+          RELEASE: ${{ steps.origin.outputs.release }}
+          PREVIOUS: ${{ steps.origin.outputs.previous }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          {
+            echo "### 部署 $TAG"
+            echo ""
+            echo "- 结果：$JOB_STATUS"
+            echo "- 提交：$(git rev-parse --short HEAD)"
+            echo "- 源站新版本：${RELEASE:-（没装上）}"
+            echo "- 源站上一版：${PREVIOUS:-（无）}"
+            echo "- 数据库备份：服务器 ~/invite-exchange/backups/before-${RELEASE:-…}.sqlite"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 清理 SSH 私钥
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
