@@ -79,7 +79,8 @@ export function TrustPage({ user, version }: { user: User | null; version: numbe
     try {
       const res = await trustApi.stake(cents)
       await goPay(res)
-      if (MAPP) setBusy(false)
+      if (MAPP || res.simulated) setBusy(false)
+      if (res.simulated) { setStakeOpen(false); load() }
     } catch (e) {
       toast.error(errMsg(e, '没能生成付款链接'))
       setBusy(false)
@@ -179,7 +180,7 @@ export function TrustPage({ user, version }: { user: User | null; version: numbe
             ))}
           </div>
           <div>
-            <Button onClick={() => setStakeOpen(true)} disabled={!data.ldc_configured || user.linuxdo_id < 0}>
+            <Button onClick={() => setStakeOpen(true)} disabled={!data.ldc_configured}>
               交信用押金
             </Button>
             {!data.ldc_configured ? (
@@ -198,7 +199,7 @@ export function TrustPage({ user, version }: { user: User | null; version: numbe
               <TableBody>
                 {data.stakes.map((s) => (
                   <TableRow key={s.id}>
-                    <TableCell>{ldc(s.amount_cents)} LDC</TableCell>
+                    <TableCell>{ldc(s.amount_cents)} LDC{s.simulated ? '（模拟）' : ''}</TableCell>
                     <TableCell>
                       <Badge variant={s.status === 'refund_failed' || s.status === 'forfeited' ? 'destructive' : 'secondary'}>
                         {STAKE_STATUS[s.status]}
@@ -265,7 +266,7 @@ export function TrustPage({ user, version }: { user: User | null; version: numbe
           <DialogHeader>
             <DialogTitle>交信用押金</DialogTitle>
             <DialogDescription>
-              押金通过 LINUX DO Credit 支付，{data.stake_period_days} 天后自动原路退回。期间如果有领了 48
+              {user.linuxdo_id < 0 ? '测试账号模拟支付，不扣真实 LDC，' : '押金通过 LINUX DO Credit 支付，'}{data.stake_period_days} 天后自动原路退回。期间如果有领了 48
               小时还没补的接力码，要补上后才退。
             </DialogDescription>
           </DialogHeader>
@@ -275,7 +276,7 @@ export function TrustPage({ user, version }: { user: User | null; version: numbe
           </div>
           <DialogFooter>
             <Button disabled={busy} onClick={stake}>
-              去付款
+              {user.linuxdo_id < 0 ? '模拟付款' : '去付款'}
             </Button>
           </DialogFooter>
         </DialogContent>

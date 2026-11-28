@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto'
 import type { AppEnv, Env } from './index'
 import { ldcDistribute } from './ldc'
 import { pageOf, paged } from './paging'
+import { isTestPayment } from './test-payments'
 
 const now = () => Date.now()
 const DAY = 24 * 60 * 60 * 1000
@@ -291,6 +292,8 @@ export function mountCommunity(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
     const user = c.get('user')
     if (!user) return fail(c, 401, 'login_required', '请先登录')
     const b = await c.req.json<{ target?: unknown; claim_id?: unknown; amount?: unknown }>().catch(() => null)
+    const simulated = isTestPayment(c.env, user)
+    if (user.linuxdo_id < 0 && !simulated) return fail(c, 403, 'test_account', '测试账号的模拟付款已关闭')
     const target = b?.target === 'sharer' ? 'sharer' : b?.target === 'platform' ? 'platform' : null
     if (!target) return fail(c, 400, 'bad_target', '要选打赏给贡献者还是服务商')
     const db = c.env.DB
@@ -310,6 +313,7 @@ export function mountCommunity(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
       if (cl.linuxdo_id <= 0) return fail(c, 409, 'not_ldc_user', '这位分享者不是 LinuxDO 账号，收不了 LDC')
       const url = await contributorTipUrl(db, user.id, claimId)
       if (!url) return fail(c, 409, 'tips_disabled', '这位贡献者尚未开启接受打赏')
+      if (simulated) return c.json({ id: `simulated-tip-${crypto.randomUUID()}`, url: null, simulated: true })
       return c.json({ url, id: `direct-tip-${claimId}`, direct: true })
     }
 
@@ -317,6 +321,7 @@ export function mountCommunity(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
     if (amount === null) return fail(c, 400, 'bad_amount', '金额要是数字，最多两位小数')
     if (amount < TIP_MIN_CENTS) return fail(c, 400, 'too_small', `打赏不能少于 ${cents(TIP_MIN_CENTS)} LDC`)
     if (amount > TIP_MAX_CENTS) return fail(c, 400, 'too_large', `单次打赏最多 ${cents(TIP_MAX_CENTS)} LDC`)
+    if (simulated) return c.json({ id: `simulated-tip-${crypto.randomUUID()}`, url: null, amount_cents: amount, simulated: true })
     if (!ldcConfigured(c.env)) return fail(c, 409, 'ldc_not_configured', '站点还没接上 LINUX DO Credit，暂时不能打赏')
 
     const t = now()

@@ -34,4 +34,5 @@ jobs:
       - run: npm run test:passkey
       - run: npm run test:format
       - run: npm run test:lanes
+      - run: npm run test:payments
       - run: npm run test:deploy

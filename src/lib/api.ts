@@ -189,6 +189,7 @@ export type Deposit = {
   product_key: string
   product: string
   amount_cents: number
+  simulated: number
   status: DepositStatus
   claim_id: string | null
   /** 1 = 排队押金 */
@@ -438,6 +439,7 @@ export type RelayAlert = {
 /** 押金相关的站内通知。chains_dead = 这个产品的接力链全断了；idle = 押金付了一直没用上（这两种是自动退款）；
  *  late_paid = 付了钱但当时没记上，已补记；paid_mismatch = LDC 实收金额和单子对不上，等管理员核对 */
 export type RelayNotice = {
+  simulated: number
   id: string
   kind: 'chains_dead' | 'idle' | 'late_paid' | 'paid_mismatch' | string
   amount_cents: number
@@ -592,7 +594,7 @@ export const api = {
     request<{ codes: SharedCode[]; claimers: Claimer[]; summary: SharedSummary; payouts: MyPayout[] }>('/my/shared'),
   myClaimed: () => request<{ claims: Claim[] }>('/my/claimed'),
   payDeposit: (product_key: string, queue = false) =>
-    post<{ url: string; id: string; amount_cents: number; queued: boolean }>(
+    post<{ url: string | null; id: string; amount_cents: number; queued: boolean; simulated?: boolean }>(
       `/products/${encodeURIComponent(product_key)}/deposit`,
       queue ? { queue: true } : undefined,
     ),

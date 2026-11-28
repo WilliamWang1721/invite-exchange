@@ -111,9 +111,10 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
     try {
       const r = await api.payDeposit(depositFor.key)
       await goPay(r)
-      if (MAPP) {
+      if (MAPP || r.simulated) {
         setPaying(false)
         setDepositFor(null)
+        if (r.simulated) onChanged()
       }
     } catch (e) {
       setPaying(false)
@@ -133,9 +134,10 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
     try {
       const r = await api.payDeposit(queueFor.key, true)
       await goPay(r)
-      if (MAPP) {
+      if (MAPP || r.simulated) {
         setPaying(false)
         setQueueFor(null)
+        if (r.simulated) onChanged()
       }
     } catch (e) {
       setPaying(false)
@@ -418,7 +420,7 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
           <DialogHeader>
             <DialogTitle>领 {depositFor?.name} 要先付押金</DialogTitle>
             <DialogDescription>
-              这是接力产品：领码前通过 LINUX DO Credit 付 {ldc(depositFor?.deposit_cents)} LDC 押金。
+              {user && user.linuxdo_id < 0 ? '测试账号使用模拟付款，领码前模拟付' : '这是接力产品：领码前通过 LINUX DO Credit 付'} {ldc(depositFor?.deposit_cents)} LDC 押金。
             </DialogDescription>
           </DialogHeader>
           <ol className="flex list-decimal flex-col gap-1 pl-5 text-sm text-muted-foreground">
@@ -434,7 +436,7 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
               先不领
             </Button>
             <Button onClick={doPay} disabled={paying}>
-              {paying ? '正在打开付款页…' : `去付 ${ldc(depositFor?.deposit_cents)} LDC`}
+              {paying ? '正在付款…' : `${user && user.linuxdo_id < 0 ? '模拟付' : '去付'} ${ldc(depositFor?.deposit_cents)} LDC`}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -470,14 +472,14 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
             </Button>
             <Button onClick={doQueue} disabled={paying}>
               <BellRing />
-              {paying ? '正在打开付款页…' : `付 ${ldc(queueFor?.queue_deposit_cents)} LDC 排队`}
+              {paying ? '正在付款…' : `${user && user.linuxdo_id < 0 ? '模拟付' : '付'} ${ldc(queueFor?.queue_deposit_cents)} LDC 排队`}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
       <ChainDialog product={chainFor} onClose={() => setChainFor(null)} />
-      <TipDialog open={!!tipFor} claim={tipFor} loggedIn={Boolean(user)} onClose={() => setTipFor(null)} />
+      <TipDialog open={!!tipFor} claim={tipFor} loggedIn={Boolean(user)} testAccount={Boolean(user && user.linuxdo_id < 0)} onClose={() => setTipFor(null)} />
       <RequestProductDialog open={requesting} initialName={query.trim()} onClose={() => setRequesting(false)} />
     </div>
   )

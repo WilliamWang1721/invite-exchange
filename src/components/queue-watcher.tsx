@@ -175,7 +175,7 @@ export function QueueWatcher({
         const freshNotices = (r.notices ?? []).filter((n) => !seen.has(`notice:${n.id}`))
         if (freshNotices.length) {
           markSeen(user.id, freshNotices.map((n) => `notice:${n.id}`))
-          for (const n of freshNotices) notify(`押金自动退回：${n.product}`, `${ldc(n.amount_cents)} LDC 原路退回你的 LINUX DO Credit 账户`)
+          for (const n of freshNotices) notify(`押金自动退回：${n.product}`, n.simulated ? '模拟押金已退回，未发生真实 LDC 退款' : `${ldc(n.amount_cents)} LDC 原路退回你的 LINUX DO Credit 账户`)
           onServedRef.current()
         }
         setNotices(r.notices ?? [])
@@ -338,7 +338,7 @@ export function QueueWatcher({
               <dt className="text-muted-foreground">退多少</dt>
               <dd className="font-medium">{ldc(notice.amount_cents)} LDC（押金全额）</dd>
               <dt className="text-muted-foreground">退到哪</dt>
-              <dd>原路退回你付押金时用的 LINUX DO Credit 账户</dd>
+              <dd>{notice.simulated ? '模拟押金已退回，未发生真实 LDC 退款' : '原路退回你付押金时用的 LINUX DO Credit 账户'}</dd>
               <dt className="text-muted-foreground">进度</dt>
               <dd>{noticeState(notice)}</dd>
             </dl>

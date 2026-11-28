@@ -84,10 +84,14 @@ export async function mappRequest(path: string, init?: RequestInit): Promise<{ s
 
 // ---------- 付款：跳出微应用到网页版付，付完回来自动刷新 ----------
 
-type PayResult = { url?: string | null; pay_on_site?: string; id: string; direct?: boolean }
+type PayResult = { url?: string | null; pay_on_site?: string; id: string; direct?: boolean; simulated?: boolean }
 
 /** 接口回来的付款结果：网页版直接跳 LDC；微应用里打开网页版固定地址，然后等到账 */
 export async function goPay(r: PayResult) {
+  if (r.simulated) {
+    toast.success('模拟付款成功，未发生真实 LDC 转账')
+    return
+  }
   if (!MAPP) {
     if (r.url) window.location.href = r.url
     return

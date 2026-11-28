@@ -326,12 +326,12 @@ export const API_OPS: ApiOp[] = [
     path: '/products/{key}/deposit',
     tag: '押金',
     summary: '为接力产品下押金单',
-    description: '生成 LINUX DO Credit 付款链接，用户自己打开付款，付完后回调确认。queue = true 时是排队押金（正常押金 + 排队加价），只在池子没码且产品开了排队时可用；不排队时池子必须有码。24 小时内最多 10 张没付的单。',
+    description: '生成 LINUX DO Credit 付款链接，用户自己打开付款，付完后回调确认。已开启的测试账号直接模拟付清，返回 simulated: true、url: null，不调用 LDC；模拟状态由后端身份决定，忽略客户端 simulated 参数。queue = true 时是排队押金（正常押金 + 排队加价），只在池子没码且产品开了排队时可用；不排队时池子必须有码。24 小时内最多 10 张没付的单。',
     auth: 'user',
     createsPayment: true,
     params: [PRODUCT_KEY],
     body: [{ name: 'queue', type: 'boolean', description: '是否排队（预约下一个码），默认 false' }],
-    returns: '返回 url（LDC 付款页地址）、id（押金单号）、amount_cents 和 queued。',
+    returns: '返回 url（LDC 付款页地址）、id（押金单号）、amount_cents 和 queued。测试账号返回 simulated: true、url: null，押金已模拟付清。',
   },
 
   // ===== 我的 =====
@@ -350,7 +350,7 @@ export const API_OPS: ApiOp[] = [
     summary: '我的接力押金',
     description: '不含还没付款的单。',
     auth: 'user',
-    returns: '返回 deposits（最多 200 条：id、product_key、product、amount_cents、status、claim_id、queued、relayed、refund_due_at、error、created_at、paid_at、refunded_at、auto_refund）。',
+    returns: '返回 deposits（最多 200 条：id、product_key、product、amount_cents、status、claim_id、queued、simulated（1 为模拟押金）、relayed、refund_due_at、error、created_at、paid_at、refunded_at、auto_refund）。',
   },
   {
     method: 'post',
@@ -425,7 +425,7 @@ export const API_OPS: ApiOp[] = [
     path: '/tips',
     tag: '社区',
     summary: '发起感谢打赏',
-    description: '用户自己打开 LDC 链接付款。贡献者（sharer）须已开启接受打赏，且只能打赏自己有效领取记录的分享者：直接返回贡献者收款链接，金额由其 LDC 收款页决定，不经本站、不建收款单也不确认付款状态。服务商（platform）使用本站商户收款，24 小时内最多 10 张没付的单。',
+    description: '用户自己打开 LDC 链接付款。贡献者（sharer）须已开启接受打赏，且只能打赏自己有效领取记录的分享者：直接返回贡献者收款链接，金额由其 LDC 收款页决定，不经本站、不建收款单也不确认付款状态。服务商（platform）使用本站商户收款，24 小时内最多 10 张没付的单。测试账号只模拟成功，不建收款单、不计收入、不转账。',
     auth: 'user',
     createsPayment: true,
     body: [
@@ -433,7 +433,7 @@ export const API_OPS: ApiOp[] = [
       { name: 'claim_id', type: 'string', description: 'target = sharer 时必填：我的领取记录 id' },
       { name: 'amount', type: 'string', description: 'target = platform 时必填：金额，单位 LDC（不是分），最多两位小数，1–10000；也可以传数字。sharer 不使用此字段' },
     ],
-    returns: '服务商返回 url、id（tip-…）、amount_cents；贡献者返回 url、id（direct-tip-…）、direct: true，不能用此 id 查询付款状态。',
+    returns: '服务商返回 url、id（tip-…）、amount_cents；贡献者返回 url、id（direct-tip-…）、direct: true，不能用此 id 查询付款状态。测试账号返回 simulated: true、url: null、id（simulated-tip-…）。',
   },
   {
     method: 'get',
@@ -468,7 +468,7 @@ export const API_OPS: ApiOp[] = [
     tag: 'Exchange Trust',
     summary: '我的信用分和信用押金',
     auth: 'user',
-    returns: '返回 trust（score、level、name、breakdown、details）、effects（当前等级的影响）、enforced、levels、stake_tiers、stake_period_days、stakes（我的信用押金）和 ldc_configured。',
+    returns: '返回 trust（score、level、name、breakdown、details）、effects（当前等级的影响）、enforced、levels、stake_tiers、stake_period_days、stakes（我的信用押金，simulated = 1 为模拟）和 ldc_configured（测试账号可模拟付款时也为 true）。',
   },
   {
     method: 'get',
@@ -498,11 +498,11 @@ export const API_OPS: ApiOp[] = [
     path: '/trust/stakes',
     tag: 'Exchange Trust',
     summary: '交信用押金（下单）',
-    description: '生成 LINUX DO Credit 付款链接，用户自己打开付款；付款后 5 天自动退回，期间提高信用分。生效中的信用押金合计最多 10000 LDC；测试账号不能交；24 小时内最多 10 张没付的单。',
+    description: '生成 LINUX DO Credit 付款链接，用户自己打开付款；付款后 5 天自动退回，期间提高信用分。已开启的测试账号模拟支付，返回 simulated: true、url: null，退款也不调用 LDC。生效中的信用押金合计最多 10000 LDC；24 小时内最多 10 张没付的单。',
     auth: 'user',
     createsPayment: true,
     body: [{ name: 'amount_cents', type: 'integer', required: true, description: '金额（分），100–1000000，即 1–10000 LDC' }],
-    returns: '返回 url（LDC 付款页地址）、id（stk-…）和 amount_cents。',
+    returns: '返回 url（LDC 付款页地址）、id（stk-…）和 amount_cents。测试账号返回 simulated: true、url: null，信用押金已模拟付清。',
   },
 
   // ===== 管理后台 =====

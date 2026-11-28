@@ -161,7 +161,7 @@ export function MinePage({ user, version, onChanged }: Props) {
     setRefunding(id)
     try {
       await api.refundDeposit(id)
-      toast('押金已原路退回')
+      toast(deposits.find((d) => d.id === id)?.simulated ? '模拟押金已退回，未发生真实退款' : '押金已原路退回')
       onChanged()
     } catch (e) {
       toast.error(e instanceof ApiError ? e.message : '没退成')
@@ -463,7 +463,7 @@ export function MinePage({ user, version, onChanged }: Props) {
                           {d.queued ? <Badge variant="outline">排队</Badge> : null}
                         </div>
                       </TableCell>
-                      <TableCell className="tabular-nums">{ldc(d.amount_cents)} LDC</TableCell>
+                      <TableCell className="tabular-nums">{ldc(d.amount_cents)} LDC{d.simulated ? '（模拟）' : ''}</TableCell>
                       <TableCell>
                         <div className="flex flex-col gap-0.5">
                           <Badge
@@ -558,7 +558,7 @@ export function MinePage({ user, version, onChanged }: Props) {
         </DialogContent>
       </Dialog>
 
-      <TipDialog open={!!tipFor} claim={tipFor} loggedIn={Boolean(user)} onClose={() => setTipFor(null)} />
+      <TipDialog open={!!tipFor} claim={tipFor} loggedIn={Boolean(user)} testAccount={user.linuxdo_id < 0} onClose={() => setTipFor(null)} />
       <ReportDialog
         claimId={reporting?.id ?? null}
         product={reporting?.product}
