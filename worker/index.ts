@@ -15,6 +15,8 @@ import { ldcDistribute, ldcOrderPaid, moneyCents } from './ldc'
 import { handleTipNotify, mountCommunity, runTipForwards } from './community'
 import { mountSearch } from './search'
 import { mountFeedback } from './feedback'
+import { mountUserSupport } from './user-support'
+import { CODE_UNEXPIRED } from './code-expiry'
 import { checkAgainstFormat, formatFromPattern, formatHint, looksLikeUrl, parseFormat, storedFormat } from './code-format'
 import {
   handleStakeNotify, restrictedMessage, settleStake, rewardPctFor, runTrustJobs, scaledLimit, trustAdmin, trustApp, trustDev,
@@ -752,6 +754,7 @@ type ProductRow = {
   code_pattern: string | null
   description: string | null
   active: number
+  allow_code_expiry: number
   share_reward_cents: number | null
   claim_reward_cents: number | null
   relay_required: number
@@ -832,6 +835,7 @@ function compilePattern(p: string | null) {
 }
 
 type ProductInput = {
+  allow_code_expiry?: unknown
   name?: unknown
   mode?: unknown
   max_uses?: unknown
@@ -862,6 +866,9 @@ function checkProduct(b: ProductInput):
     return { error: 'bad_name', message: `产品名需要 1 到 ${LIMITS.productName} 个字` }
   }
   const empty = (v: unknown) => v === null || v === undefined || v === ''
+  if (b.allow_code_expiry !== undefined && ![true, false, 0, 1].includes(b.allow_code_expiry as boolean)) {
+    return { error: 'bad_expiry_setting', message: '有效期开关需要是布尔值' }
+  }
   const mode = b.mode === 'multi' ? 'multi' : b.mode === 'single' || b.mode === undefined ? 'single' : null
   if (!mode) return { error: 'bad_mode', message: '模式只能是一次性码或多人可用码' }
 
@@ -921,6 +928,7 @@ function checkProduct(b: ProductInput):
   return {
     value: {
       name,
+      allow_code_expiry: b.allow_code_expiry === true || b.allow_code_expiry === 1 ? 1 : 0,
       mode,
       max_uses: maxUses,
       max_codes_per_user: perUser,
@@ -957,6 +965,7 @@ const PRODUCTS_TTL_SECONDS = 30
 type PublicProductRow = {
   key: string
   name: string
+  allow_code_expiry: number
   /** 产品开关「未登录不可查看」：1 = 没登录的人只看到名称和说明，不查数据 */
   login_required: number
   mode: Mode
@@ -995,7 +1004,7 @@ async function loadPublicProducts(db: D1Database, anon = false): Promise<PublicP
   const [{ results: rows }, totals, settings] = await Promise.all([
     db
       .prepare(
-        `SELECT p.key, p.name, p.login_required, p.mode, p.max_uses, p.max_codes_per_user, p.description,
+        `SELECT p.key, p.name, p.login_required, p.allow_code_expiry, p.mode, p.max_uses, p.max_codes_per_user, p.description,
                 p.share_reward_cents, p.claim_reward_cents, p.relay_required,
                 p.deposit_cents AS own_deposit_cents, p.min_trust_level AS own_min_trust, p.deposit_tiers,
                 p.code_pattern IS NOT NULL AS has_pattern, p.code_format,
@@ -1005,12 +1014,13 @@ async function loadPublicProducts(db: D1Database, anon = false): Promise<PublicP
                     AND d.chain_broken_at IS NULL)`)} AS waiting_relays,
                 ${stat(`(SELECT COUNT(*) FROM relay_queue_offers o
                   WHERE o.product_key = p.key AND o.status = 'offered'
+                    AND EXISTS (SELECT 1 FROM codes c WHERE c.id = o.code_id AND ${CODE_UNEXPIRED})
                     AND o.expires_at > strftime('%s', 'now') * 1000)`)} AS queue_reserved,
                 ${stat(`(SELECT COUNT(*) FROM relay_deposits q
                   WHERE q.product_key = p.key AND q.queued = 1 AND q.status = 'paid')`)} AS queue_count,
-                ${stat(`(SELECT COUNT(*) FROM codes c WHERE c.product_key = p.key AND c.status = 'available')`)} AS available_codes,
+                ${stat(`(SELECT COUNT(*) FROM codes c WHERE c.product_key = p.key AND c.status = 'available' AND ${CODE_UNEXPIRED})`)} AS available_codes,
                 ${stat(`(SELECT COALESCE(SUM(${REMAINING}), 0) FROM codes c
-                  WHERE c.product_key = p.key AND c.status = 'available')`)} AS available,
+                  WHERE c.product_key = p.key AND c.status = 'available' AND ${CODE_UNEXPIRED})`)} AS available,
                 ${stat(`(SELECT COUNT(*) FROM claims x WHERE x.product_key = p.key)`)} AS claimed,
                 ${stat(`(SELECT MAX(c.created_at) FROM codes c
                   WHERE c.product_key = p.key AND c.status <> 'withdrawn')`, 'NULL')} AS last_shared_at
@@ -1024,7 +1034,7 @@ async function loadPublicProducts(db: D1Database, anon = false): Promise<PublicP
       .prepare(
         // 没登录时全站总数也不算「未登录不可查看」的产品
         `SELECT (SELECT COALESCE(SUM(${REMAINING}), 0) FROM codes c JOIN products p ON p.key = c.product_key
-                  WHERE c.status = 'available' AND p.active = 1${onlyOpen}) AS available,
+                  WHERE c.status = 'available' AND ${CODE_UNEXPIRED} AND p.active = 1${onlyOpen}) AS available,
                 ${
                   anon
                     ? `(SELECT COUNT(*) FROM claims x JOIN products p ON p.key = x.product_key WHERE p.login_required = 0)`
@@ -1089,8 +1099,8 @@ app.get('/products', async (c) => {
       db
         .prepare(
           `SELECT c.product_key,
-                  COALESCE(SUM(CASE WHEN c.status = 'available' THEN ${REMAINING} END), 0) AS mine_available,
-                  SUM(c.status <> 'withdrawn') AS mine_codes
+                  COALESCE(SUM(CASE WHEN c.status = 'available' AND ${CODE_UNEXPIRED} THEN ${REMAINING} END), 0) AS mine_available,
+                  SUM(c.status <> 'withdrawn' AND ${CODE_UNEXPIRED}) AS mine_codes
              FROM codes c WHERE c.sharer_id = ? GROUP BY c.product_key`,
         )
         .bind(user.id)
@@ -1206,7 +1216,7 @@ app.get('/products/:key/chains', async (c) => {
   const [{ results: codes }, { results: claims }, { results: deps }] = await Promise.all([
     db
       .prepare(
-        `SELECT c.id, c.sharer_id, c.status, ${REMAINING} AS remaining, c.created_at
+        `SELECT c.id, c.sharer_id, c.status, CASE WHEN ${CODE_UNEXPIRED} THEN ${REMAINING} ELSE 0 END AS remaining, c.created_at
            FROM codes c WHERE c.product_key = ? ORDER BY c.created_at`,
       )
       .bind(key)
@@ -1374,12 +1384,18 @@ app.post('/codes', async (c) => {
   const user = requireUser(c)
   if (!user) return fail(c, 401, 'login_required', '请先登录')
   const body = await c.req
-    .json<{ product_key?: string; codes?: string; note?: string; uses?: unknown }>()
+    .json<{ product_key?: string; codes?: string; note?: string; uses?: unknown; expires_at?: unknown }>()
     .catch(() => null)
   const product = await c.env.DB.prepare('SELECT * FROM products WHERE key = ? AND active = 1')
     .bind(body?.product_key ?? '')
     .first<ProductRow>()
   if (!product) return fail(c, 404, 'no_product', '请选择一个广场上已有的产品')
+  const expiry = body?.expires_at
+  const expiresAt = expiry === undefined || expiry === null ? null : expiry
+  if (expiresAt !== null && !product.allow_code_expiry) return fail(c, 400, 'expiry_disabled', '这个产品未开放邀请码有效期')
+  if (expiresAt !== null && (typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt) || expiresAt <= now() || expiresAt > 8640000000000000)) {
+    return fail(c, 400, 'bad_expiry', '有效期需要是将来的有效时间')
+  }
 
   const note = (body?.note ?? '').trim().slice(0, LIMITS.note) || null
   const codes = [
@@ -1416,7 +1432,7 @@ app.post('/codes', async (c) => {
   }
 
   const mine = await c.env.DB.prepare(
-    "SELECT COUNT(*) AS n FROM codes WHERE sharer_id = ? AND product_key = ? AND status <> 'withdrawn'",
+    `SELECT COUNT(*) AS n FROM codes c WHERE c.sharer_id = ? AND c.product_key = ? AND c.status <> 'withdrawn' AND ${CODE_UNEXPIRED}`,
   )
     .bind(user.id, product.key)
     .first<{ n: number }>()
@@ -1476,9 +1492,9 @@ app.post('/codes', async (c) => {
   const res = !fresh.length ? [] : await c.env.DB.batch(
     fresh.map((i) =>
       c.env.DB.prepare(
-        `INSERT OR IGNORE INTO codes (id, sharer_id, product_key, code, note, status, created_at, max_uses, code_hash)
-         VALUES (?, ?, ?, ?, ?, 'available', ?, ?, ?)`,
-      ).bind(ids[i], user.id, product.key, codes[i], note, t, uses, hashes[i]),
+        `INSERT OR IGNORE INTO codes (id, sharer_id, product_key, code, note, status, created_at, max_uses, code_hash, expires_at)
+         VALUES (?, ?, ?, ?, ?, 'available', ?, ?, ?, ?)`,
+      ).bind(ids[i], user.id, product.key, codes[i], note, t, uses, hashes[i], expiresAt),
     ),
   )
   // 每条语句只插一行：按「插进去了没有」数（meta.changes 会把站内搜索索引触发器改的行也算进去）
@@ -1489,7 +1505,8 @@ app.post('/codes', async (c) => {
   if (firstNew) {
     const r = await c.env.DB.prepare(
       `UPDATE relay_deposits SET relay_code_id = ?, chain_broken_at = NULL, updated_at = ?
-        WHERE user_id = ? AND product_key = ? AND status = 'used' AND relay_code_id IS NULL`,
+        WHERE user_id = ? AND product_key = ? AND status = 'used'
+          AND (relay_code_id IS NULL OR relay_code_id IN (SELECT c.id FROM codes c WHERE NOT ${CODE_UNEXPIRED}))`,
     )
       .bind(firstNew, t, user.id, product.key)
       .run()
@@ -1526,14 +1543,15 @@ app.patch('/codes/:id', async (c) => {
   if (!user) return fail(c, 401, 'login_required', '请先登录')
   const body = await c.req.json<{ remaining?: unknown }>().catch(() => null)
   const row = await c.env.DB.prepare(
-    `SELECT c.id, p.mode, p.max_uses AS product_max,
+    `SELECT c.id, c.expires_at, p.mode, p.max_uses AS product_max,
             (SELECT COUNT(*) FROM claims x WHERE x.code_id = c.id) AS used
        FROM codes c JOIN products p ON p.key = c.product_key
       WHERE c.id = ? AND c.sharer_id = ? AND c.status <> 'withdrawn'`,
   )
     .bind(c.req.param('id'), user.id)
-    .first<{ id: string; mode: Mode; product_max: number; used: number }>()
+    .first<{ id: string; expires_at: number | null; mode: Mode; product_max: number; used: number }>()
   if (!row) return fail(c, 404, 'not_found', '没有这个码')
+  if (row.expires_at !== null && row.expires_at <= now()) return fail(c, 409, 'code_expired', '这个邀请码已过期，请分享一个新码')
   if (row.mode !== 'multi') return fail(c, 400, 'not_multi', '一次性码没有剩余次数可改')
   const cap = Math.max(0, row.product_max - row.used)
   const remaining = intIn(body?.remaining, 0, cap)
@@ -1812,7 +1830,7 @@ app.post('/products/:key/deposit', async (c) => {
   }
   const pool = await db
     .prepare(
-      `SELECT 1 FROM codes c WHERE c.product_key = ? AND c.status = 'available' AND c.sharer_id <> ? AND ${FREE_USES} > 0 LIMIT 1`,
+      `SELECT 1 FROM codes c WHERE c.product_key = ? AND c.status = 'available' AND ${CODE_UNEXPIRED} AND c.sharer_id <> ? AND ${FREE_USES} > 0 LIMIT 1`,
     )
     .bind(key, user.id)
     .first()
@@ -2129,7 +2147,7 @@ app.get('/my/queue', async (c) => {
     .all()
   const { results: served } = await db
     .prepare(
-      `SELECT d.id, x.id AS claim_id, p.name AS product, x.code, x.claimed_at, x.redeem_by
+      `SELECT d.id, x.id AS claim_id, p.name AS product, x.code, x.claimed_at, x.redeem_by, x.expires_at
          FROM relay_deposits d JOIN claims x ON x.id = d.claim_id JOIN products p ON p.key = d.product_key
         WHERE d.user_id = ? AND d.queued = 1 AND x.void_at IS NULL AND x.claimed_at > ?
         ORDER BY x.claimed_at DESC LIMIT 20`,
@@ -2184,7 +2202,7 @@ app.post('/deposits/:id/refund', async (c) => {
 
 // ---------- 发码（现领和排队共用） ----------
 
-type Granted = { id: string; code_id: string; code: string; claimed_at: number; redeem_by: number | null }
+type Granted = { id: string; code_id: string; code: string; claimed_at: number; redeem_by: number | null; expires_at: number | null }
 type WaitUntil = ((p: Promise<unknown>) => void) | undefined
 
 function waitUntilOf(c: { executionCtx: { waitUntil(p: Promise<unknown>): void } }): WaitUntil {
@@ -2213,11 +2231,13 @@ async function grantCode(
   // 挑码时优先给被领得最少的分享者，同样少的随机挑，让每个分享者都能轮到。
   // 码用满时由触发器在同一条语句里标记为 claimed，D1 串行执行写操作，不会超发。
   const row = await env.DB.prepare(
-    `INSERT INTO claims (id, code_id, product_key, sharer_id, user_id, code, claimed_at, redeem_by)
+    `INSERT INTO claims (id, code_id, product_key, sharer_id, user_id, code, claimed_at, redeem_by, expires_at)
      SELECT ?1, c.id, c.product_key, c.sharer_id, ?2, c.code, ?3,
-            CASE WHEN COALESCE(p.redeem_window_minutes, ?9) > 0 THEN ?3 + (COALESCE(p.redeem_window_minutes, ?9) + ?10) * 60000 END
+            CASE WHEN COALESCE(p.redeem_window_minutes, ?9) > 0
+                 THEN MIN(?3 + (COALESCE(p.redeem_window_minutes, ?9) + ?10) * 60000, COALESCE(c.expires_at, 8640000000000000))
+                 ELSE c.expires_at END, c.expires_at
        FROM codes c JOIN products p ON p.key = c.product_key
-      WHERE c.product_key = ?4 AND c.status = 'available' AND c.sharer_id <> ?2 AND p.active = 1
+      WHERE c.product_key = ?4 AND c.status = 'available' AND ${CODE_UNEXPIRED} AND c.sharer_id <> ?2 AND p.active = 1
         AND ${REMAINING} - (SELECT COUNT(*) FROM relay_queue_offers o
                              WHERE o.code_id = c.id AND o.status = 'offered' AND o.expires_at > ?3
                                AND o.deposit_id IS NOT ?7) > 0
@@ -2228,7 +2248,7 @@ async function grantCode(
       ORDER BY (SELECT COUNT(*) FROM claims s WHERE s.sharer_id = c.sharer_id AND s.product_key = c.product_key),
                random()
       LIMIT 1
-     RETURNING id, code_id, code, claimed_at, redeem_by`,
+     RETURNING id, code_id, code, claimed_at, redeem_by, expires_at`,
   )
     .bind(
       crypto.randomUUID(),
@@ -2250,7 +2270,7 @@ async function grantCode(
   if (depositId) {
     // 押金绑到这次领取；如果手上已经有这个产品还在池子里的码，直接算放回了
     const own = await env.DB.prepare(
-      `SELECT c.id FROM codes c WHERE c.sharer_id = ? AND c.product_key = ? AND c.status = 'available'
+      `SELECT c.id FROM codes c WHERE c.sharer_id = ? AND c.product_key = ? AND c.status = 'available' AND ${CODE_UNEXPIRED}
           AND NOT EXISTS (SELECT 1 FROM relay_deposits d WHERE d.relay_code_id = c.id) LIMIT 1`,
     )
       .bind(userId, key)
@@ -2356,7 +2376,7 @@ async function queueWeights(db: D1Database) {
 async function relayChainCount(db: D1Database, key: string) {
   const r = await db
     .prepare(
-      `SELECT (SELECT COUNT(*) FROM codes c WHERE c.product_key = ?1 AND c.status = 'available') +
+      `SELECT (SELECT COUNT(*) FROM codes c WHERE c.product_key = ?1 AND c.status = 'available' AND ${CODE_UNEXPIRED}) +
               (SELECT COUNT(*) FROM relay_deposits d
                 WHERE d.product_key = ?1 AND d.status = 'used' AND d.relay_code_id IS NULL
                   AND d.chain_broken_at IS NULL) AS n`,
@@ -2410,6 +2430,14 @@ async function cancelOffers(env: Env, by: 'deposit' | 'code', id: string, waitUn
 
 // 排到了却超时没领：码转给下一位。第 1 次排回队尾，第 2 次移出队列（押金还是「已付」，可以现领或自己退）。
 async function expireOffers(env: Env, key: string | null, at: number) {
+  // 邀请码自身到期不算用户漏领；先取消留码并归还轮次，保留原排队顺序。
+  const { results: canceled } = await env.DB.prepare(`UPDATE relay_queue_offers SET status = 'canceled', updated_at = ?1
+    WHERE status = 'offered' AND (?2 IS NULL OR product_key = ?2)
+      AND code_id IN (SELECT id FROM codes WHERE expires_at IS NOT NULL AND expires_at <= ?1)
+    RETURNING product_key, credit_cost`).bind(at, key).all<{ product_key: string; credit_cost: number }>()
+  for (const o of canceled) {
+    await env.DB.prepare('UPDATE products SET queue_slot = queue_slot + ? WHERE key = ?').bind(o.credit_cost, o.product_key).run()
+  }
   const { results } = await env.DB.prepare(
     `UPDATE relay_queue_offers SET status = 'expired', updated_at = ?1
       WHERE status = 'offered' AND expires_at <= ?1 AND (?2 IS NULL OR product_key = ?2)
@@ -2475,7 +2503,7 @@ async function serveQueueNow(env: Env, key: string, at: number) {
       `SELECT p.queue_slot,
               MAX(COALESCE((SELECT MAX(x.claimed_at) FROM claims x WHERE x.product_key = p.key), 0),
                   COALESCE((SELECT MIN(c.created_at) FROM codes c
-                             WHERE c.product_key = p.key AND c.status = 'available' AND ${FREE_USES} > 0), 0)) AS since
+                             WHERE c.product_key = p.key AND c.status = 'available' AND ${CODE_UNEXPIRED} AND ${FREE_USES} > 0), 0)) AS since
          FROM products p WHERE p.key = ? AND p.active = 1`,
     )
       .bind(key)
@@ -2502,9 +2530,10 @@ async function serveQueueNow(env: Env, key: string, at: number) {
       // 一条语句挑码并留下：和现领用同样的挑法（不能是自己的、没领过的、被领得少的分享者优先）
       const offer = await env.DB.prepare(
         `INSERT INTO relay_queue_offers (id, product_key, deposit_id, user_id, code_id, status, credit_cost, offered_at, expires_at, updated_at)
-         SELECT ?1, c.product_key, ?2, ?3, c.id, 'offered', ?4, ?5, ?6, ?5
+         SELECT ?1, c.product_key, ?2, ?3, c.id, 'offered', ?4, ?5, MIN(?6, COALESCE(c.expires_at, ?6)), ?5
            FROM codes c JOIN products p ON p.key = c.product_key
-          WHERE c.product_key = ?7 AND c.status = 'available' AND c.sharer_id <> ?3 AND p.active = 1
+          WHERE c.product_key = ?7 AND c.status = 'available' AND ${CODE_UNEXPIRED}
+            AND (c.expires_at IS NULL OR c.expires_at > ?5) AND c.sharer_id <> ?3 AND p.active = 1
             AND ${REMAINING} - (SELECT COUNT(*) FROM relay_queue_offers o
                                  WHERE o.code_id = c.id AND o.status = 'offered' AND o.expires_at > ?5) > 0
             AND NOT EXISTS (SELECT 1 FROM claims v WHERE v.user_id = ?3 AND v.code_id = c.id)
@@ -2573,7 +2602,9 @@ export async function runRelayHousekeeping(env: Env, at = now()) {
 
   const { results: broken } = await env.DB.prepare(
     `UPDATE relay_deposits SET chain_broken_at = ?1
-      WHERE status = 'used' AND relay_code_id IS NULL AND chain_broken_at IS NULL AND updated_at <= ?2
+      WHERE status = 'used' AND chain_broken_at IS NULL AND
+        ((relay_code_id IS NULL AND updated_at <= ?2) OR relay_code_id IN
+          (SELECT id FROM codes WHERE expires_at IS NOT NULL AND expires_at <= ?1))
      RETURNING id, product_key, user_id`,
   )
     .bind(at, at - qs.relay_return_hours * 3600_000)
@@ -2585,7 +2616,7 @@ export async function runRelayHousekeeping(env: Env, at = now()) {
       'chain_broken',
       b.id,
       b.product_key,
-      `${u?.username ?? '某用户'} 领了接力码超过 ${qs.relay_return_hours} 小时没放回自己的码，这条链算断了（押金未退，可在押金页没收）`,
+      `${u?.username ?? '某用户'} 未在时限内放回接力码，或放回的码已经过期，这条链算断了（押金未退，请核对补码记录）`,
       at,
     )
   }
@@ -2786,7 +2817,7 @@ app.post('/queue-offers/:id/claim', async (c) => {
   dropProductsCache(c)
   const qs = await getQueueSettings(c.env.DB)
   const info = await c.env.DB.prepare(
-    `SELECT c.note, p.name AS product, p.mode, u.username AS sharer_username,
+    `SELECT c.note, c.expires_at, p.name AS product, p.mode, u.username AS sharer_username,
             COALESCE(pr.accept_tips, 0) AS sharer_accepts_tips
        FROM codes c JOIN products p ON p.key = c.product_key JOIN users u ON u.id = c.sharer_id
        LEFT JOIN user_prefs pr ON pr.user_id = u.id AND u.linuxdo_id > 0
@@ -2862,7 +2893,7 @@ app.post('/claim', async (c) => {
       .run()
     await serveQueue(c.env, key, waitUntilOf(c))
     const info = await c.env.DB.prepare(
-      `SELECT c.note, p.name AS product, p.mode, c.max_uses AS code_uses, u.username AS sharer_username,
+      `SELECT c.note, c.expires_at, p.name AS product, p.mode, c.max_uses AS code_uses, u.username AS sharer_username,
               COALESCE(pr.accept_tips, 0) AS sharer_accepts_tips
          FROM codes c JOIN products p ON p.key = c.product_key JOIN users u ON u.id = c.sharer_id
          LEFT JOIN user_prefs pr ON pr.user_id = u.id AND u.linuxdo_id > 0
@@ -2877,6 +2908,7 @@ app.post('/claim', async (c) => {
         claimed_at: row.claimed_at,
         // 建议在这个时间前完成兑换（只提醒，不强制）；null = 不提醒
         redeem_by: row.redeem_by,
+        expires_at: row.expires_at,
         ...info,
         deposit_cents: deposit ? deposit.amount_cents : null,
       },
@@ -2899,7 +2931,7 @@ app.post('/claim', async (c) => {
     return fail(c, 429, 'claim_limit', `24 小时内最多领 ${maxClaims} 个`)
   }
   const onlyMine = await c.env.DB.prepare(
-    "SELECT 1 FROM codes WHERE product_key = ? AND status = 'available' AND sharer_id = ?",
+    `SELECT 1 FROM codes c WHERE c.product_key = ? AND c.status = 'available' AND ${CODE_UNEXPIRED} AND c.sharer_id = ?`,
   )
     .bind(key, user.id)
     .first()
@@ -3138,8 +3170,8 @@ app.delete('/product-requests/:id', async (c) => {
 
 // ---------- 我的 ----------
 
-const CODE_COLUMNS = `c.id, c.product_key, p.name AS product, p.mode, c.code, c.note, c.status, c.created_at,
-            c.max_uses, p.max_uses AS product_max_uses,
+const CODE_COLUMNS = `c.id, c.product_key, p.name AS product, p.mode, c.code, c.note, c.status, c.created_at, NOT ${CODE_UNEXPIRED} AS expired,
+            c.max_uses, c.expires_at, p.max_uses AS product_max_uses,
             (SELECT COUNT(*) FROM claims x WHERE x.code_id = c.id) AS used,
             (SELECT COUNT(*) FROM claims x WHERE x.code_id = c.id AND x.thanked_at IS NOT NULL) AS thanks,
             (SELECT COUNT(*) FROM reports r WHERE r.code_id = c.id AND r.status = 'open') AS reports_open`
@@ -3167,7 +3199,7 @@ app.get('/my/shared', async (c) => {
     .all()
   const summary = await c.env.DB.prepare(
     `SELECT (SELECT COALESCE(SUM(${REMAINING}), 0) FROM codes c
-              WHERE c.sharer_id = ?1 AND c.status = 'available') AS available,
+              WHERE c.sharer_id = ?1 AND c.status = 'available' AND ${CODE_UNEXPIRED}) AS available,
             (SELECT COUNT(*) FROM claims WHERE sharer_id = ?1) AS claimed,
             (SELECT COUNT(*) FROM claims WHERE sharer_id = ?1 AND thanked_at IS NOT NULL) AS thanks,
             (SELECT COALESCE(SUM(amount_cents), 0) FROM payouts WHERE sharer_id = ?1 AND status = 'sent') AS rewarded_cents,
@@ -3192,7 +3224,7 @@ app.get('/my/claimed', async (c) => {
   const user = requireUser(c)
   if (!user) return fail(c, 401, 'login_required', '请先登录')
   const { results } = await c.env.DB.prepare(
-    `SELECT x.id, x.product_key, p.name AS product, p.mode, x.code, c.note, x.claimed_at, x.redeem_by, x.thanked_at, x.void_at,
+    `SELECT x.id, x.product_key, p.name AS product, p.mode, x.code, c.note, x.claimed_at, x.expires_at, x.redeem_by, x.thanked_at, x.void_at,
             u.username AS sharer_username, u.avatar_url AS sharer_avatar,
             COALESCE(pr.accept_tips, 0) AS sharer_accepts_tips,
             r.status AS report_status, r.self_return AS self_returned,
@@ -3286,10 +3318,10 @@ admin.get('/products', async (c) => {
     `SELECT p.key, p.name, p.mode, p.max_uses, p.max_codes_per_user, p.code_pattern, p.description,
             p.active, p.created_at, p.share_reward_cents, p.claim_reward_cents, p.relay_required,
             p.deposit_cents, p.min_trust_level, p.deposit_tiers, p.redeem_window_minutes, p.code_format,
-            p.login_required,
+            p.login_required, p.allow_code_expiry,
             (SELECT COUNT(*) FROM codes c WHERE c.product_key = p.key AND c.status <> 'withdrawn') AS codes,
             (SELECT COALESCE(SUM(${REMAINING}), 0) FROM codes c
-              WHERE c.product_key = p.key AND c.status = 'available') AS available,
+              WHERE c.product_key = p.key AND c.status = 'available' AND ${CODE_UNEXPIRED}) AS available,
             (SELECT COUNT(*) FROM claims x WHERE x.product_key = p.key) AS claimed,
             (SELECT COUNT(DISTINCT c.sharer_id) FROM codes c
               WHERE c.product_key = p.key AND c.status <> 'withdrawn') AS sharers
@@ -3322,8 +3354,8 @@ admin.post('/products', async (c) => {
     `INSERT OR IGNORE INTO products
        (key, name, created_by, created_at, updated_at, mode, max_uses, max_codes_per_user, code_pattern, description,
         share_reward_cents, claim_reward_cents, relay_required, deposit_cents, min_trust_level, deposit_tiers,
-        redeem_window_minutes, code_format, active)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+        redeem_window_minutes, code_format, allow_code_expiry, active)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
   )
     .bind(
       key,
@@ -3344,6 +3376,7 @@ admin.post('/products', async (c) => {
       v.deposit_tiers,
       v.redeem_window_minutes,
       v.code_format,
+      v.allow_code_expiry,
     )
     .run()
   if (!r.meta.changes) return fail(c, 409, 'exists', `已经有 ${v.name} 这个产品了`)
@@ -3378,7 +3411,7 @@ admin.patch('/products/:key', async (c) => {
   await c.env.DB.prepare(
     `UPDATE products SET name = ?, mode = ?, max_uses = ?, max_codes_per_user = ?, code_pattern = ?,
             description = ?, share_reward_cents = ?, claim_reward_cents = ?, relay_required = ?, deposit_cents = ?,
-            min_trust_level = ?, deposit_tiers = ?, redeem_window_minutes = ?, code_format = ?, active = ?,
+            min_trust_level = ?, deposit_tiers = ?, redeem_window_minutes = ?, code_format = ?, allow_code_expiry = ?, active = ?,
             login_required = ?, updated_at = ?
       WHERE key = ?`,
   )
@@ -3397,6 +3430,7 @@ admin.patch('/products/:key', async (c) => {
       v.deposit_tiers,
       v.redeem_window_minutes,
       v.code_format,
+      v.allow_code_expiry,
       active,
       loginRequired,
       now(),
@@ -3682,10 +3716,10 @@ admin.get('/users', async (c) => {
               WHERE y.sharer_id = u.id AND y.status = 'sent') AS sent_cents
        FROM users u
       WHERE ?1 = '' OR u.username LIKE ?1 ESCAPE '\\' OR u.name LIKE ?1 ESCAPE '\\'
-      ORDER BY u.last_login_at DESC, u.id
+      ORDER BY lower(u.username) = lower(?4) DESC, u.last_login_at DESC, u.id
       LIMIT ?2 OFFSET ?3`,
   )
-    .bind(like, page.limit + 1, page.offset)
+    .bind(like, page.limit + 1, page.offset, q)
     .all<{ username: string; linuxdo_id: number }>()
   const { rows, has_more, next_offset } = paged(results, page)
   return c.json({
@@ -3761,8 +3795,8 @@ admin.post('/product-requests/:id/approve', async (c) => {
         `INSERT INTO products
            (key, name, created_by, created_at, updated_at, mode, max_uses, max_codes_per_user, code_pattern, description,
             share_reward_cents, claim_reward_cents, relay_required, deposit_cents, min_trust_level, deposit_tiers,
-            redeem_window_minutes, code_format, active)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+            redeem_window_minutes, code_format, allow_code_expiry, active)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
       ).bind(
         key,
         v.name,
@@ -3782,6 +3816,7 @@ admin.post('/product-requests/:id/approve', async (c) => {
         v.deposit_tiers,
         v.redeem_window_minutes,
         v.code_format,
+        v.allow_code_expiry,
       )
   const note = typeof body.admin_note === 'string' ? body.admin_note.trim().slice(0, LIMITS.adminNote) || null : null
   await c.env.DB.batch([
@@ -4040,6 +4075,7 @@ admin.route('/trust', trustAdmin)
 mountCommunity(app, admin)
 mountSearch(app, admin)
 mountFeedback(app, admin)
+mountUserSupport(admin)
 // 个人 API 令牌和 /api/v1 文档（worker/api-tokens.ts）
 mountApiTokens(app)
 mountMappRoutes(app)

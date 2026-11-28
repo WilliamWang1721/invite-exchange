@@ -22,7 +22,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
 import { CopyButton } from '@/components/copy-button'
-import { RedeemCountdown } from '@/components/redeem-countdown'
+import { CodeExpiry, RedeemCountdown } from '@/components/redeem-countdown'
 import { ReportDialog } from '@/components/report-dialog'
 import { TipDialog, type TipClaim } from '@/components/tip-dialog'
 import { TipSettings } from '@/components/tip-settings'
@@ -238,9 +238,9 @@ export function MinePage({ user, version, onChanged }: Props) {
                             {c.reports_open ? <Badge variant="destructive">有人反馈无效</Badge> : null}
                           </div>
                         </TableCell>
-                        <TableCell className="max-w-40 truncate font-mono text-xs">{c.code}</TableCell>
+                        <TableCell className="max-w-40"><div className="truncate font-mono text-xs">{c.code}</div><CodeExpiry at={c.expires_at} /></TableCell>
                         <TableCell>
-                          {c.mode === 'multi' || c.max_uses > 1 ? (
+                          {c.expired ? <Badge variant="secondary">已过期</Badge> : c.mode === 'multi' || c.max_uses > 1 ? (
                             <Badge variant={left > 0 ? 'outline' : 'secondary'}>
                               {left > 0 ? `剩 ${left} 次` : '已用完'} · 已用 {c.used}
                             </Badge>
@@ -254,7 +254,7 @@ export function MinePage({ user, version, onChanged }: Props) {
                           <People list={byCode(c.id)} />
                         </TableCell>
                         <TableCell className="text-right whitespace-nowrap">
-                          {c.mode === 'multi' ? (
+                          {c.mode === 'multi' && !c.expired ? (
                             <Button variant="ghost" size="sm" onClick={() => openEdit(c)}>
                               改次数
                             </Button>
@@ -336,6 +336,7 @@ export function MinePage({ user, version, onChanged }: Props) {
                           来自 {c.sharer_username} · {timeAgo(c.claimed_at)}
                         </span>
                         <ReportBadge claim={c} />
+                        <CodeExpiry at={c.expires_at} />
                         {c.redeem_by && !c.void_at ? (
                           <RedeemCountdown by={c.redeem_by} />
                         ) : null}

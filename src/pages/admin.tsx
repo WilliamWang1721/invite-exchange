@@ -56,6 +56,7 @@ import {
 } from '@/lib/api'
 import { AdminTipsPanel } from '@/components/admin-tips-panel'
 import { AdminFeedbackPanel } from '@/components/admin-feedback-panel'
+import { UserSupportPanel } from '@/components/user-support-panel'
 import { LoadMore } from '@/components/load-more'
 import { usePaged } from '@/lib/use-paged'
 
@@ -72,7 +73,7 @@ const sentToast = (r: { sent: number; failed: number; waiting: number }) => {
 }
 
 const TAB_KEY = 'admin_tab'
-const TABS = ['reports', 'feedback', 'products', 'codes', 'users', 'ldc', 'relay', 'tips', 'trust', 'credentials'] as const
+const TABS = ['support', 'reports', 'feedback', 'products', 'codes', 'users', 'ldc', 'relay', 'tips', 'trust', 'credentials'] as const
 type AdminTab = (typeof TABS)[number]
 
 const savedTab = (): AdminTab | null => {
@@ -123,6 +124,7 @@ export function AdminPage({ version }: { version: number }) {
         <p className="text-sm text-muted-foreground">管理产品和产品申请、查看所有人分享的码、处理无效反馈、设置 LDC 奖励。</p>
       </div>
       <TabsList className="h-auto! max-w-full flex-wrap">
+        <TabsTrigger value="support">问题处理</TabsTrigger>
         <TabsTrigger value="reports">
           无效反馈
           {openReports ? <Badge variant="destructive">{openReports}</Badge> : null}
@@ -140,6 +142,7 @@ export function AdminPage({ version }: { version: number }) {
         <TabsTrigger value="trust">信用</TabsTrigger>
         <TabsTrigger value="credentials">凭证</TabsTrigger>
       </TabsList>
+      <TabsContent value="support"><UserSupportPanel version={v} onGo={pick} /></TabsContent>
       <TabsContent value="reports">
         <ReportsPanel version={v} onChanged={changed} />
       </TabsContent>
@@ -345,6 +348,7 @@ type ProductForm = {
   /** 分档押金：信任等级达到 level，押金改成 amount LDC（0 = 免押金） */
   tiers: { level: string; amount: string }[]
   locked: boolean
+  allow_code_expiry: boolean
   /** 「未登录不可查看」：没登录的人只看到名称和说明 */
   login_required: boolean
   /** 通过某条产品申请时才有 */
@@ -371,6 +375,7 @@ const EMPTY_FORM: ProductForm = {
   min_trust: '',
   tiers: [],
   locked: false,
+  allow_code_expiry: false,
   login_required: false,
 }
 
@@ -440,6 +445,7 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
       min_trust: p.min_trust_level === null ? '' : String(p.min_trust_level),
       tiers: p.deposit_tiers.map((t) => ({ level: String(t.level), amount: ldc(t.cents) })),
       locked: p.codes > 0,
+      allow_code_expiry: !!p.allow_code_expiry,
       login_required: !!p.login_required,
     })
 
@@ -483,6 +489,7 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
       deposit_cents: deposit,
       min_trust_level: minTrust,
       deposit_tiers: tiers as { level: number; cents: number }[],
+      allow_code_expiry: form.allow_code_expiry,
       login_required: form.login_required,
     }
     setBusy(true)
@@ -849,6 +856,10 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
                       onChange={(e) => set({ claim_reward: e.target.value })}
                     />
                   </div>
+                </div>
+                <div className="flex flex-col gap-2">
+                  <Label htmlFor="p-expiry"><input id="p-expiry" type="checkbox" checked={form.allow_code_expiry} onChange={(e) => set({ allow_code_expiry: e.target.checked })} />允许分享者填写邀请码有效期</Label>
+                  <p className="text-xs text-muted-foreground">开启后可填写失效日期和时间；留空则不设有效期。已设置的有效期在关闭开关后仍生效。</p>
                 </div>
                 <div className="flex flex-col gap-2">
                   <Label>未登录不可查看</Label>

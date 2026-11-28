@@ -72,6 +72,7 @@ const productFields = (nameRequired: boolean): ApiField[] => [
   { name: 'code_format', type: 'object', description: '提交格式选项：accept(code|url|both)、min_len/max_len(1–200)、digits/letters/chinese/symbols、letter_case(any|upper|lower)、require_upper/require_digit/require_cn_en、url_hosts(最多 10 个域名)；null = 不设' },
   { name: 'description', type: 'string', description: '产品说明，最长 200 字' },
   { name: 'active', type: 'boolean', description: '是否上架（只在 PATCH 生效；新建默认上架）' },
+  { name: 'allow_code_expiry', type: 'boolean', description: '允许分享者填写邀请码失效时间，默认关闭；关闭后已设置的失效时间继续生效' },
   { name: 'login_required', type: 'boolean', description: '「未登录不可查看」：开了以后没登录的人只看到名称和说明' },
   { name: 'share_reward_cents', type: 'integer', description: '分享奖励（分）0–1000000，留空 = 跟随全站设置' },
   { name: 'claim_reward_cents', type: 'integer', description: '领取奖励（分）0–1000000，留空 = 跟随全站设置' },
@@ -85,6 +86,21 @@ const productFields = (nameRequired: boolean): ApiField[] => [
 // ---------- 目录 ----------
 
 export const API_OPS: ApiOp[] = [
+  {
+    method: 'get', path: '/admin/users/{id}/overview', tag: '管理后台', summary: '问题处理：用户站内概况', auth: 'admin',
+    params: [path('id', '本站用户编号', { type: 'integer' })],
+    returns: '返回 user（账号、偏好、Passkey 和有效令牌数量）、trust（实时信用）、enforced、effects、summary（各类历史数量、待接力和待处理反馈）。不返回认证凭证；不缓存。',
+  },
+  {
+    method: 'get', path: '/admin/users/{id}/records', tag: '管理后台', summary: '问题处理：用户业务历史', auth: 'admin', paged: true,
+    params: [path('id', '本站用户编号', { type: 'integer' }), { name: 'kind', in: 'query', type: 'string', enum: ['claims', 'codes', 'given', 'deposits', 'queue', 'reports', 'payouts', 'stakes', 'tips', 'requests', 'feedback', 'notices', 'reviews'], description: '记录类型，默认 claims' }, ...PAGE],
+    returns: `返回 records（业务记录、关联人、编号、状态和时间），${PAGED_RETURNS}。不缓存。`,
+  },
+  {
+    method: 'get', path: '/admin/users/{id}/chains/{claim}', tag: '管理后台', summary: '问题处理：用户参与的接力链历史', auth: 'admin', paged: true,
+    params: [path('id', '本站用户编号', { type: 'integer' }), path('claim', '该用户领取或分享的领取记录编号'), ...PAGE],
+    returns: `返回 records（按时间排列的实际押金关联上下游、分支、补码及退款信息，含作废记录），${PAGED_RETURNS}。不缓存。`,
+  },
   {
     method: 'post', path: '/feedback', tag: '社区', summary: '提交网站反馈', auth: 'user',
     description: '错误报告或问题建议，仅管理员可见。每人每 24 小时最多 5 条，请求体最多 16 KiB。',
@@ -213,6 +229,7 @@ export const API_OPS: ApiOp[] = [
       { name: 'product_key', type: 'string', required: true, description: '广场上已上架产品的 key' },
       { name: 'codes', type: 'string', required: true, description: '邀请码或邀请链接，一行一个，最多 20 个' },
       { name: 'note', type: 'string', description: '备注，最长 200 字' },
+      { name: 'expires_at', type: 'integer', description: '可选的失效时间（Unix 毫秒），必须是将来的有效时间；null 或省略表示不设有效期，仅产品 allow_code_expiry 开启时接受' },
       { name: 'uses', type: 'integer', description: '每个码可用次数：single 产品 1 到产品 max_uses（默认 1），multi 产品 1 到 max_uses（默认 max_uses）' },
     ],
     returns: '返回 added（新放进去几个）、duplicates（重复跳过几个）、product_key 和 relayed（是否挂上了接力押金）。',

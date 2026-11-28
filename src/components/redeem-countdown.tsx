@@ -29,6 +29,14 @@ function useNow(by: number | null) {
   return t
 }
 
+export function CodeExpiry({ at }: { at: number | null | undefined }) {
+  const now = useNow(at ?? null)
+  if (at == null) return null
+  return <span className={`text-xs ${now >= at ? 'text-destructive' : 'text-muted-foreground'}`}>
+    {now >= at ? '邀请码已过期' : '邀请码有效至'} · <time dateTime={new Date(at).toISOString()}>{new Date(at).toLocaleString('zh-CN', { hour12: false })}</time>
+  </span>
+}
+
 // 领到码后的兑换时限提醒。只是提醒，到点不会收回码。
 // variant="alert" 用在领码弹窗里（醒目），"inline" 用在列表里（一行小字，过时一天后不再显示）。
 export function RedeemCountdown({ by, variant = 'inline' }: { by: number | null; variant?: 'alert' | 'inline' }) {

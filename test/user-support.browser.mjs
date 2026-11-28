@@ -1,0 +1,73 @@
+// Run against the local Node test server after test:node: playwright-cli run-code --filename=test/user-support.browser.mjs
+// eslint-disable-next-line no-unused-expressions -- The Playwright CLI invokes this function.
+async (page) => {
+  const check = (ok, message) => { if (!ok) throw new Error(message) }
+  const origin = 'http://127.0.0.1:5173'
+  const fit = async () => check(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1), '页面横向溢出')
+  await page.request.get(origin + '/api/auth/dev-login?u=admin')
+  await page.request.post(origin + '/api/my/prefs', {headers:{origin},data:{onboarded:true}})
+  await page.goto(origin + '/api/auth/dev-login?u=admin')
+  await page.locator('header').getByRole('tab', {name:'管理',exact:true}).click()
+  await page.getByRole('tab', {name:'问题处理',exact:true}).click()
+  const input = page.getByLabel('用户名', {exact:true})
+  await input.fill('support_')
+  await page.getByRole('button', {name:/support_b.*#/}).waitFor()
+  await page.getByRole('button', {name:/support_b.*#/}).click()
+  await page.getByText('support_b 的站内资料', {exact:true}).waitFor()
+  await page.getByRole('button', {name:'查看接力链',exact:true}).first().click()
+  const dialog = page.getByRole('dialog', {name:'接力链历史',exact:true})
+  await dialog.getByText('sup-claim-branch', {exact:true}).first().waitFor()
+  check(await dialog.locator('article').count() === 3, '接力链未展示所有分支')
+  await page.keyboard.press('Escape')
+  await page.getByRole('tab', {name:'网站反馈 55',exact:true}).click()
+  await page.getByRole('button', {name:'加载更多',exact:true}).click()
+  await page.getByText('已显示 55 条，全部加载完了', {exact:true}).waitFor()
+  await input.fill('support_a')
+  await input.fill('support_b')
+  await page.getByText('support_b 的站内资料', {exact:true}).waitFor()
+  check(await page.getByText('support_a 的站内资料', {exact:true}).count() === 0, '切换用户后混入旧资料')
+  await page.route('**/admin/users/*/overview', (r) => r.fulfill({status:500,json:{message:'验收模拟查询失败'}}))
+  await page.getByRole('button', {name:'刷新用户资料',exact:true}).click()
+  await page.getByRole('button', {name:'重试资料',exact:true}).waitFor()
+  await page.unroute('**/admin/users/*/overview')
+  await page.getByRole('button', {name:'重试资料',exact:true}).click()
+  await page.getByText('support_b 的站内资料', {exact:true}).waitFor()
+  for (const colorScheme of ['light','dark']) {
+    await page.emulateMedia({colorScheme})
+    for (const width of [320,390,1280]) {
+      await page.setViewportSize({width,height:844})
+      await fit()
+      if (width === 390) { await page.getByText('support_b 的站内资料', {exact:true}).scrollIntoViewIfNeeded(); await page.screenshot({path:`output/playwright/support-${colorScheme}.png`,scale:'css',animations:'disabled'}) }
+    }
+  }
+  await input.fill('no_such_support_user')
+  await page.getByText('没有找到这个用户。', {exact:true}).waitFor()
+  check(await page.getByText('support_b 的站内资料', {exact:true}).count() === 0, '查无用户时旧资料仍显示')
+  await page.getByRole('tab', {name:/^产品(?: \d+)?$/,exact:true}).click()
+  await page.getByRole('button', {name:'新建产品',exact:true}).click()
+  const name = '有效期验收' + Date.now()
+  await page.getByLabel('名字', {exact:true}).fill(name)
+  await page.getByLabel('允许分享者填写邀请码有效期', {exact:true}).check()
+  await page.getByRole('dialog').getByRole('button', {name:/^(添加|保存|上架)$/}).click()
+  await page.getByRole('dialog').waitFor({state:'hidden'})
+  await page.locator('header').getByRole('tab', {name:'分享邀请码',exact:true}).click()
+  await page.getByRole('button', {name,exact:true}).click()
+  const expiry = page.getByLabel('邀请码失效时间（可选）', {exact:true})
+  await expiry.waitFor()
+  await expiry.fill('2099-01-02T12:30')
+  await page.getByLabel('邀请码', {exact:true}).fill('UI-EXP-' + Date.now())
+  await page.setViewportSize({width:390,height:844})
+  await expiry.scrollIntoViewIfNeeded()
+  await fit()
+  await page.screenshot({path:'output/playwright/expiry-share-dark.png',scale:'css',animations:'disabled'})
+  const sent = page.waitForResponse((r) => r.url().endsWith('/api/codes') && r.request().method() === 'POST')
+  await page.getByRole('button', {name:/放入码池/}).click()
+  const response = await sent
+  check(response.ok(), '带有效期的邀请码未成功保存：' + await response.text())
+  await page.getByText(/邀请码有效至/).first().waitFor()
+  await page.setViewportSize({width:1280,height:900})
+  await page.locator('header').getByRole('tab', {name:'分享邀请码',exact:true}).click()
+  await page.getByRole('button', {name:'ExpiryOff',exact:true}).click()
+  check(await expiry.count() === 0, '关闭产品仍显示有效期字段')
+  return {support:'自动查询、歧义选择、快速换人、分页、链分支、错误重试、无用户、浅深色手机/桌面',expiry:'产品开关、失效时间输入、真实提交及显示、关闭产品不显示字段'}
+}

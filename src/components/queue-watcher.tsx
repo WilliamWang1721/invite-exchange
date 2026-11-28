@@ -14,7 +14,7 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { CopyButton } from '@/components/copy-button'
-import { RedeemCountdown } from '@/components/redeem-countdown'
+import { CodeExpiry, RedeemCountdown } from '@/components/redeem-countdown'
 import { api, ApiError, type QueueOffer, type QueueServed, type RelayNotice, type User } from '@/lib/api'
 import { chime, unlockAudio } from '@/lib/queue-alerts'
 
@@ -246,6 +246,7 @@ export function QueueWatcher({
           code: r.claim.code,
           claimed_at: r.claim.claimed_at,
           redeem_by: r.claim.redeem_by,
+          expires_at: r.claim.expires_at,
         },
       ])
       onServedRef.current()
@@ -364,6 +365,7 @@ export function QueueWatcher({
             <CopyButton value={current?.code ?? ''} />
           </div>
           <RedeemCountdown by={current?.redeem_by ?? null} variant="alert" />
+          <CodeExpiry at={current?.expires_at} />
           <Alert>
             <Repeat />
             <AlertTitle>记得接力，押金才能退回</AlertTitle>
