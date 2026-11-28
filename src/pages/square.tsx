@@ -21,6 +21,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { CopyButton } from '@/components/copy-button'
 import { ReportDialog } from '@/components/report-dialog'
 import { ChainDialog } from '@/components/chain-dialog'
+import { DepositPayDialog } from '@/components/deposit-pay-dialog'
 import { TipDialog, type TipClaim } from '@/components/tip-dialog'
 import { RedeemCountdown } from '@/components/redeem-countdown'
 import { prepareQueueAlerts } from '@/lib/queue-alerts'
@@ -101,27 +102,6 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
       if (e instanceof ApiError && e.code === 'empty') onChanged()
     } finally {
       setClaiming(null)
-    }
-  }
-
-  // 跳到 LINUX DO Credit 付押金，付完会回到广场
-  const doPay = async () => {
-    if (!depositFor) return
-    setPaying(true)
-    try {
-      const r = await api.payDeposit(depositFor.key)
-      await goPay(r)
-      if (MAPP) {
-        setPaying(false)
-        setDepositFor(null)
-      }
-    } catch (e) {
-      setPaying(false)
-      if (e instanceof ApiError && e.code === 'has_deposit') {
-        setDepositFor(null)
-        onChanged()
-      }
-      toast.error(e instanceof ApiError ? e.message : '没打开付款页面')
     }
   }
 
@@ -411,32 +391,15 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
         onClose={() => setReporting(null)}
         onDone={onChanged}
       />
-      <Dialog open={!!depositFor} onOpenChange={(o) => !o && !paying && setDepositFor(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>领 {depositFor?.name} 要先付押金</DialogTitle>
-            <DialogDescription>
-              这是接力产品：领码前通过 LINUX DO Credit 付 {ldc(depositFor?.deposit_cents)} LDC 押金。
-            </DialogDescription>
-          </DialogHeader>
-          <ol className="flex list-decimal flex-col gap-1 pl-5 text-sm text-muted-foreground">
-            <li>付好押金后回到这里，点「领一个」。</li>
-            <li>用领到的码注册后，把你自己的 {depositFor?.name} 邀请码放进分享。</li>
-            <li>你的码被别人领走、过了观察期没人反馈无效，押金原路退回。</li>
-          </ol>
-          <p className="text-sm text-muted-foreground">
-            没领到码，或领到的码被确认无效，可以在「我的 → 押金」里自己退回；押金一直没用上，系统也会自动退回并通知你。
-          </p>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setDepositFor(null)} disabled={paying}>
-              先不领
-            </Button>
-            <Button onClick={doPay} disabled={paying}>
-              {paying ? '正在打开付款页…' : `去付 ${ldc(depositFor?.deposit_cents)} LDC`}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <DepositPayDialog
+        product={depositFor}
+        onClose={() => setDepositFor(null)}
+        onChanged={onChanged}
+        onClaimed={(c) => {
+          setThanked(false)
+          setClaim(c)
+        }}
+      />
 
       <Dialog open={!!queueFor} onOpenChange={(o) => !o && !paying && setQueueFor(null)}>
         <DialogContent>
