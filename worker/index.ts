@@ -314,19 +314,36 @@ async function upsertUser(
   db: D1Database,
   u: { id: number; username: string; name?: string | null; avatar_url?: string | null; trust_level: number },
 ) {
+  // 不用 INSERT ... ON CONFLICT DO UPDATE：SQLite 里外层语句带 ON CONFLICT 时，users 表上的搜索触发器
+  // 里的 INSERT OR IGNORE 会被改成直接报错（UNIQUE constraint failed: search_refs.kind, search_refs.ref），
+  // 改了用户名或昵称的老用户（包括微应用先建的占位名账号）一登录就 500。所以分成「有就更新、没有就插入」。
   const t = now()
-  const row = await db
+  const update = (id: number) =>
+    db
+      .prepare('UPDATE users SET username = ?, name = ?, avatar_url = ?, trust_level = ?, last_login_at = ? WHERE id = ?')
+      .bind(u.username, u.name ?? null, u.avatar_url ?? null, u.trust_level, t, id)
+      .run()
+  const find = () => db.prepare('SELECT id FROM users WHERE linuxdo_id = ?').bind(u.id).first<{ id: number }>()
+  const existing = await find()
+  if (existing) {
+    await update(existing.id)
+    return existing.id
+  }
+  const inserted = await db
     .prepare(
       `INSERT INTO users (linuxdo_id, username, name, avatar_url, trust_level, created_at, last_login_at)
        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
-       ON CONFLICT(linuxdo_id) DO UPDATE SET
-         username = excluded.username, name = excluded.name, avatar_url = excluded.avatar_url,
-         trust_level = excluded.trust_level, last_login_at = excluded.last_login_at
+       ON CONFLICT(linuxdo_id) DO NOTHING
        RETURNING id`,
     )
     .bind(u.id, u.username, u.name ?? null, u.avatar_url ?? null, u.trust_level, t)
     .first<{ id: number }>()
-  return row!.id
+  if (inserted) return inserted.id
+  // 同一个人几乎同时登录两次，另一边先插进去了：按已有账号更新
+  const raced = await find()
+  if (!raced) throw new Error('upsertUser: user row missing after insert')
+  await update(raced.id)
+  return raced.id
 }
 
 // ---------- LinuxDO OAuth ----------
