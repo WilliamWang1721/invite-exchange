@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Bot, CircleHelp, Coins, FlaskConical, KeyRound, LogIn, LogOut, MessageSquare, Search, Ticket } from 'lucide-react'
+import { Bot, CircleHelp, Coins, FlaskConical, KeyRound, LogIn, LogOut, MessageSquare, Scale, Search, Ticket } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
@@ -44,6 +44,7 @@ import { communityApi, type Prefs } from '@/lib/community-api'
 import { MAPP, sdk } from '@/lib/mapp'
 import { MappQueueNotice } from '@/components/mapp-queue-notice'
 import { FeedbackDialog } from '@/components/feedback-dialog'
+import { AppealDialog } from '@/components/appeal-dialog'
 
 type Tab = 'square' | 'share' | 'mine' | 'rank' | 'trust' | 'admin' | 'search'
 const TABS: Tab[] = ['square', 'share', 'mine', 'rank', 'trust', 'admin', 'search']
@@ -100,6 +101,7 @@ export default function App() {
   const [guideOpen, setGuideOpen] = useState(false)
   const [tipOpen, setTipOpen] = useState(false)
   const [feedbackOpen, setFeedbackOpen] = useState(false)
+  const [appealOpen, setAppealOpen] = useState(false)
   // 从搜索结果点开产品：回广场并把产品名填进广场的筛选框
   const [squareQuery, setSquareQuery] = useState<{ text: string } | null>(null)
 
@@ -282,6 +284,9 @@ export default function App() {
               <Button variant="ghost" size="icon" title="问题反馈" aria-label="问题反馈" onClick={() => setFeedbackOpen(true)}>
                 <MessageSquare />
               </Button>
+              <Button variant="ghost" size="icon" title="申诉" aria-label="申诉" onClick={() => setAppealOpen(true)}>
+                <Scale />
+              </Button>
               <Button variant="ghost" size="icon" title="站内搜索" aria-label="站内搜索" onClick={() => go('search')}>
                 <Search />
               </Button>
@@ -422,6 +427,7 @@ export default function App() {
       </footer>
       <TipDialog open={tipOpen} loggedIn={Boolean(user)} onClose={() => setTipOpen(false)} />
       {feedbackOpen ? <FeedbackDialog loggedIn={Boolean(user)} onClose={() => setFeedbackOpen(false)} /> : null}
+      {appealOpen ? <AppealDialog loggedIn={Boolean(user)} onClose={() => setAppealOpen(false)} /> : null}
       <OnboardingDialog
         open={guideOpen}
         loggedIn={Boolean(user)}

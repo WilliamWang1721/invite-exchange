@@ -15,6 +15,7 @@ import { ldcDistribute, ldcOrderPaid, moneyCents } from './ldc'
 import { handleTipNotify, mountCommunity, runTipForwards } from './community'
 import { mountSearch } from './search'
 import { mountFeedback } from './feedback'
+import { mountAppeals } from './appeals'
 import { mountUserSupport } from './user-support'
 import { CODE_UNEXPIRED } from './code-expiry'
 import { checkAgainstFormat, formatFromPattern, formatHint, looksLikeUrl, parseFormat, storedFormat } from './code-format'
@@ -4102,6 +4103,7 @@ admin.route('/trust', trustAdmin)
 mountCommunity(app, admin)
 mountSearch(app, admin)
 mountFeedback(app, admin)
+mountAppeals(app, admin, { refundDeposit, ldcConfigured })
 mountUserSupport(admin)
 // 个人 API 令牌和 /api/v1 文档（worker/api-tokens.ts）
 mountApiTokens(app)
