@@ -181,6 +181,12 @@ export default function App() {
     }
   }
 
+  const openProduct = (name: string) => {
+    setSquareQuery({ text: name })
+    refresh()
+    go('square')
+  }
+
   // LINUX DO 微应用：首屏出来后告诉平台；在网页版付完款回来时刷新
   useEffect(() => {
     if (MAPP && ready) sdk().lifecycle.ready().catch(() => {})
@@ -375,7 +381,7 @@ export default function App() {
           </TabsContent>
           <TabsContent value="mine">
             {MAPP && user ? <MappQueueNotice /> : null}
-            <MinePage user={user} version={version} onChanged={refresh} />
+            <MinePage user={user} version={version} onChanged={refresh} onOpenProduct={openProduct} />
           </TabsContent>
           <TabsContent value="rank">
             <LeaderboardPage
@@ -391,10 +397,7 @@ export default function App() {
             <SearchPage
               user={user}
               onGo={go}
-              onOpenProduct={(name) => {
-                setSquareQuery({ text: name })
-                go('square')
-              }}
+              onOpenProduct={openProduct}
             />
           </TabsContent>
           {user?.is_admin ? (

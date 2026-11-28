@@ -47,9 +47,9 @@ import {
   type User,
 } from '@/lib/api'
 
-type Props = { user: User | null; version: number; onChanged: () => void }
+type Props = { user: User | null; version: number; onChanged: () => void; onOpenProduct: (name: string) => void }
 
-export function MinePage({ user, version, onChanged }: Props) {
+export function MinePage({ user, version, onChanged, onOpenProduct }: Props) {
   const [shared, setShared] = useState<SharedCode[] | null>(null)
   const [claimers, setClaimers] = useState<Claimer[]>([])
   const [summary, setSummary] = useState<SharedSummary | null>(null)
@@ -171,6 +171,7 @@ export function MinePage({ user, version, onChanged }: Props) {
   }
 
   const idleDeposits = deposits.filter((d) => d.status === 'paid').length
+  const readyDeposits = deposits.filter((d) => d.status === 'paid' && !d.queued)
 
   const pendingRequests = requests?.filter((r) => r.status === 'pending').length ?? 0
 
@@ -320,10 +321,16 @@ export function MinePage({ user, version, onChanged }: Props) {
             <CardDescription>这些码只有你和分享者看得到。用上了别忘了说声谢谢；用不了可以反馈。</CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col">
+            {readyDeposits.map((d) => (
+              <div key={d.id} className="flex items-center justify-between gap-3 border-b py-4 text-sm">
+                <span>{d.product}：押金已付，尚未领取邀请码</span>
+                <Button size="sm" onClick={() => onOpenProduct(d.product)}>去领取</Button>
+              </div>
+            ))}
             {claims === null ? (
               <Skeleton className="h-32" />
             ) : claims.length === 0 ? (
-              <p className="py-6 text-center text-sm text-muted-foreground">还没有领过邀请码。</p>
+              readyDeposits.length ? null : <p className="py-6 text-center text-sm text-muted-foreground">还没有领过邀请码。</p>
             ) : (
               claims.map((c, i) => (
                 <div key={c.id}>
@@ -501,14 +508,19 @@ export function MinePage({ user, version, onChanged }: Props) {
                       </TableCell>
                       <TableCell className="text-right">
                         {d.status === 'paid' ? (
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={refunding === d.id}
-                            onClick={() => refund(d.id)}
-                          >
-                            {refunding === d.id ? '退回中…' : d.queued ? '取消排队并退回' : '退回押金'}
-                          </Button>
+                          <div className="flex justify-end gap-2">
+                            <Button size="sm" onClick={() => onOpenProduct(d.product)}>
+                              {d.queued ? '去广场' : '去领取'}
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              disabled={refunding === d.id}
+                              onClick={() => refund(d.id)}
+                            >
+                              {refunding === d.id ? '退回中…' : d.queued ? '取消排队并退回' : '退回押金'}
+                            </Button>
+                          </div>
                         ) : null}
                       </TableCell>
                     </TableRow>
