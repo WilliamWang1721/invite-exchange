@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Coins, Heart } from 'lucide-react'
 import { toast } from 'sonner'
 
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
+import { UserLink } from '@/components/user-profile-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
@@ -25,6 +25,7 @@ import { CopyButton } from '@/components/copy-button'
 import { CodeExpiry, RedeemCountdown } from '@/components/redeem-countdown'
 import { ReportDialog } from '@/components/report-dialog'
 import { TipDialog, type TipClaim } from '@/components/tip-dialog'
+import { MineInboxPanel } from '@/components/mine-inbox-panel'
 import { TipSettings } from '@/components/tip-settings'
 import { DmSettings } from '@/components/dm-settings'
 import { RequestProductDialog } from '@/components/request-product-dialog'
@@ -184,6 +185,7 @@ export function MinePage({ user, version, onChanged, onOpenProduct }: Props) {
       <TabsList className="h-auto! max-w-full flex-wrap">
         <TabsTrigger value="shared">我分享的</TabsTrigger>
         <TabsTrigger value="claimed">我领到的</TabsTrigger>
+        <TabsTrigger value="inbox">消息与通知</TabsTrigger>
         <TabsTrigger value="requests">
           我的申请
           {pendingRequests ? <Badge variant="secondary">{pendingRequests}</Badge> : null}
@@ -244,6 +246,21 @@ export function MinePage({ user, version, onChanged, onOpenProduct }: Props) {
                         <TableCell className="font-medium">
                           <div className="flex flex-col gap-1">
                             {c.product}
+                            {c.expires_at ? (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {c.expires_at <= Date.now() ? (
+                                  <Badge variant="destructive">已过期</Badge>
+                                ) : c.expires_at - Date.now() <= 24 * 60 * 60 * 1000 ? (
+                                  <Badge variant="destructive">即将过期</Badge>
+                                ) : null}
+                                <span className="text-xs font-normal text-muted-foreground">
+                                  有效期至 {new Date(c.expires_at).toLocaleString('zh-CN', { hour12: false })}
+                                </span>
+                              </div>
+                            ) : null}
+                            {c.unwanted_returns ? (
+                              <Badge variant="outline">曾被匿名退回 {c.unwanted_returns} 次</Badge>
+                            ) : null}
                             {c.reports_open ? <Badge variant="destructive">有人反馈无效</Badge> : null}
                           </div>
                         </TableCell>
@@ -322,6 +339,10 @@ export function MinePage({ user, version, onChanged, onOpenProduct }: Props) {
         ) : null}
       </TabsContent>
 
+      <TabsContent value="inbox">
+        <MineInboxPanel version={version} />
+      </TabsContent>
+
       <TabsContent value="claimed">
         <Card>
           <CardHeader>
@@ -348,7 +369,9 @@ export function MinePage({ user, version, onChanged, onOpenProduct }: Props) {
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-medium">{c.product}</span>
                         <span className="text-xs text-muted-foreground">
-                          来自 {c.sharer_username} · {timeAgo(c.claimed_at)}
+                          <span className="inline-flex items-center gap-1">
+                            来自 <UserLink username={c.sharer_username} avatar={c.sharer_avatar} size="xs" /> · {timeAgo(c.claimed_at)}
+                          </span>
                         </span>
                         <ReportBadge claim={c} />
                         <CodeExpiry at={c.expires_at} />
@@ -383,7 +406,7 @@ export function MinePage({ user, version, onChanged, onOpenProduct }: Props) {
                       ) : null}
                       {!c.void_at && (!c.report_status || (c.report_status === 'open' && returnable(c))) ? (
                         <Button variant="ghost" size="sm" onClick={() => setReporting(c)}>
-                          {c.report_status ? '退还' : '用不了'}
+                          {c.report_status ? '退还' : '报告问题'}
                         </Button>
                       ) : null}
                     </div>
@@ -624,11 +647,7 @@ function People({ list }: { list: Claimer[] }) {
     <div className="flex flex-wrap items-center gap-2">
       {shown.map((x) => (
         <div key={x.id} className="flex items-center gap-1" title={`${x.username} · ${timeAgo(x.claimed_at)}`}>
-          <Avatar className="size-6">
-            {x.avatar_url ? <AvatarImage src={x.avatar_url} /> : null}
-            <AvatarFallback className="text-xs">{x.username.slice(0, 1).toUpperCase()}</AvatarFallback>
-          </Avatar>
-          <span className="text-sm">{x.username}</span>
+          <UserLink username={x.username} avatar={x.avatar_url} size="sm" />
           {x.thanked_at ? <Heart className="size-3.5 fill-foreground" aria-label="已感谢" /> : null}
         </div>
       ))}

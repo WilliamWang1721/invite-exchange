@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
+import { UserLink } from '@/components/user-profile-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -40,15 +40,7 @@ import {
 const errMsg = (e: unknown, d: string) => (e instanceof ApiError ? e.message : d)
 
 function Who({ name, avatar }: { name: string; avatar: string | null }) {
-  return (
-    <div className="flex items-center gap-2">
-      <Avatar className="size-6">
-        {avatar ? <AvatarImage src={avatar} /> : null}
-        <AvatarFallback className="text-xs">{name.slice(0, 1).toUpperCase()}</AvatarFallback>
-      </Avatar>
-      <span className="text-sm">{name}</span>
-    </div>
-  )
+  return <UserLink username={name} avatar={avatar} size="sm" />
 }
 
 function Empty({ text }: { text: string }) {

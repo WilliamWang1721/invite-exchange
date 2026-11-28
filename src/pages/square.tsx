@@ -22,6 +22,7 @@ import { CopyButton } from '@/components/copy-button'
 import { ReportDialog } from '@/components/report-dialog'
 import { ChainDialog } from '@/components/chain-dialog'
 import { TipDialog, type TipClaim } from '@/components/tip-dialog'
+import { openUserProfile } from '@/components/user-profile-dialog'
 import { CodeExpiry, RedeemCountdown } from '@/components/redeem-countdown'
 import { prepareQueueAlerts } from '@/lib/queue-alerts'
 import {
@@ -52,6 +53,8 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
   const [products, setProducts] = useState<Product[] | null>(null)
   const [totals, setTotals] = useState<Totals | null>(null)
   const [query, setQuery] = useState('')
+  const [filterMode, setFilterMode] = useState<'all' | 'available' | 'free' | 'relay'>('all')
+  const [sortBy, setSortBy] = useState<'default' | 'recent' | 'stock'>('default')
   useEffect(() => {
     if (initialQuery) setQuery(initialQuery.text)
   }, [initialQuery])
@@ -61,6 +64,7 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
   const [thanked, setThanked] = useState(false)
   const [reporting, setReporting] = useState<NewClaim | null>(null)
   const [requesting, setRequesting] = useState(false)
+  const [confirmFor, setConfirmFor] = useState<Product | null>(null)
   const [depositFor, setDepositFor] = useState<Product | null>(null)
   const [queueFor, setQueueFor] = useState<Product | null>(null)
   const [chainFor, setChainFor] = useState<Product | null>(null)
@@ -78,8 +82,21 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase()
-    return (products ?? []).filter((p) => !q || p.name.toLowerCase().includes(q))
-  }, [products, query])
+    const list = (products ?? []).filter((p) => {
+      if (q && !p.name.toLowerCase().includes(q)) return false
+      if (filterMode === 'available' && (p.locked || p.available <= 0)) return false
+      if (filterMode === 'free' && (p.locked || p.deposit_base_cents !== null)) return false
+      if (filterMode === 'relay' && (p.locked || p.deposit_base_cents === null)) return false
+      return true
+    })
+    if (sortBy === 'recent') {
+      return [...list].sort((a, b) => (b.last_shared_at ?? 0) - (a.last_shared_at ?? 0))
+    }
+    if (sortBy === 'stock') {
+      return [...list].sort((a, b) => (b.available ?? 0) - (a.available ?? 0))
+    }
+    return list
+  }, [products, query, filterMode, sortBy])
 
   const lowTrust = !!user && !!limits && user.trust_level < limits.minTrustLevel
   const tooLow = (p: Product) => !!user && user.trust_level < p.min_trust_level
@@ -88,10 +105,12 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
     setClaiming(p.key)
     try {
       const r = await api.claim(p.key)
+      setConfirmFor(null)
       setThanked(false)
       setClaim(r.claim)
       onChanged()
     } catch (e) {
+      setConfirmFor(null)
       if (e instanceof ApiError && e.code === 'deposit_required') {
         setDepositFor(p)
         onChanged()
@@ -203,6 +222,49 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
             分享邀请码
           </Button>
         </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                ['all', '全部产品'],
+                ['available', '仅看有库存'],
+                ['free', '免押金'],
+                ['relay', '接力产品'],
+              ] as const
+            ).map(([k, label]) => (
+              <Button
+                key={k}
+                type="button"
+                size="sm"
+                variant={filterMode === k ? 'default' : 'outline'}
+                onClick={() => setFilterMode(k)}
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+            <span>排序：</span>
+            {(
+              [
+                ['default', '默认'],
+                ['recent', '最近活跃'],
+                ['stock', '库存最多'],
+              ] as const
+            ).map(([k, label]) => (
+              <Button
+                key={k}
+                type="button"
+                size="sm"
+                variant={sortBy === k ? 'secondary' : 'ghost'}
+                className="h-7 px-2 text-xs"
+                onClick={() => setSortBy(k)}
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
+        </div>
 
         {products === null ? (
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -254,7 +316,7 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
                 <CardContent className="flex flex-col gap-3 text-sm text-muted-foreground">
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge variant="outline">
-                      {p.mode === 'multi' ? `每人一个码 · 每码 ${p.max_uses} 人可用` : '一次性码'}
+                      {p.mode === 'multi' ? `一码多用 · 每码 ${p.max_uses} 人可用` : '一次性码'}
                     </Badge>
                     {p.min_trust_level > 0 ? (
                       <Badge variant={tooLow(p) ? 'destructive' : 'outline'}>需 {p.min_trust_level} 级</Badge>
@@ -319,7 +381,7 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
                     user={user}
                     lowTrust={tooLow(p)}
                     loading={claiming === p.key}
-                    onClaim={() => doClaim(p)}
+                    onClaim={() => setConfirmFor(p)}
                     onQueue={() => setQueueFor(p)}
                   />
                 </CardFooter>
@@ -335,7 +397,7 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
             <DialogTitle>领到了 {claim?.product} 的邀请码</DialogTitle>
             <DialogDescription>
               {claim?.mode === 'multi'
-                ? `这是 ${claim?.sharer_username} 的邀请码，可以多人使用。`
+                ? (<>这是 <button type="button" className="cursor-pointer font-medium text-foreground underline" onClick={() => claim?.sharer_username && openUserProfile(claim.sharer_username)}>{claim?.sharer_username}</button> 的邀请码，可以多人使用。</>)
                 : (claim?.code_uses ?? 1) > 1
                   ? `这个码能给 ${claim?.code_uses} 个人用，你是其中一个。`
                   : '这个码现在只属于你，已从广场移除。'}
@@ -386,7 +448,7 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
                 setClaim(null)
               }}
             >
-              码用不了？
+              报告问题
             </Button>
             <Button variant="outline" onClick={doThank} disabled={thanked}>
               <Heart />
@@ -415,6 +477,54 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
         onClose={() => setReporting(null)}
         onDone={onChanged}
       />
+      <Dialog open={!!confirmFor} onOpenChange={(o) => !o && !claiming && setConfirmFor(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>确认兑换 {confirmFor?.name}？</DialogTitle>
+            <DialogDescription>请先核对产品信息，确认是否要领取并兑换该产品的邀请码。</DialogDescription>
+          </DialogHeader>
+          {confirmFor ? (
+            <div className="flex flex-col gap-3">
+              <div className="flex flex-col gap-1.5 rounded-lg border bg-muted/40 p-3 text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-foreground">{confirmFor.name}</span>
+                  <Badge variant="outline">
+                    {confirmFor.mode === 'multi' ? `一码多用 · 每码 ${confirmFor.max_uses} 人可用` : '一次性码'}
+                  </Badge>
+                </div>
+                {confirmFor.description ? <p className="text-muted-foreground">{confirmFor.description}</p> : null}
+              </div>
+              <ul className="flex list-disc flex-col gap-1 pl-5 text-sm text-muted-foreground">
+                <li>每个产品只能领取一次，确认后会立即发放邀请码。</li>
+                {confirmFor.deposit_base_cents !== null ? (
+                  confirmFor.has_deposit ? (
+                    <li>
+                      这是接力产品，本次会使用你已付的 {ldc(confirmFor.deposit_cents ?? confirmFor.deposit_base_cents)}{' '}
+                      LDC 押金；用码注册后请放回你自己的码，被领走并过观察期后押金原路退回。
+                    </li>
+                  ) : (
+                    <li>这是接力产品，你当前等级免押金；用码注册后也请记得把自己的码放回分享。</li>
+                  )
+                ) : (
+                  <li>该产品无需押金，确认后直接发放邀请码。</li>
+                )}
+                {confirmFor.redeem_window_minutes > 0 ? (
+                  <li>领到后建议在 {confirmFor.redeem_window_minutes} 分钟内完成兑换。</li>
+                ) : null}
+              </ul>
+            </div>
+          ) : null}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirmFor(null)} disabled={!!claiming}>
+              先不兑换
+            </Button>
+            <Button onClick={() => confirmFor && doClaim(confirmFor)} disabled={!!claiming}>
+              {claiming === confirmFor?.key ? '领取中…' : '确认兑换'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={!!depositFor} onOpenChange={(o) => !o && !paying && setDepositFor(null)}>
         <DialogContent>
           <DialogHeader>
@@ -423,6 +533,11 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
               {user && user.linuxdo_id < 0 ? '测试账号使用模拟付款，领码前模拟付' : '这是接力产品：领码前通过 LINUX DO Credit 付'} {ldc(depositFor?.deposit_cents)} LDC 押金。
             </DialogDescription>
           </DialogHeader>
+          {depositFor?.description ? (
+            <div className="rounded-lg border bg-muted/40 p-3 text-sm text-muted-foreground">
+              {depositFor.description}
+            </div>
+          ) : null}
           <ol className="flex list-decimal flex-col gap-1 pl-5 text-sm text-muted-foreground">
             <li>付好押金后回到这里，点「领一个」。</li>
             <li>用领到的码注册后，把你自己的 {depositFor?.name} 邀请码放进分享。</li>
@@ -557,6 +672,14 @@ function ClaimButton({
     return (
       <Button variant="secondary" className="w-full" disabled>
         你已领过
+      </Button>
+    )
+  }
+  if (product.cooldown_until && product.cooldown_until > Date.now()) {
+    const until = new Date(product.cooldown_until).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+    return (
+      <Button variant="secondary" className="w-full" disabled>
+        冷静期中（至 {until}）
       </Button>
     )
   }

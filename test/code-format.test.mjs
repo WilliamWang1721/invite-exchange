@@ -1,6 +1,7 @@
 // 提交格式选项的单元测试：node test/code-format.test.mjs（Node 22 直接读 .ts，不用装依赖）
 import assert from 'node:assert/strict'
 import {
+  applyFormatPrefix,
   checkAgainstFormat,
   DEFAULT_FORMAT,
   formatFromPattern,
@@ -94,5 +95,31 @@ assert.equal(formatFromPattern('CF-[A-Z0-9]{4}'), null)
 assert.equal(formatFromPattern('(a|b)'), null)
 assert.equal(formatFromPattern(null), null)
 ok('常见的旧正则能自动换成选项，认不出的不乱猜')
+
+const withHint = f({ accept: 'code', min_len: 6, max_len: 6, hint: '  从个人中心复制 6 位邀请码  ' })
+assert.equal(withHint.hint, '从个人中心复制 6 位邀请码')
+assert.equal(f({ accept: 'code', hint: '   ' }).hint, null)
+assert.equal(f({ accept: 'code' }).hint, null)
+assert.ok('error' in parseFormat({ accept: 'code', hint: 123 }))
+assert.equal(f({ accept: 'code', hint: 'x'.repeat(250) }).hint.length, 200)
+ok('格式限制提示：去首尾空白、最长 200 字、非文字拒绝，留空为 null')
+
+const prefixedCode = f({ accept: 'code', prefix: 'CF-', min_len: 4, max_len: 4, letter_case: 'upper', symbols: false })
+assert.equal(prefixedCode.prefix, 'CF-')
+assert.equal(applyFormatPrefix(prefixedCode, 'AB12'), 'CF-AB12')
+assert.equal(applyFormatPrefix(prefixedCode, 'CF-AB12'), 'CF-AB12')
+assert.equal(checkAgainstFormat(prefixedCode, 'AB12'), null)
+assert.equal(checkAgainstFormat(prefixedCode, 'CF-AB12'), null)
+assert.match(checkAgainstFormat(prefixedCode, 'CF-'), /补充完整/)
+assert.match(checkAgainstFormat(prefixedCode, 'ab12'), /大写/)
+assert.match(formatHint(prefixedCode), /前缀固定为 CF-/)
+
+const prefixedUrl = f({ accept: 'url', prefix: 'https://example.com/invite/', url_hosts: ['example.com'] })
+assert.equal(applyFormatPrefix(prefixedUrl, 'xyz999'), 'https://example.com/invite/xyz999')
+assert.equal(checkAgainstFormat(prefixedUrl, 'xyz999'), null)
+assert.equal(checkAgainstFormat(prefixedUrl, 'https://example.com/invite/xyz999'), null)
+assert.match(checkAgainstFormat(prefixedUrl, 'https://evil.com/xyz999'), /要以/)
+assert.ok('error' in parseFormat({ accept: 'code', prefix: 123 }))
+ok('补充式填写固定前缀：支持码和链接前缀自动拼合、兼容直接粘贴完整码、校验后半部分与错误前缀')
 
 console.log(`\n全部通过：${passed} 项`)

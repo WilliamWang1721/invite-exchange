@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Bot, CircleHelp, Coins, FlaskConical, KeyRound, LogIn, LogOut, MessageSquare, Search, Ticket } from 'lucide-react'
+import { Bot, CircleHelp, Coins, FlaskConical, KeyRound, LogIn, LogOut, MessageSquare, MessageSquarePlus, Search, Sparkles, Ticket } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
@@ -40,6 +40,10 @@ import { LeaderboardPage } from '@/pages/leaderboard'
 import { SearchPage } from '@/pages/search'
 import { OnboardingDialog } from '@/components/onboarding-dialog'
 import { TipDialog } from '@/components/tip-dialog'
+import { ChangelogDialog } from '@/components/changelog-dialog'
+import { DirectMessageDialog } from '@/components/direct-message-dialog'
+import { SiteFeedbackDialog } from '@/components/site-feedback-dialog'
+import { openUserProfile, UserProfileDialog } from '@/components/user-profile-dialog'
 import { communityApi, type Prefs } from '@/lib/community-api'
 import { MAPP, sdk } from '@/lib/mapp'
 import { MappQueueNotice } from '@/components/mapp-queue-notice'
@@ -99,6 +103,7 @@ export default function App() {
   const [prefs, setPrefs] = useState<Prefs | null>(null)
   const [guideOpen, setGuideOpen] = useState(false)
   const [tipOpen, setTipOpen] = useState(false)
+  const [changelogOpen, setChangelogOpen] = useState(false)
   const [feedbackOpen, setFeedbackOpen] = useState(false)
   // 从搜索结果点开产品：回广场并把产品名填进广场的筛选框
   const [squareQuery, setSquareQuery] = useState<{ text: string } | null>(null)
@@ -285,6 +290,9 @@ export default function App() {
               <Button variant="ghost" size="icon" title="站内搜索" aria-label="站内搜索" onClick={() => go('search')}>
                 <Search />
               </Button>
+              <Button variant="ghost" size="icon" title="更新日志与公告" aria-label="更新日志与公告" onClick={() => setChangelogOpen(true)}>
+                <Sparkles />
+              </Button>
               <Button variant="ghost" size="icon" title="使用指南" aria-label="使用指南" onClick={() => setGuideOpen(true)}>
                 <CircleHelp />
               </Button>
@@ -305,6 +313,7 @@ export default function App() {
                       <Badge variant="outline">信任等级 {user.trust_level}</Badge>
                     </DropdownMenuLabel>
                     <DropdownMenuSeparator />
+                    <DropdownMenuItem onSelect={() => openUserProfile(user.username)}>我的用户详情</DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => go('mine')}>我的邀请码</DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => go('trust')}>我的信用</DropdownMenuItem>
                     {user.is_admin ? <DropdownMenuItem onSelect={() => go('admin')}>管理员</DropdownMenuItem> : null}
@@ -411,15 +420,24 @@ export default function App() {
 
       <footer className="mx-auto flex max-w-5xl flex-col gap-3 px-4 pb-10 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
         <span>码池里的邀请码对所有人隐藏，只有领取人和分享者能看到。码用不了可以在「我的 → 我领到的」里反馈。</span>
-        <Button
-          variant="outline"
-          size="sm"
-          className="self-start sm:self-auto"
-          onClick={() => (user ? setTipOpen(true) : toast('登录后才能打赏'))}
-        >
-          <Coins />
-          打赏服务商
-        </Button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => (user ? setFeedbackOpen(true) : toast('登录后才能提交网站反馈'))}
+          >
+            <MessageSquarePlus />
+            网站反馈
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => (user ? setTipOpen(true) : toast('登录后才能打赏'))}
+          >
+            <Coins />
+            打赏服务商
+          </Button>
+        </div>
       </footer>
       <TipDialog open={tipOpen} loggedIn={Boolean(user)} testAccount={Boolean(user && user.linuxdo_id < 0)} onClose={() => setTipOpen(false)} />
       {feedbackOpen ? <FeedbackDialog loggedIn={Boolean(user)} onClose={() => setFeedbackOpen(false)} /> : null}
@@ -464,6 +482,10 @@ export default function App() {
       <PasskeyDialog open={passkeyOpen} onOpenChange={setPasskeyOpen} />
       <ApiTokensDialog open={tokensOpen} onOpenChange={setTokensOpen} />
       <QueueWatcher user={user} version={version} onServed={refresh} onGoShare={() => go('share')} />
+      <UserProfileDialog isAdmin={Boolean(user?.is_admin)} />
+      <DirectMessageDialog user={user} version={version} />
+      <ChangelogDialog manualOpen={changelogOpen} suppressed={guideOpen} onManualClose={() => setChangelogOpen(false)} />
+      <SiteFeedbackDialog open={feedbackOpen} onClose={() => setFeedbackOpen(false)} />
       <Toaster position="top-center" />
     </div>
   )

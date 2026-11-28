@@ -3,7 +3,6 @@ import { Plus, Search } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -50,14 +49,18 @@ import {
   type AdminProduct,
   type AdminProductRequest,
   type AdminUser,
+  type ExpiryMode,
   type Mode,
   type PayoutStats,
-  type Report,
   type Settings,
 } from '@/lib/api'
 import { AdminTipsPanel } from '@/components/admin-tips-panel'
 import { AdminFeedbackPanel } from '@/components/admin-feedback-panel'
 import { UserSupportPanel } from '@/components/user-support-panel'
+import { AdminIssuesPanel } from '@/components/admin-issues-panel'
+import { AdminChangelogPanel } from '@/components/admin-changelog-panel'
+import { AdminAuditPanel } from '@/components/admin-audit-panel'
+import { UserLink } from '@/components/user-profile-dialog'
 import { LoadMore } from '@/components/load-more'
 import { usePaged } from '@/lib/use-paged'
 
@@ -74,7 +77,7 @@ const sentToast = (r: { sent: number; failed: number; waiting: number }) => {
 }
 
 const TAB_KEY = 'admin_tab'
-const TABS = ['support', 'reports', 'feedback', 'products', 'codes', 'users', 'ldc', 'relay', 'tips', 'trust', 'credentials'] as const
+const TABS = ['support', 'issues', 'feedback', 'products', 'codes', 'users', 'ldc', 'relay', 'tips', 'dm', 'trust', 'changelog', 'audit', 'credentials'] as const
 type AdminTab = (typeof TABS)[number]
 
 const savedTab = (): AdminTab | null => {
@@ -100,9 +103,10 @@ export function AdminPage({ version }: { version: number }) {
     api.admin
       .summary()
       .then((r) => {
-        setOpenReports(r.open_reports)
+        const total = r.total_issues ?? r.open_reports
+        setOpenReports(total)
         setPendingRequests(r.pending_requests)
-        setTab((t) => t ?? (r.open_reports ? 'reports' : 'products'))
+        setTab((t) => t ?? (total ? 'issues' : 'products'))
       })
       .catch(() => setTab((t) => t ?? 'products'))
   }, [version, local])
@@ -126,8 +130,8 @@ export function AdminPage({ version }: { version: number }) {
       </div>
       <TabsList className="h-auto! max-w-full flex-wrap">
         <TabsTrigger value="support">问题处理</TabsTrigger>
-        <TabsTrigger value="reports">
-          无效反馈
+        <TabsTrigger value="issues">
+          申诉与反馈
           {openReports ? <Badge variant="destructive">{openReports}</Badge> : null}
         </TabsTrigger>
         <TabsTrigger value="products">
@@ -142,11 +146,13 @@ export function AdminPage({ version }: { version: number }) {
         <TabsTrigger value="tips">打赏</TabsTrigger>
         <TabsTrigger value="dm">论坛私信</TabsTrigger>
         <TabsTrigger value="trust">信用</TabsTrigger>
+        <TabsTrigger value="changelog">更新日志 / 公告</TabsTrigger>
+        <TabsTrigger value="audit">操作日志</TabsTrigger>
         <TabsTrigger value="credentials">凭证</TabsTrigger>
       </TabsList>
       <TabsContent value="support"><UserSupportPanel version={v} onGo={pick} /></TabsContent>
-      <TabsContent value="reports">
-        <ReportsPanel version={v} onChanged={changed} />
+      <TabsContent value="issues">
+        <AdminIssuesPanel version={v} onChanged={changed} />
       </TabsContent>
       <TabsContent value="products">
         <ProductsPanel version={v} onChanged={changed} />
@@ -178,6 +184,12 @@ export function AdminPage({ version }: { version: number }) {
       <TabsContent value="trust">
         <TrustAdminPanel version={v} onChanged={changed} />
       </TabsContent>
+      <TabsContent value="changelog">
+        <AdminChangelogPanel version={v} />
+      </TabsContent>
+      <TabsContent value="audit">
+        <AdminAuditPanel version={v} />
+      </TabsContent>
       <TabsContent value="credentials">
         <CredentialsPanel />
       </TabsContent>
@@ -186,15 +198,7 @@ export function AdminPage({ version }: { version: number }) {
 }
 
 function UserCell({ name, avatar }: { name: string; avatar: string | null }) {
-  return (
-    <div className="flex items-center gap-2">
-      <Avatar className="size-6">
-        {avatar ? <AvatarImage src={avatar} /> : null}
-        <AvatarFallback className="text-xs">{name.slice(0, 1).toUpperCase()}</AvatarFallback>
-      </Avatar>
-      <span className="text-sm">{name}</span>
-    </div>
-  )
+  return <UserLink username={name} avatar={avatar} size="sm" />
 }
 
 function Empty({ text }: { text: string }) {
@@ -221,109 +225,6 @@ function Filter<T extends string>({
   )
 }
 
-// ---------- 无效反馈 ----------
-
-function ReportsPanel({ version, onChanged }: { version: number; onChanged: () => void }) {
-  const [status, setStatus] = useState<'open' | 'all'>('open')
-  const list = usePaged<Report>(
-    (page) => api.admin.reports(status, page).then((r) => ({ items: r.reports, has_more: r.has_more })),
-    status,
-    version,
-  )
-  const reports = list.items
-
-  const resolve = async (r: Report, action: 'confirm' | 'dismiss') => {
-    try {
-      await api.admin.resolveReport(r.id, action)
-      toast(action === 'confirm' ? '已确认无效：码已撤下，奖励已取消' : '已驳回，扣下的奖励恢复发放')
-      onChanged()
-    } catch (e) {
-      toast.error(errMsg(e, '处理失败'))
-    }
-  }
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>无效反馈</CardTitle>
-        <CardDescription>
-          领取人说码用不了时会出现在这里，这个码还没发的 LDC 会先扣下。确认无效会撤下这个码、取消它的奖励，反馈人可以再领一个；码没问题就驳回，奖励照常发。
-        </CardDescription>
-        <CardAction>
-          <Filter value={status} onChange={setStatus} options={[['open', '待处理'], ['all', '全部']]} />
-        </CardAction>
-      </CardHeader>
-      <CardContent>
-        {reports === null ? (
-          <Skeleton className="h-32" />
-        ) : reports.length === 0 ? (
-          <Empty text={status === 'open' ? '没有待处理的反馈。' : '还没有人反馈过。'} />
-        ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>产品 / 码</TableHead>
-                <TableHead>反馈人</TableHead>
-                <TableHead>分享者</TableHead>
-                <TableHead>原因</TableHead>
-                <TableHead>情况</TableHead>
-                <TableHead className="text-right">处理</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {reports.map((r) => (
-                <TableRow key={r.id}>
-                  <TableCell>
-                    <div className="flex flex-col gap-1">
-                      <span className="font-medium">{r.product}</span>
-                      <code className="max-w-40 truncate font-mono text-xs">{r.code}</code>
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    <UserCell name={r.reporter_username} avatar={r.reporter_avatar} />
-                    <span className="text-xs text-muted-foreground">
-                      {r.self_return ? '自己退还 · ' : ''}
-                      {timeAgo(r.created_at)}
-                    </span>
-                  </TableCell>
-                  <TableCell>
-                    <UserCell name={r.sharer_username} avatar={r.sharer_avatar} />
-                  </TableCell>
-                  <TableCell className="max-w-48 text-sm whitespace-normal">{r.reason || '—'}</TableCell>
-                  <TableCell className="text-xs text-muted-foreground">
-                    <div>已被用 {r.used} 次</div>
-                    <div>共 {r.reports_on_code} 条反馈</div>
-                    {r.held_cents ? <div>暂扣 {ldc(r.held_cents)} LDC</div> : null}
-                  </TableCell>
-                  <TableCell className="text-right whitespace-nowrap">
-                    {r.status === 'open' ? (
-                      <div className="flex justify-end gap-2">
-                        <Button size="sm" variant="outline" onClick={() => resolve(r, 'dismiss')}>
-                          码没问题
-                        </Button>
-                        <Button size="sm" variant="destructive" onClick={() => resolve(r, 'confirm')}>
-                          确认无效
-                        </Button>
-                      </div>
-                    ) : (
-                      <Badge variant={r.status === 'confirmed' ? 'destructive' : 'secondary'}>
-                        {r.status === 'confirmed' ? '已确认无效' : '已驳回'}
-                      </Badge>
-                    )}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        )}
-        {reports ? (
-          <LoadMore shown={reports.length} hasMore={list.hasMore} loading={list.loadingMore} onMore={list.loadMore} />
-        ) : null}
-      </CardContent>
-    </Card>
-  )
-}
-
 // ---------- 产品 ----------
 
 type ProductForm = {
@@ -332,14 +233,14 @@ type ProductForm = {
   mode: Mode
   max_uses: string
   max_codes_per_user: string
-  /** 一次性码：分享者最多能设每个码用几次（1 或 2） */
-  single_uses: string
   /** 旧正则（没设格式选项时还生效） */
   code_pattern: string
   /** 提交格式选项；null = 不限制或沿用旧正则 */
   format: CodeFormat | null
   /** 旧正则能自动看懂时对应的选项 */
   format_from_pattern: CodeFormat | null
+  /** 邀请码有效期模式：none 不设，optional 可提供，required 强制提供（过期自动销毁） */
+  expiry_mode: ExpiryMode
   /** 兑换时限（分钟），留空 = 跟随全站 */
   redeem_window: string
   description: string
@@ -367,10 +268,10 @@ const EMPTY_FORM: ProductForm = {
   mode: 'single',
   max_uses: '30',
   max_codes_per_user: '',
-  single_uses: '1',
   code_pattern: '',
   format: null,
   format_from_pattern: null,
+  expiry_mode: 'none',
   redeem_window: '',
   description: '',
   share_reward: '',
@@ -437,10 +338,10 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
       mode: p.mode,
       max_uses: String(p.max_uses),
       max_codes_per_user: p.max_codes_per_user === null ? '' : String(p.max_codes_per_user),
-      single_uses: p.mode === 'single' ? String(p.max_uses) : '1',
       code_pattern: p.code_pattern ?? '',
       format: p.code_format,
       format_from_pattern: p.format_from_pattern,
+      expiry_mode: p.expiry_mode ?? 'none',
       redeem_window: p.redeem_window_minutes === null ? '' : String(p.redeem_window_minutes),
       description: p.description ?? '',
       share_reward: p.share_reward_cents === null ? '' : ldc(p.share_reward_cents),
@@ -481,11 +382,12 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
     const body = {
       name: form.name,
       mode: form.mode,
-      max_uses: form.mode === 'multi' ? Number(form.max_uses) : Number(form.single_uses),
+      max_uses: form.mode === 'multi' ? Number(form.max_uses) : 1,
       max_codes_per_user: form.mode === 'single' && form.max_codes_per_user.trim() ? Number(form.max_codes_per_user) : null,
       // 设了格式选项就不用旧正则了；没设就保留旧正则
       code_pattern: form.format ? null : form.code_pattern.trim() || null,
       code_format: form.format,
+      expiry_mode: form.expiry_mode,
       redeem_window_minutes: redeemWindow,
       description: form.description.trim() || null,
       share_reward_cents: share,
@@ -684,12 +586,20 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
                     </TableCell>
                     <TableCell className="text-sm">
                       {p.mode === 'multi'
-                        ? `多人可用 · 每码 ${p.max_uses} 次`
-                        : `一次性${p.max_uses > 1 ? ` · 每码可设 1–${p.max_uses} 次` : ''} · ${p.max_codes_per_user === null ? '每人不限' : `每人 ${p.max_codes_per_user} 个`}`}
+                        ? `一码多用 · 每码最多 ${p.max_uses} 次`
+                        : `一次性码 · ${p.max_codes_per_user === null ? '每人不限' : `每人 ${p.max_codes_per_user} 个`}`}
+                      {p.expiry_mode && p.expiry_mode !== 'none' ? (
+                        <span className="block text-xs text-muted-foreground">
+                          有效期：{p.expiry_mode === 'required' ? '强制提供（过期自动销毁）' : '可提供'}
+                        </span>
+                      ) : null}
                       {p.format_hint ? (
                         <span className="block text-xs text-muted-foreground">{p.format_hint}</span>
                       ) : p.code_pattern ? (
                         <span className="block text-xs text-muted-foreground">旧正则：{p.code_pattern}</span>
+                      ) : null}
+                      {p.code_format?.hint ? (
+                        <span className="block text-xs text-muted-foreground">格式提示：{p.code_format.hint}</span>
                       ) : null}
                     </TableCell>
                     <TableCell className="tabular-nums">
@@ -746,19 +656,19 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
                       disabled={form.locked}
                       onClick={() => set({ mode: 'multi' })}
                     >
-                      多人可用码
+                      一码多用式
                     </Button>
                   </div>
                   <p className="text-xs text-muted-foreground">
                     {form.mode === 'single'
-                      ? '每个码只发给一个人，一个人可以分享好几个（比如 ChatterFly 每人 3 个）。'
-                      : '每人只有一个码，可以给很多人用，系统显示剩余次数并轮流发（比如 Muse 一个码 30 人）。'}
+                      ? '一次性码：每个码只用一次，允许用户在提交时一次填入多个码。'
+                      : '一码多用式：一个码可给多人使用，这里设定可用次数上限，分享者提交时需选择该码的可用次数。'}
                     {form.locked ? ' 已经有人分享了码，模式不能再改。' : ''}
                   </p>
                 </div>
                 {form.mode === 'multi' ? (
                   <div className="flex flex-col gap-2">
-                    <Label htmlFor="p-uses">每个码最多几人用</Label>
+                    <Label htmlFor="p-uses">每个码固定 / 最高可用次数</Label>
                     <Input
                       id="p-uses"
                       type="number"
@@ -767,46 +677,59 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
                       value={form.max_uses}
                       onChange={(e) => set({ max_uses: e.target.value })}
                     />
+                    <p className="text-xs text-muted-foreground">
+                      分享者提交时必须选择该码的可用次数（1 到此上限之间），之后也可以在「我的」里调整剩余次数。
+                    </p>
                   </div>
                 ) : (
-                  <>
-                    <div className="flex flex-col gap-2">
-                      <Label htmlFor="p-per">每人最多分享几个码</Label>
-                      <Input
-                        id="p-per"
-                        type="number"
-                        min={1}
-                        placeholder="留空表示不限"
-                        value={form.max_codes_per_user}
-                        onChange={(e) => set({ max_codes_per_user: e.target.value })}
-                      />
-                    </div>
-                    <div className="flex flex-col gap-2">
-                      <Label>每个码能用几次</Label>
-                      <div className="grid grid-cols-2 gap-2">
-                        <Button
-                          type="button"
-                          variant={form.single_uses === '2' ? 'outline' : 'default'}
-                          onClick={() => set({ single_uses: '1' })}
-                        >
-                          只能 1 次
-                        </Button>
-                        <Button
-                          type="button"
-                          variant={form.single_uses === '2' ? 'default' : 'outline'}
-                          onClick={() => set({ single_uses: '2' })}
-                        >
-                          分享者可选 1 或 2 次
-                        </Button>
-                      </div>
-                      <p className="text-xs text-muted-foreground">
-                        {form.single_uses === '2'
-                          ? '有的码一个能用两次（比如小豆）。分享时让分享者自己选这个码给 1 个人还是 2 个人用，默认 1 次。'
-                          : '每个码只发给一个人。'}
-                      </p>
-                    </div>
-                  </>
+                  <div className="flex flex-col gap-2">
+                    <Label htmlFor="p-per">每人最多分享几个码</Label>
+                    <Input
+                      id="p-per"
+                      type="number"
+                      min={1}
+                      placeholder="留空表示不限"
+                      value={form.max_codes_per_user}
+                      onChange={(e) => set({ max_codes_per_user: e.target.value })}
+                    />
+                  </div>
                 )}
+                <div className="flex flex-col gap-2">
+                  <Label>邀请码有效期</Label>
+                  <div className="grid grid-cols-3 gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={form.expiry_mode === 'none' ? 'default' : 'outline'}
+                      onClick={() => set({ expiry_mode: 'none' })}
+                    >
+                      不设有效期
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={form.expiry_mode === 'optional' ? 'default' : 'outline'}
+                      onClick={() => set({ expiry_mode: 'optional' })}
+                    >
+                      可提供
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={form.expiry_mode === 'required' ? 'default' : 'outline'}
+                      onClick={() => set({ expiry_mode: 'required' })}
+                    >
+                      强制提供
+                    </Button>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    {form.expiry_mode === 'required'
+                      ? '强制提供：分享者提交邀请码时必须填写有效期；过了有效期后，未用完的码会自动销毁。'
+                      : form.expiry_mode === 'optional'
+                        ? '可提供：分享者提交邀请码时可以选填有效期，供领取人参考（过期不会自动销毁）。'
+                        : '不开启邀请码有效期设置。'}
+                  </p>
+                </div>
                 <CodeFormatEditor
                   key={form.key ?? form.request_id ?? 'new'}
                   value={form.format}

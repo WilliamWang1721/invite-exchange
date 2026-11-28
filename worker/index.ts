@@ -18,9 +18,10 @@ import { mountFeedback } from './feedback'
 import { isTestPayment, TEST_ACCOUNT } from './test-payments'
 import { mountUserSupport } from './user-support'
 import { CODE_UNEXPIRED } from './code-expiry'
-import { checkAgainstFormat, formatFromPattern, formatHint, looksLikeUrl, parseFormat, storedFormat } from './code-format'
+import { dispatchUserNotify, mountExtras } from './extras'
+import { applyFormatPrefix, checkAgainstFormat, formatFromPattern, formatHint, looksLikeUrl, parseFormat, storedFormat } from './code-format'
 import {
-  handleStakeNotify, restrictedMessage, settleStake, rewardPctFor, runTrustJobs, scaledLimit, trustAdmin, trustApp, trustDev,
+  computeTrust, handleStakeNotify, restrictedMessage, settleStake, rewardPctFor, runTrustJobs, scaledLimit, trustAdmin, trustApp, trustDev,
   trustEffects, withTrustDeposit,
 } from './trust'
 import { relayLanes, queueTurn, type Lanes } from './relay-queue'
@@ -84,8 +85,6 @@ const LIMITS = {
   rewardCents: 1_000_000,
   /** 邀请链接最长多少字符（码本身还是 code） */
   url: 1000,
-  /** 一次性码每个码最多能设几次 */
-  singleMaxUses: 2,
   /** 兑换时限最长 7 天（分钟） */
   redeemWindow: 7 * 24 * 60,
 }
@@ -766,6 +765,8 @@ app.get('/me', async (c) => {
 
 type Mode = 'single' | 'multi'
 
+type ExpiryMode = 'none' | 'optional' | 'required'
+
 type ProductRow = {
   key: string
   name: string
@@ -789,6 +790,8 @@ type ProductRow = {
   redeem_window_minutes: number | null
   /** 提交格式选项 JSON（见 code-format.ts）；null = 没设，看旧的 code_pattern */
   code_format: string | null
+  /** 邀请码有效期模式：none 不设，optional 可提供，required 强制提供（过期自动销毁） */
+  expiry_mode: ExpiryMode
 }
 
 type DepositTier = { level: number; cents: number }
@@ -872,6 +875,7 @@ type ProductInput = {
   deposit_tiers?: unknown
   redeem_window_minutes?: unknown
   code_format?: unknown
+  expiry_mode?: unknown
   /** 「未登录不可查看」开关：true / 1 = 没登录的人只看到名称和说明，服务器不为他们查数据 */
   login_required?: unknown
   /** 只在通过产品申请时用：给申请人的备注 */
@@ -896,9 +900,8 @@ function checkProduct(b: ProductInput):
   let maxUses = 1
   let perUser: number | null = 1
   if (mode === 'single') {
-    // 一次性码：管理员设分享者最多能选几次（1 或 2），默认 1。从多人可用码改过来时旧值超出就回到 1。
-    const n = typeof b.max_uses === 'string' && b.max_uses.trim() !== '' ? Number(b.max_uses) : b.max_uses
-    maxUses = typeof n === 'number' && Number.isInteger(n) && n >= 1 ? Math.min(n, LIMITS.singleMaxUses) : 1
+    // 一次性码：固定每个码只用 1 次，支持一次提交多个码
+    maxUses = 1
   }
   if (mode === 'multi') {
     const n = intIn(b.max_uses, 1, LIMITS.maxUses)
@@ -946,10 +949,20 @@ function checkProduct(b: ProductInput):
   const tiers = parseTiers(b.deposit_tiers)
   if (!tiers) return { error: 'bad_tiers', message: '分档押金最多 5 档，每档等级 0 到 4 不能重复，押金不小于 0' }
 
+  const expiryMode: ExpiryMode | null =
+    empty(b.expiry_mode) || b.expiry_mode === 'none'
+      ? b.allow_code_expiry === true || b.allow_code_expiry === 1
+        ? 'optional'
+        : 'none'
+      : b.expiry_mode === 'optional' || b.expiry_mode === 'required'
+        ? b.expiry_mode
+        : null
+  if (!expiryMode) return { error: 'bad_expiry_mode', message: '有效期模式只能是不设、可提供或强制提供' }
+
   return {
     value: {
       name,
-      allow_code_expiry: b.allow_code_expiry === true || b.allow_code_expiry === 1 ? 1 : 0,
+      allow_code_expiry: expiryMode === 'none' ? 0 : 1,
       mode,
       max_uses: maxUses,
       max_codes_per_user: perUser,
@@ -963,6 +976,7 @@ function checkProduct(b: ProductInput):
       deposit_tiers: tiers.length ? JSON.stringify(tiers) : null,
       redeem_window_minutes: windowMin,
       code_format: fmt.value ? JSON.stringify(fmt.value) : null,
+      expiry_mode: expiryMode,
     },
   }
 }
@@ -1001,6 +1015,7 @@ type PublicProductRow = {
   deposit_tiers: string | null
   has_pattern: number
   code_format: string | null
+  expiry_mode: ExpiryMode
   own_redeem_window: number | null
   waiting_relays: number
   queue_reserved: number
@@ -1028,7 +1043,7 @@ async function loadPublicProducts(db: D1Database, anon = false): Promise<PublicP
         `SELECT p.key, p.name, p.login_required, p.allow_code_expiry, p.mode, p.max_uses, p.max_codes_per_user, p.description,
                 p.share_reward_cents, p.claim_reward_cents, p.relay_required,
                 p.deposit_cents AS own_deposit_cents, p.min_trust_level AS own_min_trust, p.deposit_tiers,
-                p.code_pattern IS NOT NULL AS has_pattern, p.code_format,
+                p.code_pattern IS NOT NULL AS has_pattern, p.code_format, p.expiry_mode,
                 p.redeem_window_minutes AS own_redeem_window,
                 ${stat(`(SELECT COUNT(*) FROM relay_deposits d
                   WHERE d.product_key = p.key AND d.status = 'used' AND d.relay_code_id IS NULL
@@ -1106,8 +1121,37 @@ function dropProductsCache(c: Context<AppEnv>) {
   if (wait) wait(p)
 }
 
+/** 强制提供有效期模式：过了有效期的可用码自动销毁（清空码内容、取消排队留码、解绑未退接力记录） */
+async function destroyExpiredCodes(env: Env, at = now(), waitUntil?: WaitUntil): Promise<number> {
+  const { results } = await env.DB.prepare(
+    `SELECT c.id
+       FROM codes c JOIN products p ON p.key = c.product_key
+      WHERE c.status = 'available' AND c.expires_at IS NOT NULL AND c.expires_at <= ?
+        AND p.expiry_mode = 'required'
+      LIMIT 200`,
+  )
+    .bind(at)
+    .all<{ id: string }>()
+  if (!results.length) return 0
+  for (const r of results) {
+    await cancelOffers(env, 'code', r.id, waitUntil)
+  }
+  await env.DB.batch(
+    results.flatMap((r) => [
+      env.DB.prepare(
+        "UPDATE relay_deposits SET relay_code_id = NULL, updated_at = ? WHERE relay_code_id = ? AND status = 'used'",
+      ).bind(at, r.id),
+      env.DB.prepare("UPDATE codes SET status = 'withdrawn', code = NULL WHERE id = ? AND status = 'available'").bind(
+        r.id,
+      ),
+    ]),
+  )
+  return results.length
+}
+
 app.get('/products', async (c) => {
   noStore(c)
+  if (await destroyExpiredCodes(c.env, now(), waitUntilOf(c))) dropProductsCache(c)
   const user = c.get('user')
   const { rows, totals, settings } = await publicProducts(c, !user)
   const db = c.env.DB
@@ -1116,8 +1160,9 @@ app.get('/products', async (c) => {
   const mine = new Map<string, { mine_available: number; mine_codes: number }>()
   const claimed = new Set<string>()
   const deposits = new Map<string, { has: boolean; queuePos: number | null }>()
+  const cooldowns = new Map<string, number>()
   if (user) {
-    const [shared, claims, deps] = await Promise.all([
+    const [shared, claims, deps, cds] = await Promise.all([
       db
         .prepare(
           `SELECT c.product_key,
@@ -1137,8 +1182,18 @@ app.get('/products', async (c) => {
         )
         .bind(user.id)
         .all<{ id: string; product_key: string; queued: number; order_at: number }>(),
+      db
+        .prepare(
+          `SELECT product_key, MAX(created_at) AS last_at
+             FROM reports
+            WHERE reporter_id = ? AND category = 'unwanted' AND created_at > ?
+            GROUP BY product_key`,
+        )
+        .bind(user.id, now() - UNWANTED_COOLDOWN_MS)
+        .all<{ product_key: string; last_at: number }>(),
     ])
     for (const r of shared.results) mine.set(r.product_key, r)
+    for (const cd of cds.results) cooldowns.set(cd.product_key, cd.last_at + UNWANTED_COOLDOWN_MS)
     for (const r of claims.results) claimed.add(r.product_key)
     for (const d of deps.results) {
       const cur = deposits.get(d.product_key) ?? { has: true, queuePos: null }
@@ -1188,6 +1243,7 @@ app.get('/products', async (c) => {
       i_claimed: claimed.has(p.key) ? 1 : 0,
       has_deposit: d ? 1 : 0,
       my_queue_pos: d?.queuePos ?? null,
+      cooldown_until: cooldowns.get(p.key) ?? null,
       // 接力链：池子里能领的码 + 已被领走、还没放回下一个码的。每条链同一时间只有一个码在流转。
       relay_chains: chains,
       // 即时链 / 排队链各几条（按管理员设的比例和当前链数自动算）；queue = 0 表示现在不开排队
@@ -1412,33 +1468,23 @@ app.post('/codes', async (c) => {
     .bind(body?.product_key ?? '')
     .first<ProductRow>()
   if (!product) return fail(c, 404, 'no_product', '请选择一个广场上已有的产品')
-  const expiry = body?.expires_at
-  const expiresAt = expiry === undefined || expiry === null ? null : expiry
-  if (expiresAt !== null && !product.allow_code_expiry) return fail(c, 400, 'expiry_disabled', '这个产品未开放邀请码有效期')
-  if (expiresAt !== null && (typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt) || expiresAt <= now() || expiresAt > 8640000000000000)) {
-    return fail(c, 400, 'bad_expiry', '有效期需要是将来的有效时间')
+
+  if ((product.expiry_mode ?? 'none') === 'none' && body?.expires_at !== undefined && body.expires_at !== null) {
+    return fail(c, 400, 'expiry_disabled', '这个产品未开放邀请码有效期')
   }
 
   const note = (body?.note ?? '').trim().slice(0, LIMITS.note) || null
-  const codes = [
-    ...new Set(
-      (body?.codes ?? '')
-        .split(/\r?\n/)
-        .map((s) => s.trim())
-        .filter(Boolean),
-    ),
-  ]
-  if (codes.length === 0) return fail(c, 400, 'no_codes', '至少填一个邀请码')
-  if (codes.length > LIMITS.codesPerPost) {
+  const fmt = storedFormat(product.code_format)
+  const rawCodes = (body?.codes ?? '')
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  if (rawCodes.length === 0) return fail(c, 400, 'no_codes', '至少填一个邀请码')
+  if (rawCodes.length > LIMITS.codesPerPost) {
     return fail(c, 400, 'too_many', `一次最多 ${LIMITS.codesPerPost} 个`)
   }
-  if (codes.some((x) => x.length > (looksLikeUrl(x) ? LIMITS.url : LIMITS.code))) {
-    return fail(c, 400, 'code_too_long', `单个邀请码不超过 ${LIMITS.code} 个字符，链接不超过 ${LIMITS.url} 个字符`)
-  }
-  const fmt = storedFormat(product.code_format)
-  const re = fmt ? null : compilePattern(product.code_pattern)
   if (fmt) {
-    for (const x of codes) {
+    for (const x of rawCodes) {
       const why = checkAgainstFormat(fmt, x)
       if (why) {
         const show = x.length > 40 ? `${x.slice(0, 40)}…` : x
@@ -1446,10 +1492,33 @@ app.post('/codes', async (c) => {
       }
     }
   }
+  const codes = [...new Set(rawCodes.map((x) => applyFormatPrefix(fmt, x)))]
+  if (codes.some((x) => x.length > (looksLikeUrl(x) ? LIMITS.url : LIMITS.code))) {
+    return fail(c, 400, 'code_too_long', `单个邀请码不超过 ${LIMITS.code} 个字符，链接不超过 ${LIMITS.url} 个字符`)
+  }
+  const re = fmt ? null : compilePattern(product.code_pattern)
   if (re) {
     const bad = codes.filter((x) => !re.test(x))
     if (bad.length) {
       return fail(c, 400, 'bad_format', `有 ${bad.length} 个码不像 ${product.name} 的邀请码，比如「${bad[0]}」`)
+    }
+  }
+
+  const t = now()
+  let expiresAt: number | null = null
+  const expiryMode: ExpiryMode = product.expiry_mode ?? 'none'
+  if (expiryMode !== 'none') {
+    const rawExp = body?.expires_at
+    if (rawExp === undefined || rawExp === null || rawExp === '') {
+      if (expiryMode === 'required') {
+        return fail(c, 400, 'expires_at_required', `${product.name} 要求填写邀请码有效期`)
+      }
+    } else {
+      const n = rawExp
+      if (typeof n !== 'number' || !Number.isSafeInteger(n) || n <= t || n > 8640000000000000) {
+        return fail(c, 400, 'bad_expiry', '有效期需要是将来的有效时间')
+      }
+      expiresAt = n
     }
   }
 
@@ -1461,19 +1530,13 @@ app.post('/codes', async (c) => {
   const have = mine?.n ?? 0
 
   let uses = 1
-  if (product.mode === 'single' && product.max_uses > 1) {
-    // 一次性码可以设每个码给 1 个人还是 2 个人用（比如小豆的码一个能用两次）；不填 = 1 次
-    const n = body?.uses === undefined || body?.uses === '' || body?.uses === null ? 1 : intIn(body.uses, 1, product.max_uses)
-    if (n === null) return fail(c, 400, 'bad_uses', `每个码可用次数需要 1 到 ${product.max_uses}`)
-    uses = n
-  }
   if (product.mode === 'multi') {
     if (codes.length > 1) return fail(c, 400, 'one_code', `${product.name} 每人只有一个邀请码，一次只能放一个`)
     if (have > 0) {
       return fail(c, 409, 'has_code', `你已经分享过 ${product.name} 的码了，可以在「我的」里改剩余次数`)
     }
-    const n = body?.uses === undefined || body?.uses === '' ? product.max_uses : intIn(body.uses, 1, product.max_uses)
-    if (n === null) return fail(c, 400, 'bad_uses', `剩余可用次数需要 1 到 ${product.max_uses}`)
+    const n = body?.uses === undefined || body?.uses === '' || body?.uses === null ? product.max_uses : intIn(body.uses, 1, product.max_uses)
+    if (n === null) return fail(c, 400, 'bad_uses', `可用次数需要 1 到 ${product.max_uses}`)
     uses = n
   } else if (product.max_codes_per_user !== null && have + codes.length > product.max_codes_per_user) {
     const left = Math.max(0, product.max_codes_per_user - have)
@@ -1484,8 +1547,6 @@ app.post('/codes', async (c) => {
       `${product.name} 每人最多分享 ${product.max_codes_per_user} 个码，你还能放 ${left} 个`,
     )
   }
-
-  const t = now()
   // Exchange Trust：受限不能分享，观察期每日上限减半
   const xt = await trustEffects(c.env.DB, user.id)
   if (!xt.can_share) return fail(c, 403, 'trust_restricted', restrictedMessage(xt, 'share'))
@@ -2521,6 +2582,7 @@ export function serveQueue(env: Env, key: string, _waitUntil?: WaitUntil, at = n
 }
 
 async function serveQueueNow(env: Env, key: string, at: number) {
+  await destroyExpiredCodes(env, at)
   await expireOffers(env, key, at)
   const qs = await getQueueSettings(env.DB)
   let offered = 0
@@ -2893,6 +2955,26 @@ app.post('/claim', async (c) => {
   }
 
   const t = now()
+  // 弃用该产品邀请码后的 12 小时冷静期（仅限制同一产品，其他产品不受影响）
+  const cool = await c.env.DB.prepare(
+    `SELECT created_at FROM reports
+      WHERE reporter_id = ? AND product_key = ? AND category = 'unwanted' AND created_at > ?
+      ORDER BY created_at DESC LIMIT 1`,
+  )
+    .bind(user.id, key, t - UNWANTED_COOLDOWN_MS)
+    .first<{ created_at: number }>()
+  if (cool) {
+    const leftMs = Math.max(60_000, cool.created_at + UNWANTED_COOLDOWN_MS - t)
+    const hrs = Math.floor(leftMs / (60 * 60 * 1000))
+    const mins = Math.ceil((leftMs % (60 * 60 * 1000)) / 60_000)
+    const leftText = hrs > 0 ? `${hrs} 小时 ${mins} 分钟` : `${mins} 分钟`
+    return fail(
+      c,
+      429,
+      'unwanted_cooldown',
+      `你刚弃用了这个产品的邀请码，需冷静 12 小时后才能再次领取（还剩 ${leftText}），其他产品不受影响`,
+    )
+  }
   const maxClaims = scaledLimit(num(c.env.MAX_CLAIMS_PER_DAY, 5), xt)
 
   // 要接力的产品：先付押金。
@@ -2924,6 +3006,8 @@ app.post('/claim', async (c) => {
     }
   }
 
+  // 强制有效期模式下，先销毁已过期的码，避免领到过期码
+  await destroyExpiredCodes(c.env, t, waitUntilOf(c))
   // 有人排队时先看是不是轮到排队的人（按即时 : 排队的比例），轮到就把码留给 TA
   await serveQueue(c.env, key, waitUntilOf(c))
   const row = await grantCode(c.env, user.id, key, deposit?.id ?? null, maxClaims, waitUntilOf(c))
@@ -2947,7 +3031,7 @@ app.post('/claim', async (c) => {
         WHERE c.id = ?`,
     )
       .bind(row.code_id)
-      .first<{ note: string | null; product: string; mode: Mode; code_uses: number; sharer_username: string; sharer_accepts_tips: number }>()
+      .first<{ note: string | null; expires_at: number | null; product: string; mode: Mode; code_uses: number; sharer_username: string; sharer_accepts_tips: number }>()
     return c.json({
       claim: {
         id: row.id,
@@ -2999,29 +3083,89 @@ app.post('/claims/:id/thanks', async (c) => {
 })
 
 // 领取人反馈码用不了：先扣下这个码还没发的奖励，等管理员处理
+const REPORT_CATEGORIES = ['code_invalid', 'wrong_product', 'unwanted', 'personal_reason', 'other'] as const
+type ReportCategory = (typeof REPORT_CATEGORIES)[number]
+const UNWANTED_CREDIT_PENALTY = 5
+const UNWANTED_COOLDOWN_MS = 12 * 60 * 60 * 1000
+
 app.post('/claims/:id/report', async (c) => {
   const user = requireUser(c)
   if (!user) return fail(c, 401, 'login_required', '请先登录')
-  const body = await c.req.json<{ reason?: string }>().catch(() => null)
+  const body = await c.req.json<{ category?: unknown; reason?: string }>().catch(() => null)
+  const rawCat = body?.category === undefined || body?.category === null || body?.category === '' ? 'code_invalid' : body.category
+  if (typeof rawCat !== 'string' || !(REPORT_CATEGORIES as readonly string[]).includes(rawCat)) {
+    return fail(c, 400, 'bad_category', '请选择有效的问题分类')
+  }
+  const category = rawCat as ReportCategory
   const reason = (body?.reason ?? '').trim().slice(0, LIMITS.reason) || null
   const claim = await c.env.DB.prepare('SELECT * FROM claims WHERE id = ? AND user_id = ? AND void_at IS NULL')
     .bind(c.req.param('id'), user.id)
     .first<{ id: string; code_id: string; product_key: string; sharer_id: number }>()
   if (!claim) return fail(c, 404, 'not_found', '没有这条领取记录')
   const t = now()
+
+  // 「不想要这个码了」：扣除领取人信用分，将该码重新放回号池，并匿名向分享者反馈此记录（不透露领取人用户名）
+  if (category === 'unwanted') {
+    const r = await c.env.DB.prepare(
+      `INSERT OR IGNORE INTO reports (id, claim_id, code_id, product_key, reporter_id, sharer_id, category, reason, status, created_at, resolved_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'unwanted', ?, 'confirmed', ?, ?)`,
+    )
+      .bind(crypto.randomUUID(), claim.id, claim.code_id, claim.product_key, user.id, claim.sharer_id, reason, t, t)
+      .run()
+    if (!r.meta.changes) return fail(c, 409, 'already_reported', '这个码你已经报告过问题了')
+
+    const prodInfo = await c.env.DB.prepare('SELECT name, created_by FROM products WHERE key = ?')
+      .bind(claim.product_key)
+      .first<{ name: string; created_by: number }>()
+    const prodName = prodInfo?.name ?? claim.product_key
+    // 使用产品创建者（管理员）或分享者自身作为系统通知发送方，绝不暴露领取人身份
+    const systemSenderId = prodInfo?.created_by ?? claim.sharer_id
+    const noticeText = `【系统提醒：邀请码已重新放回号池】\n你分享的「${prodName}」邀请码因有匿名领取人选择「不想要这个码了」，系统已扣除对方 ${UNWANTED_CREDIT_PENALTY} 点信用分，并将该码重新放回号池。${reason ? `\n对方补充说明：${reason}` : ''}\n提示：该码曾展示给该领取人，若你担心泄露风险，可随时在「我的 → 我分享的」里撤回。`
+
+    await c.env.DB.batch([
+      // 补回 1 次可用次数并将码重新置为 available（因为 claims 表保留已作废记录用于外键与审计）
+      c.env.DB.prepare(
+        "UPDATE codes SET status = 'available', max_uses = max_uses + 1 WHERE id = ? AND status <> 'withdrawn'",
+      ).bind(claim.code_id),
+      c.env.DB.prepare('UPDATE claims SET void_at = ? WHERE id = ? AND void_at IS NULL').bind(t, claim.id),
+      c.env.DB.prepare(
+        `UPDATE users
+            SET xt_adjust = MAX(-100, COALESCE(xt_adjust, 0) - ?1),
+                xt_note = ?2,
+                xt_adjusted_at = ?3
+          WHERE id = ?4`,
+      ).bind(UNWANTED_CREDIT_PENALTY, `弃用已领取的邀请码自动扣 ${UNWANTED_CREDIT_PENALTY} 分`, t, user.id),
+      c.env.DB.prepare(
+        'INSERT INTO user_messages (id, sender_id, recipient_id, content, created_at) VALUES (?, ?, ?, ?, ?)',
+      ).bind(crypto.randomUUID(), systemSenderId, claim.sharer_id, noticeText.slice(0, 1000), t),
+    ])
+    await computeTrust(c.env.DB, user.id, t)
+    await serveQueue(c.env, claim.product_key, waitUntilOf(c))
+    dispatchUserNotify(c.env.DB, claim.sharer_id, '邀请码已重新放回号池', noticeText, waitUntilOf(c))
+    return c.json({
+      ok: true,
+      returned_to_pool: true,
+      credit_deducted: UNWANTED_CREDIT_PENALTY,
+      cooldown_until: t + UNWANTED_COOLDOWN_MS,
+    })
+  }
+
   const r = await c.env.DB.prepare(
-    `INSERT OR IGNORE INTO reports (id, claim_id, code_id, product_key, reporter_id, sharer_id, reason, status, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?)`,
+    `INSERT OR IGNORE INTO reports (id, claim_id, code_id, product_key, reporter_id, sharer_id, category, reason, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)`,
   )
-    .bind(crypto.randomUUID(), claim.id, claim.code_id, claim.product_key, user.id, claim.sharer_id, reason, t)
+    .bind(crypto.randomUUID(), claim.id, claim.code_id, claim.product_key, user.id, claim.sharer_id, category, reason, t)
     .run()
-  if (!r.meta.changes) return fail(c, 409, 'already_reported', '这个码你已经反馈过了')
-  await c.env.DB.prepare(
-    "UPDATE payouts SET status = 'held', updated_at = ? WHERE code_id = ? AND status IN ('pending', 'failed')",
-  )
-    .bind(t, claim.code_id)
-    .run()
-  return c.json({ ok: true })
+  if (!r.meta.changes) return fail(c, 409, 'already_reported', '这个码你已经报告过问题了')
+  // 只有「码不可用」才暂扣分享者奖励，由管理员断夺此码最终去向
+  if (category === 'code_invalid') {
+    await c.env.DB.prepare(
+      "UPDATE payouts SET status = 'held', updated_at = ? WHERE code_id = ? AND status IN ('pending', 'failed')",
+    )
+      .bind(t, claim.code_id)
+      .run()
+  }
+  return c.json({ ok: true, returned_to_pool: false, credit_deducted: 0 })
 })
 
 // 确认一个码无效（管理员确认，或领取人自己退还的一次性码）：
@@ -3221,11 +3365,13 @@ const CODE_COLUMNS = `c.id, c.product_key, p.name AS product, p.mode, c.code, c.
             c.max_uses, c.expires_at, p.max_uses AS product_max_uses,
             (SELECT COUNT(*) FROM claims x WHERE x.code_id = c.id) AS used,
             (SELECT COUNT(*) FROM claims x WHERE x.code_id = c.id AND x.thanked_at IS NOT NULL) AS thanks,
-            (SELECT COUNT(*) FROM reports r WHERE r.code_id = c.id AND r.status = 'open') AS reports_open`
+            (SELECT COUNT(*) FROM reports r WHERE r.code_id = c.id AND r.status = 'open') AS reports_open,
+            (SELECT COUNT(*) FROM reports r WHERE r.code_id = c.id AND r.category = 'unwanted') AS unwanted_returns`
 
 app.get('/my/shared', async (c) => {
   const user = requireUser(c)
   if (!user) return fail(c, 401, 'login_required', '请先登录')
+  await destroyExpiredCodes(c.env, now(), waitUntilOf(c))
   const { results: codes } = await c.env.DB.prepare(
     `SELECT ${CODE_COLUMNS}
        FROM codes c JOIN products p ON p.key = c.product_key
@@ -3298,20 +3444,85 @@ app.get('/my/claimed', async (c) => {
 
 const admin = new Hono<AppEnv>()
 
+function describeAdminAction(method: string, path: string): string {
+  const p = path.replace(/^\/api(?:\/v1)?\/admin/, '')
+  if (p.startsWith('/products') && method === 'POST') return '新建产品'
+  if (p.startsWith('/products') && method === 'PATCH') return '修改产品设置'
+  if (p.includes('/product-requests/') && p.endsWith('/approve')) return '通过产品申请'
+  if (p.includes('/product-requests/') && p.endsWith('/reject')) return '拒绝产品申请'
+  if (p.includes('/reports/')) return '处理问题/无效反馈'
+  if (p.includes('/appeals/') && p.endsWith('/approve')) return '通过二次分享申诉'
+  if (p.includes('/appeals/') && p.endsWith('/reject')) return '驳回二次分享申诉'
+  if (p.includes('/feedback/') && p.endsWith('/resolve')) return '处理网站反馈'
+  if (p === '/messages' && method === 'POST') return '发送管理员站内私信'
+  if (p.includes('/messages/') && p.endsWith('/handle')) return '处理用户私信回复'
+  if (p.startsWith('/changelogs') && method === 'POST') return '发布更新日志或公告'
+  if (p.startsWith('/changelogs') && method === 'PATCH') return '修改更新日志或公告'
+  if (p.startsWith('/changelogs') && method === 'DELETE') return '删除更新日志或公告'
+  if (p.includes('/relay-queue/alerts/')) return '处理接力告警'
+  if (p.startsWith('/deposits')) return '操作押金管理'
+  if (p.startsWith('/payouts')) return '操作奖励发放'
+  if (p.startsWith('/trust')) return '操作信用管理'
+  if (p.startsWith('/settings')) return '修改全站设置'
+  if (p.startsWith('/credentials')) return '修改系统凭证'
+  if (p.startsWith('/codes')) return '管理邀请码'
+  return `${method} ${p}`
+}
+
 admin.use('*', async (c, next) => {
   const u = c.get('user')
   if (!u) return fail(c, 401, 'login_required', '请先登录')
   if (!u.is_admin) return fail(c, 403, 'not_admin', '只有管理员能用')
   await next()
+  if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
+    const path = new URL(c.req.url).pathname
+    const action = describeAdminAction(c.req.method, path)
+    const write = c.env.DB.prepare(
+      `INSERT INTO admin_audit_logs (id, admin_id, method, path, action, detail, status_code, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+      .bind(crypto.randomUUID(), u.id, c.req.method, path, action, null, c.res.status, now())
+      .run()
+      .catch(() => {})
+    const wait = waitUntilOf(c)
+    if (wait) wait(write)
+    else await write
+  }
 })
 
 // 后台标签上的数字：只数个数，不拉列表
 admin.get('/summary', async (c) => {
   const r = await c.env.DB.prepare(
     `SELECT (SELECT COUNT(*) FROM reports WHERE status = 'open') AS open_reports,
-            (SELECT COUNT(*) FROM product_requests WHERE status = 'pending') AS pending_requests`,
-  ).first<{ open_reports: number; pending_requests: number }>()
-  return c.json({ open_reports: r?.open_reports ?? 0, pending_requests: r?.pending_requests ?? 0 })
+            (SELECT COUNT(*) FROM product_requests WHERE status = 'pending') AS pending_requests,
+            (SELECT COUNT(*) FROM reshare_appeals WHERE status = 'pending') AS pending_appeals,
+            (SELECT COUNT(*) FROM site_feedback WHERE status = 'open') AS open_feedback,
+            (SELECT COUNT(*) FROM user_messages WHERE reply_content IS NOT NULL AND reply_handled_at IS NULL) AS unread_replies,
+            (SELECT COUNT(*) FROM relay_alerts WHERE resolved_at IS NULL) AS open_relay_alerts`,
+  ).first<{
+    open_reports: number
+    pending_requests: number
+    pending_appeals: number
+    open_feedback: number
+    unread_replies: number
+    open_relay_alerts: number
+  }>()
+  const open_reports = r?.open_reports ?? 0
+  const pending_requests = r?.pending_requests ?? 0
+  const pending_appeals = r?.pending_appeals ?? 0
+  const open_feedback = r?.open_feedback ?? 0
+  const unread_replies = r?.unread_replies ?? 0
+  const open_relay_alerts = r?.open_relay_alerts ?? 0
+  const total_issues = open_reports + pending_appeals + open_feedback + unread_replies + open_relay_alerts
+  return c.json({
+    open_reports,
+    pending_requests,
+    pending_appeals,
+    open_feedback,
+    unread_replies,
+    open_relay_alerts,
+    total_issues,
+  })
 })
 
 // 凭证：只返回设没设、来源和更新时间，不返回值
@@ -3355,6 +3566,7 @@ admin.delete('/credentials/:key', async (c) => {
 })
 
 admin.get('/products', async (c) => {
+  await destroyExpiredCodes(c.env, now(), waitUntilOf(c))
   // lite=1：只要产品名（邀请码栏的筛选下拉框用），不算码数、领取数这些统计
   if (c.req.query('lite') === '1') {
     const { results } = await c.env.DB.prepare(
@@ -3366,7 +3578,7 @@ admin.get('/products', async (c) => {
     `SELECT p.key, p.name, p.mode, p.max_uses, p.max_codes_per_user, p.code_pattern, p.description,
             p.active, p.created_at, p.share_reward_cents, p.claim_reward_cents, p.relay_required,
             p.deposit_cents, p.min_trust_level, p.deposit_tiers, p.redeem_window_minutes, p.code_format,
-            p.login_required, p.allow_code_expiry,
+            p.expiry_mode, p.allow_code_expiry, p.login_required,
             (SELECT COUNT(*) FROM codes c WHERE c.product_key = p.key AND c.status <> 'withdrawn') AS codes,
             (SELECT COALESCE(SUM(${REMAINING}), 0) FROM codes c
               WHERE c.product_key = p.key AND c.status = 'available' AND ${CODE_UNEXPIRED}) AS available,
@@ -3402,7 +3614,7 @@ admin.post('/products', async (c) => {
     `INSERT OR IGNORE INTO products
        (key, name, created_by, created_at, updated_at, mode, max_uses, max_codes_per_user, code_pattern, description,
         share_reward_cents, claim_reward_cents, relay_required, deposit_cents, min_trust_level, deposit_tiers,
-        redeem_window_minutes, code_format, allow_code_expiry, active)
+        redeem_window_minutes, code_format, expiry_mode, active)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
   )
     .bind(
@@ -3424,7 +3636,7 @@ admin.post('/products', async (c) => {
       v.deposit_tiers,
       v.redeem_window_minutes,
       v.code_format,
-      v.allow_code_expiry,
+      v.expiry_mode,
     )
     .run()
   if (!r.meta.changes) return fail(c, 409, 'exists', `已经有 ${v.name} 这个产品了`)
@@ -3442,6 +3654,10 @@ admin.patch('/products/:key', async (c) => {
   if (!cur) return fail(c, 404, 'no_product', '没有这个产品')
   const body = await c.req.json<ProductInput>().catch(() => ({}) as ProductInput)
   const merged: ProductInput = { ...cur, ...body }
+  if (body.expiry_mode === undefined && body.allow_code_expiry !== undefined) {
+    const allow = body.allow_code_expiry === true || body.allow_code_expiry === 1
+    merged.expiry_mode = !allow ? 'none' : cur.expiry_mode === 'required' ? 'required' : 'optional'
+  }
   const checked = checkProduct(merged)
   if ('error' in checked) return fail(c, 400, checked.error, checked.message)
   const v = checked.value
@@ -3459,7 +3675,7 @@ admin.patch('/products/:key', async (c) => {
   await c.env.DB.prepare(
     `UPDATE products SET name = ?, mode = ?, max_uses = ?, max_codes_per_user = ?, code_pattern = ?,
             description = ?, share_reward_cents = ?, claim_reward_cents = ?, relay_required = ?, deposit_cents = ?,
-            min_trust_level = ?, deposit_tiers = ?, redeem_window_minutes = ?, code_format = ?, allow_code_expiry = ?, active = ?,
+            min_trust_level = ?, deposit_tiers = ?, redeem_window_minutes = ?, code_format = ?, expiry_mode = ?, active = ?,
             login_required = ?, updated_at = ?
       WHERE key = ?`,
   )
@@ -3478,7 +3694,7 @@ admin.patch('/products/:key', async (c) => {
       v.deposit_tiers,
       v.redeem_window_minutes,
       v.code_format,
-      v.allow_code_expiry,
+      v.expiry_mode,
       active,
       loginRequired,
       now(),
@@ -3529,7 +3745,7 @@ admin.get('/reports', async (c) => {
   const page = pageOf(c.req)
   const status = c.req.query('status') ?? 'open'
   const { results } = await c.env.DB.prepare(
-    `SELECT r.id, r.code_id, r.claim_id, r.reason, r.status, r.self_return, r.created_at, r.resolved_at,
+    `SELECT r.id, r.code_id, r.claim_id, r.category, r.reason, r.status, r.self_return, r.created_at, r.resolved_at,
             p.name AS product, p.mode, x.code, c.status AS code_status,
             ru.username AS reporter_username, ru.avatar_url AS reporter_avatar,
             su.username AS sharer_username, su.avatar_url AS sharer_avatar,
@@ -3843,7 +4059,7 @@ admin.post('/product-requests/:id/approve', async (c) => {
         `INSERT INTO products
            (key, name, created_by, created_at, updated_at, mode, max_uses, max_codes_per_user, code_pattern, description,
             share_reward_cents, claim_reward_cents, relay_required, deposit_cents, min_trust_level, deposit_tiers,
-            redeem_window_minutes, code_format, allow_code_expiry, active)
+            redeem_window_minutes, code_format, expiry_mode, active)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
       ).bind(
         key,
@@ -3864,7 +4080,7 @@ admin.post('/product-requests/:id/approve', async (c) => {
         v.deposit_tiers,
         v.redeem_window_minutes,
         v.code_format,
-        v.allow_code_expiry,
+        v.expiry_mode,
       )
   const note = typeof body.admin_note === 'string' ? body.admin_note.trim().slice(0, LIMITS.adminNote) || null : null
   await c.env.DB.batch([
@@ -4122,6 +4338,7 @@ admin.route('/trust', trustAdmin)
 mountCommunity(app, admin)
 mountSearch(app, admin)
 mountFeedback(app, admin)
+mountExtras(app, admin)
 mountUserSupport(admin)
 // 个人 API 令牌和 /api/v1 文档（worker/api-tokens.ts）
 mountApiTokens(app)
@@ -4156,6 +4373,7 @@ export default {
       await pruneDm(env.DB)
     }
     await backfillCodeHashes(env, 500)
+    await destroyExpiredCodes(env)
     await runRelayHousekeeping(env)
     await serveAllQueues(env)
     await runPayouts(env)

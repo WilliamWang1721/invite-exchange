@@ -6,6 +6,14 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -13,7 +21,8 @@ import { Textarea } from '@/components/ui/textarea'
 import { RequestProductDialog } from '@/components/request-product-dialog'
 
 import { api, ApiError, ldc, loginUrl, type Limits, type Product, type User } from '@/lib/api'
-import { checkAgainstFormat } from '../../worker/code-format'
+import { extrasApi } from '@/lib/extras-api'
+import { applyFormatPrefix, checkAgainstFormat } from '../../worker/code-format'
 
 type Props = { user: User | null; limits: Limits | null; version: number; onShared: () => void }
 
@@ -22,10 +31,14 @@ export function SharePage({ user, limits, version, onShared }: Props) {
   const [key, setKey] = useState('')
   const [codes, setCodes] = useState('')
   const [uses, setUses] = useState('')
+  const [expiresAtInput, setExpiresAtInput] = useState('')
   const [note, setNote] = useState('')
-  const [expires, setExpires] = useState('')
   const [busy, setBusy] = useState(false)
   const [requesting, setRequesting] = useState(false)
+  const [appealCandidate, setAppealCandidate] = useState<{ code: string; message: string } | null>(null)
+  const [appealOpen, setAppealOpen] = useState(false)
+  const [appealReason, setAppealReason] = useState('')
+  const [appealBusy, setAppealBusy] = useState(false)
 
   // 没登录时这个页面只显示登录提示，不拉产品列表
   useEffect(() => {
@@ -42,8 +55,21 @@ export function SharePage({ user, limits, version, onShared }: Props) {
   const left =
     product && product.max_codes_per_user !== null ? Math.max(0, product.max_codes_per_user - product.mine_codes) : null
   const blocked = !!product && ((multi && product.mine_codes > 0) || left === 0)
-  // 一次性码可以选每个码用 1 次还是 2 次（管理员允许时）
+  const parsedUses = uses.trim() ? Number(uses) : null
+  const missingUses = !!product && multi && !uses.trim()
+  const badUses =
+    !!product &&
+    multi &&
+    parsedUses !== null &&
+    (!Number.isInteger(parsedUses) || parsedUses < 1 || parsedUses > product.max_uses)
   const singleChoice = !!product && !multi && product.max_uses > 1
+  const expiryMode = product?.expiry_mode ?? 'none'
+  const parsedExpiresAt = expiresAtInput ? new Date(expiresAtInput).getTime() : null
+  const missingExpiry = expiryMode === 'required' && !expiresAtInput
+  const badExpiry =
+    expiryMode !== 'none' &&
+    parsedExpiresAt !== null &&
+    (!Number.isFinite(parsedExpiresAt) || parsedExpiresAt <= Date.now())
   // 提交前先按格式查一遍，不对的直接标出来
   const badLine = product?.code_format
     ? lines.map((l) => ({ l, why: checkAgainstFormat(product.code_format!, l) })).find((x) => x.why)
@@ -69,36 +95,51 @@ export function SharePage({ user, limits, version, onShared }: Props) {
     setKey(k)
     setCodes('')
     setUses('')
-    setExpires('')
+    setExpiresAtInput('')
+    setAppealCandidate(null)
+  }
+
+  const setExpiryOffsetDays = (days: number) => {
+    const d = new Date(Date.now() + days * 24 * 60 * 60 * 1000)
+    const pad = (n: number) => String(n).padStart(2, '0')
+    setExpiresAtInput(
+      `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`,
+    )
   }
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
     if (!product) return
-    const expiresAt = product.allow_code_expiry && expires ? new Date(expires).getTime() : null
-    if (expiresAt !== null && (!Number.isFinite(expiresAt) || expiresAt <= Date.now())) return toast.error('请选择将来的失效时间')
     setBusy(true)
     try {
       const r = await api.share({
         product_key: product.key,
         codes: multi ? codes.trim() : codes,
         note,
-        expires_at: expiresAt,
+        expires_at: expiryMode !== 'none' && parsedExpiresAt ? parsedExpiresAt : undefined,
         uses: (multi || singleChoice) && uses.trim() ? Number(uses) : undefined,
       })
       if (r.added === 0) {
-        toast.error('这些码已经在池子里了')
+        const msg = '这些码已经在池子里，无法重复分享'
+        toast.error(msg)
+        if (lines[0]) setAppealCandidate({ code: lines[0], message: msg })
       } else {
         toast(`已放入 ${r.added} 个码${r.duplicates ? `，${r.duplicates} 个重复已跳过` : ''}`, {
           description: r.relayed ? '已记为接力：这个码被别人领走后，你的押金会自动退回' : undefined,
         })
         setCodes('')
         setUses('')
+        setExpiresAtInput('')
         setNote('')
+        setAppealCandidate(null)
         onShared()
       }
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '分享失败')
+      const msg = err instanceof ApiError ? err.message : '分享失败'
+      toast.error(msg)
+      if (err instanceof ApiError && ['used_code', 'invalid_code', 'duplicate_in_batch'].includes(err.code) && lines[0]) {
+        setAppealCandidate({ code: lines[0], message: msg })
+      }
     } finally {
       setBusy(false)
     }
@@ -150,21 +191,22 @@ export function SharePage({ user, limits, version, onShared }: Props) {
                 <AlertTitle className="flex flex-wrap items-center gap-2">
                   {product.name}
                   <Badge variant="outline">
-                    {multi
-                      ? `每人一个码 · 每码最多 ${product.max_uses} 人用`
-                      : singleChoice
-                        ? `一次性码 · 每码可用 1–${product.max_uses} 次`
-                        : '一次性码'}
+                    {multi ? `一码多用 · 每码最多 ${product.max_uses} 人用` : '一次性码'}
                   </Badge>
+                  {expiryMode !== 'none' ? (
+                    <Badge variant={expiryMode === 'required' ? 'secondary' : 'outline'}>
+                      {expiryMode === 'required' ? '需填有效期（过期自动销毁）' : '可选填有效期'}
+                    </Badge>
+                  ) : null}
                 </AlertTitle>
                 <AlertDescription>
                   {product.description ? <p>{product.description}</p> : null}
                   <p>
                     {multi
-                      ? '每人只能放一个码。填上还能用几次，每被领一次自动减一，你也可以随时在「我的」里改。'
+                      ? '一码多用式：每人放一个码，提交时请选择该码的可用次数，每被领一次自动减一，你也可以随时在「我的」里改。'
                       : left !== null
-                        ? `每个码${singleChoice ? '按你选的次数发' : '只发给一个人'}。每人最多放 ${product.max_codes_per_user} 个，你还能放 ${left} 个。`
-                        : `每个码${singleChoice ? '按你选的次数发' : '只发给一个人'}，可以一次放多个。`}
+                        ? `一次性码：每个码只发给一个人，可一次提交多个。每人最多放 ${product.max_codes_per_user} 个，你还能放 ${left} 个。`
+                        : '一次性码：每个码只发给一个人，允许一次提交多个码。'}
                   </p>
                   {product.format_hint ? <p>格式：{product.format_hint}</p> : null}
                   {product.redeem_window_minutes > 0 ? (
@@ -191,86 +233,165 @@ export function SharePage({ user, limits, version, onShared }: Props) {
                     : `你在 ${product.name} 的名额已经用完，撤回旧码后可以再放。`}
                 </p>
               ) : multi ? (
-                <div className="grid gap-4 sm:grid-cols-[1fr_10rem]">
+                <div className="flex flex-col gap-4">
                   <div className="flex flex-col gap-2">
                     <Label htmlFor="code">你的邀请码</Label>
-                    <Input
-                      id="code"
-                      value={codes}
-                      onChange={(e) => setCodes(e.target.value)}
-                      placeholder="邀请码或邀请链接"
-                      className="font-mono"
-                      maxLength={1000}
-                      required
-                    />
+                    {product.code_format?.hint || product.format_hint ? (
+                      <div className="flex flex-col gap-1 rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                        {product.code_format?.hint ? (
+                          <p className="font-medium text-foreground">格式提示：{product.code_format.hint}</p>
+                        ) : null}
+                        {product.format_hint ? <p>格式要求：{product.format_hint}</p> : null}
+                      </div>
+                    ) : null}
+                    <div className="flex items-center">
+                      {product.code_format?.prefix ? (
+                        <span className="inline-flex h-9 max-w-[55%] shrink-0 items-center truncate rounded-l-md border border-r-0 bg-muted px-2.5 font-mono text-xs text-muted-foreground">
+                          {product.code_format.prefix}
+                        </span>
+                      ) : null}
+                      <Input
+                        id="code"
+                        value={codes}
+                        onChange={(e) => setCodes(e.target.value)}
+                        placeholder={
+                          product.code_format?.prefix ? '只需补充后半部分' : '邀请码或邀请链接'
+                        }
+                        className={`font-mono ${product.code_format?.prefix ? 'rounded-l-none' : ''}`}
+                        maxLength={1000}
+                        required
+                      />
+                    </div>
+                    {product.code_format?.prefix && codes.trim() && !badLine ? (
+                      <p className="truncate font-mono text-xs text-muted-foreground">
+                        完整内容：{applyFormatPrefix(product.code_format, codes)}
+                      </p>
+                    ) : null}
                   </div>
                   <div className="flex flex-col gap-2">
-                    <Label htmlFor="uses">还能用几次</Label>
-                    <Input
-                      id="uses"
-                      type="number"
-                      inputMode="numeric"
-                      min={1}
-                      max={product.max_uses}
-                      value={uses}
-                      onChange={(e) => setUses(e.target.value)}
-                      placeholder={String(product.max_uses)}
-                    />
+                    <Label htmlFor="uses">选择可使用次数（必填，1–{product.max_uses}）</Label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {[...new Set([1, 2, 3, 5, 10, product.max_uses])]
+                        .filter((n) => n >= 1 && n <= product.max_uses)
+                        .sort((a, b) => a - b)
+                        .map((n) => {
+                          const v = String(n)
+                          return (
+                            <Button
+                              key={v}
+                              type="button"
+                              size="sm"
+                              variant={uses === v ? 'default' : 'outline'}
+                              onClick={() => setUses(v)}
+                            >
+                              {v} 次
+                            </Button>
+                          )
+                        })}
+                      <Input
+                        id="uses"
+                        type="number"
+                        inputMode="numeric"
+                        min={1}
+                        max={product.max_uses}
+                        value={uses}
+                        onChange={(e) => setUses(e.target.value)}
+                        placeholder="自定义次数"
+                        className="h-8 w-28"
+                        required
+                      />
+                    </div>
+                    <p className={`text-xs ${badUses ? 'text-destructive' : 'text-muted-foreground'}`}>
+                      {badUses
+                        ? `可用次数需要是 1 到 ${product.max_uses} 的整数。`
+                        : uses.trim()
+                          ? `这个码将最多发给 ${uses.trim()} 个不同的人。`
+                          : '请先选择或输入这个码还能给几个人用。'}
+                    </p>
                   </div>
                 </div>
               ) : (
                 <div className="flex flex-col gap-2">
-                  <Label htmlFor="codes">邀请码</Label>
+                  <Label htmlFor="codes">邀请码（可一次填多个，一行一个）</Label>
+                  {product.code_format?.prefix || product.code_format?.hint || product.format_hint ? (
+                    <div className="flex flex-col gap-1 rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                      {product.code_format?.prefix ? (
+                        <p className="font-mono text-foreground">
+                          固定前缀：{product.code_format.prefix}（每行只需补充后半部分）
+                        </p>
+                      ) : null}
+                      {product.code_format?.hint ? (
+                        <p className="font-medium text-foreground">格式提示：{product.code_format.hint}</p>
+                      ) : null}
+                      {product.format_hint ? <p>格式要求：{product.format_hint}</p> : null}
+                    </div>
+                  ) : null}
                   <Textarea
                     id="codes"
                     value={codes}
                     onChange={(e) => setCodes(e.target.value)}
                     placeholder={
-                      product.code_format?.accept === 'url'
-                        ? '一行一个邀请链接\nhttps://…'
-                        : '一行一个，每个码都是独立的\nABCD-1234\nEFGH-5678'
+                      product.code_format?.prefix
+                        ? '一行一个，只需填写前缀后面的部分'
+                        : product.code_format?.accept === 'url'
+                          ? '一行一个邀请链接\nhttps://…'
+                          : '一行一个，每个码都是独立的\nABCD-1234\nEFGH-5678'
                     }
                     className="min-h-32 font-mono"
                     required
                   />
+                  {product.code_format?.prefix && lines.length > 0 && !badLine ? (
+                    <p className="truncate font-mono text-xs text-muted-foreground">
+                      拼合预览：{applyFormatPrefix(product.code_format, lines[0])}
+                      {lines.length > 1 ? ` 等 ${lines.length} 个` : ''}
+                    </p>
+                  ) : null}
                   <p className="text-xs text-muted-foreground">
                     识别到 {lines.length} 个。24 小时内最多分享 {limits?.maxSharesPerDay ?? 30} 个。
                     {product.has_pattern && !product.code_format ? ' 格式不对的码会被拒绝。' : ''}
                   </p>
-                  {singleChoice ? (
-                    <div className="flex flex-col gap-2">
-                      <Label>每个码能用几次</Label>
-                      <div className="flex flex-wrap gap-2">
-                        {Array.from({ length: product.max_uses }, (_, i) => String(i + 1)).map((n) => (
-                          <Button
-                            key={n}
-                            type="button"
-                            size="sm"
-                            variant={(uses || '1') === n ? 'default' : 'outline'}
-                            onClick={() => setUses(n)}
-                          >
-                            {n} 次
-                          </Button>
-                        ))}
-                      </div>
-                      <p className="text-xs text-muted-foreground">
-                        选 {uses || '1'} 次：这批码每个会发给 {uses || '1'} 个不同的人。
-                      </p>
-                    </div>
-                  ) : null}
                 </div>
               )}
+              {!blocked && expiryMode !== 'none' ? (
+                <div className="flex flex-col gap-2">
+                  <Label htmlFor="expires-at">
+                    邀请码有效期（{expiryMode === 'required' ? '必填' : '可选'}）
+                  </Label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {[1, 3, 7, 30].map((d) => (
+                      <Button key={d} type="button" size="sm" variant="outline" onClick={() => setExpiryOffsetDays(d)}>
+                        {d} 天后
+                      </Button>
+                    ))}
+                    <Input
+                      id="expires-at"
+                      type="datetime-local"
+                      value={expiresAtInput}
+                      onChange={(e) => setExpiresAtInput(e.target.value)}
+                      className="h-8 w-52"
+                      required={expiryMode === 'required'}
+                    />
+                    {expiryMode === 'optional' && expiresAtInput ? (
+                      <Button type="button" size="sm" variant="ghost" onClick={() => setExpiresAtInput('')}>
+                        清除
+                      </Button>
+                    ) : null}
+                  </div>
+                  <p className={`text-xs ${badExpiry ? 'text-destructive' : 'text-muted-foreground'}`}>
+                    {badExpiry
+                      ? '有效期必须是未来的时间。'
+                      : expiryMode === 'required'
+                        ? '强制提供模式：过了这个时间，未用完的码会自动销毁。'
+                        : '选填：填写后会展示给领取人参考，方便及时使用。'}
+                  </p>
+                </div>
+              ) : null}
               {badLine && !blocked ? (
                 <p className="text-sm text-destructive">
                   「{badLine.l.length > 40 ? `${badLine.l.slice(0, 40)}…` : badLine.l}」不符合格式：{badLine.why}
                 </p>
               ) : null}
 
-              {product.allow_code_expiry && !blocked ? <div className="flex flex-col gap-2">
-                <Label htmlFor="code-expiry">邀请码失效时间（可选）</Label>
-                <Input id="code-expiry" type="datetime-local" value={expires} onChange={(e) => setExpires(e.target.value)} />
-                <p className="text-xs text-muted-foreground">按当前设备时区填写，留空不设有效期。此次提交的所有邀请码使用同一失效时间，到期后停止发放。</p>
-              </div> : null}
 
               {blocked ? null : (
                 <div className="flex flex-col gap-2">
@@ -289,12 +410,92 @@ export function SharePage({ user, limits, version, onShared }: Props) {
         </CardContent>
         {product && !blocked ? (
           <CardFooter className="mt-6">
-            <Button type="submit" className="w-full" disabled={busy || lines.length === 0 || !!badLine}>
+            <Button type="submit" className="w-full" disabled={busy || lines.length === 0 || !!badLine || missingUses || badUses || missingExpiry || badExpiry}>
               {busy ? '提交中…' : multi ? '放入码池' : `放入码池（${lines.length} 个）`}
             </Button>
           </CardFooter>
         ) : null}
       </form>
+      {appealCandidate && product ? (
+        <div className="px-6 pb-6">
+          <Alert>
+            <AlertTitle>无法二次分享？可以向管理员申诉</AlertTitle>
+            <AlertDescription className="flex flex-col gap-2">
+              <p>{appealCandidate.message}。如果你确认该码可以重新进入号池，可以提交申诉说明理由。</p>
+              <div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setAppealReason('')
+                    setAppealOpen(true)
+                  }}
+                >
+                  提交二次分享申诉
+                </Button>
+              </div>
+            </AlertDescription>
+          </Alert>
+        </div>
+      ) : null}
+      <Dialog open={appealOpen} onOpenChange={(o) => !o && !appealBusy && setAppealOpen(false)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>二次分享申诉</DialogTitle>
+            <DialogDescription>
+              向管理员阐述为什么「{product?.name}」的这个邀请码需要重新进入号池，管理员将决定是否放行。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-3">
+            <div className="rounded-md border bg-muted/40 px-3 py-2 font-mono text-xs break-all">
+              {product && appealCandidate ? applyFormatPrefix(product.code_format, appealCandidate.code) : ''}
+            </div>
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="appeal-reason">申诉理由（必填）</Label>
+              <Textarea
+                id="appeal-reason"
+                maxLength={500}
+                placeholder="例如：之前领取的人没有实际使用，或官方重置了该邀请码的可用额度…"
+                value={appealReason}
+                onChange={(e) => setAppealReason(e.target.value)}
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setAppealOpen(false)} disabled={appealBusy}>
+              取消
+            </Button>
+            <Button
+              disabled={appealBusy || !appealReason.trim() || !product || !appealCandidate}
+              onClick={async () => {
+                if (!product || !appealCandidate || !appealReason.trim()) return
+                setAppealBusy(true)
+                try {
+                  await extrasApi.submitAppeal({
+                    product_key: product.key,
+                    code: appealCandidate.code,
+                    reason: appealReason.trim(),
+                    uses: multi && uses.trim() ? Number(uses) : undefined,
+                    note: note.trim() || undefined,
+                    expires_at: expiryMode !== 'none' && parsedExpiresAt ? parsedExpiresAt : undefined,
+                  })
+                  toast('已提交二次分享申诉，管理员会在问题处理中审核')
+                  setAppealOpen(false)
+                  setAppealCandidate(null)
+                  setAppealReason('')
+                } catch (e) {
+                  toast.error(e instanceof ApiError ? e.message : '申诉提交失败')
+                } finally {
+                  setAppealBusy(false)
+                }
+              }}
+            >
+              {appealBusy ? '提交中…' : '提交申诉'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <RequestProductDialog open={requesting} onClose={() => setRequesting(false)} />
     </Card>
   )

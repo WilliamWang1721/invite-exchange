@@ -16,6 +16,7 @@ export type User = {
 export type Limits = { minTrustLevel: number; maxClaimsPerDay: number; maxSharesPerDay: number }
 
 export type Mode = 'single' | 'multi'
+export type ExpiryMode = 'none' | 'optional' | 'required'
 
 export type Product = {
   key: string
@@ -60,12 +61,16 @@ export type Product = {
   queue_count: number
   /** 我在队里排第几；没排队是 null */
   my_queue_pos: number | null
+  /** 弃用该产品邀请码后的 12 小时冷静期截止时间（毫秒） */
+  cooldown_until?: number | null
   /** 排队要付的押金（分）= 正常押金 + 排队加价；不是接力产品是 null */
   queue_deposit_cents: number | null
   /** 提交格式选项；null = 没设（可能还有旧正则，看 has_pattern） */
   code_format: CodeFormat | null
   /** 给分享的人看的格式说明 */
   format_hint: string | null
+  /** 邀请码有效期模式：none 不设，optional 可提供，required 强制提供（过期自动销毁） */
+  expiry_mode?: ExpiryMode
   /** 领到后建议多少分钟内兑换；0 = 不提醒 */
   redeem_window_minutes: number
   /** 即时链 / 排队链各几条（按比例和当前链数自动算）；queue = 0 表示现在不开排队；不是接力产品是 null */
@@ -104,6 +109,8 @@ export type SharedCode = {
   used: number
   thanks: number
   reports_open: number
+  /** 匿名退回号池次数 */
+  unwanted_returns?: number
 }
 
 export type Claimer = {
@@ -261,6 +268,7 @@ export type AdminProduct = {
   redeem_window_minutes: number | null
   code_format: CodeFormat | null
   format_hint: string | null
+  expiry_mode?: ExpiryMode
   /** 只有旧正则时：能自动看懂就给出对应选项 */
   format_from_pattern: CodeFormat | null
   allow_code_expiry: number
@@ -287,6 +295,7 @@ export type ProductInput = {
   deposit_tiers?: DepositTier[]
   redeem_window_minutes?: number | null
   code_format?: CodeFormat | null
+  expiry_mode?: ExpiryMode
   active?: boolean
   allow_code_expiry?: boolean
   /** 「未登录不可查看」开关 */
@@ -315,7 +324,10 @@ export type AdminUser = {
   sent_cents: number
 }
 
+export type ReportCategory = 'code_invalid' | 'wrong_product' | 'unwanted' | 'personal_reason' | 'other'
+
 export type Report = {
+  category?: ReportCategory
   id: string
   code_id: string
   claim_id: string
@@ -589,7 +601,8 @@ export const api = {
     post<{ ok: true; remaining: number }>(`/codes/${id}`, { remaining }, 'PATCH'),
   claim: (product_key: string) => post<{ claim: NewClaim }>('/claim', { product_key }),
   thank: (id: string) => post<{ ok: true }>(`/claims/${id}/thanks`),
-  report: (id: string, reason: string) => post<{ ok: true }>(`/claims/${id}/report`, { reason }),
+  report: (id: string, reason: string, category: ReportCategory = 'code_invalid') =>
+    post<{ ok: true; returned_to_pool?: boolean; credit_deducted?: number; cooldown_until?: number }>(`/claims/${id}/report`, { category, reason }),
   returnClaim: (id: string, reason: string) =>
     post<{ ok: true; invalidated: boolean }>(`/claims/${id}/return`, { reason }),
   chains: (key: string) => request<{ chains: Chain[]; relays: number }>(`/products/${encodeURIComponent(key)}/chains`),
@@ -636,7 +649,7 @@ export const api = {
     productNames: () =>
       request<{ products: Pick<AdminProduct, 'key' | 'name' | 'mode' | 'active'>[] }>('/admin/products?lite=1'),
     /** 后台标签上的数字（只数个数） */
-    summary: () => request<{ open_reports: number; pending_requests: number }>('/admin/summary'),
+    summary: () => request<{ open_reports: number; pending_requests: number; pending_appeals?: number; open_feedback?: number; unread_replies?: number; open_relay_alerts?: number; total_issues?: number }>('/admin/summary'),
     createProduct: (b: ProductInput) => post<{ key: string }>('/admin/products', b),
     updateProduct: (key: string, b: Partial<ProductInput>) =>
       post<{ ok: true }>(`/admin/products/${encodeURIComponent(key)}`, b, 'PATCH'),

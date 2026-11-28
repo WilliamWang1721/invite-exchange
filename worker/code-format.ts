@@ -23,9 +23,13 @@ export type CodeFormat = {
   require_cn_en: boolean
   /** 链接只收这些域名（含子域名）；空 = 任何 http/https 链接 */
   url_hosts: string[]
+  /** 补充式填写的固定前缀（如 CF- 或 https://example.com/invite/）；null = 不启用 */
+  prefix: string | null
+  /** 管理员自定义的格式限制提示，用户在提交码时看到；null = 不额外提示 */
+  hint: string | null
 }
 
-export const FORMAT_LIMITS = { len: 200, hosts: 10, host: 100 }
+export const FORMAT_LIMITS = { len: 200, hosts: 10, host: 100, prefix: 200, hint: 200 }
 
 export const DEFAULT_FORMAT: CodeFormat = {
   accept: 'code',
@@ -40,6 +44,8 @@ export const DEFAULT_FORMAT: CodeFormat = {
   require_digit: false,
   require_cn_en: false,
   url_hosts: [],
+  prefix: null,
+  hint: null,
 }
 
 const bool = (v: unknown, d: boolean) => (v === undefined || v === null ? d : v === true || v === 1 || v === '1')
@@ -79,6 +85,14 @@ export function parseFormat(v: unknown): { value: CodeFormat | null } | { error:
   const max = lenIn(b.max_len)
   if (min === undefined || max === undefined) return { error: `位数需要 1 到 ${FORMAT_LIMITS.len}，或者留空表示不限` }
   if (min !== null && max !== null && min > max) return { error: '最少位数不能比最多位数大' }
+  if (b.prefix !== undefined && b.prefix !== null && typeof b.prefix !== 'string') {
+    return { error: '固定前缀要是文字' }
+  }
+  const prefix = typeof b.prefix === 'string' && b.prefix.trim() ? b.prefix.trim().slice(0, FORMAT_LIMITS.prefix) : null
+  if (b.hint !== undefined && b.hint !== null && typeof b.hint !== 'string') {
+    return { error: '格式限制提示要是文字' }
+  }
+  const hint = typeof b.hint === 'string' && b.hint.trim() ? b.hint.trim().slice(0, FORMAT_LIMITS.hint) : null
   const f: CodeFormat = {
     accept,
     min_len: min,
@@ -92,6 +106,8 @@ export function parseFormat(v: unknown): { value: CodeFormat | null } | { error:
     require_digit: bool(b.require_digit, false),
     require_cn_en: bool(b.require_cn_en, false),
     url_hosts: [],
+    prefix,
+    hint,
   }
   if (accept !== 'url') {
     if (!f.digits && !f.letters && !f.chinese && !f.symbols) return { error: '码里至少要允许一种字符' }
@@ -171,20 +187,43 @@ function checkCode(f: CodeFormat, s: string): string | null {
   return null
 }
 
+/** 补充式填写：若产品设了固定前缀且用户输入的是后半部分，则自动拼上前缀 */
+export function applyFormatPrefix(f: CodeFormat | null | undefined, raw: string): string {
+  const s = raw.trim()
+  if (!f?.prefix || !s) return s
+  if (s.startsWith(f.prefix)) return s
+  if (looksLikeUrl(s) && looksLikeUrl(f.prefix)) return s
+  return `${f.prefix}${s}`
+}
+
 /** 检查一条提交是否符合格式。返回 null 表示通过，否则是中文原因。 */
 export function checkAgainstFormat(f: CodeFormat, raw: string): string | null {
-  const s = raw.trim()
-  if (f.accept === 'url') return looksLikeUrl(s) ? checkUrl(f, s) : '要填邀请链接（https:// 开头）'
-  if (f.accept === 'both' && looksLikeUrl(s)) return checkUrl(f, s)
-  if (f.accept === 'code' && looksLikeUrl(s)) return '这个产品只收邀请码，不收链接'
-  return checkCode(f, s)
+  const trimmed = raw.trim()
+  if (f.prefix) {
+    if (looksLikeUrl(trimmed) && looksLikeUrl(f.prefix) && !trimmed.startsWith(f.prefix)) {
+      return `要以「${f.prefix}」开头`
+    }
+    const full = applyFormatPrefix(f, trimmed)
+    const suffix = full.slice(f.prefix.length)
+    if (!suffix) return `请在「${f.prefix}」后面补充完整内容`
+    if (f.accept === 'url') return looksLikeUrl(full) ? checkUrl(f, full) : '要填邀请链接（https:// 开头）'
+    if (f.accept === 'both' && looksLikeUrl(full)) return checkUrl(f, full)
+    if (f.accept === 'code' && looksLikeUrl(full)) return '这个产品只收邀请码，不收链接'
+    return checkCode(f, suffix)
+  }
+  if (f.accept === 'url') return looksLikeUrl(trimmed) ? checkUrl(f, trimmed) : '要填邀请链接（https:// 开头）'
+  if (f.accept === 'both' && looksLikeUrl(trimmed)) return checkUrl(f, trimmed)
+  if (f.accept === 'code' && looksLikeUrl(trimmed)) return '这个产品只收邀请码，不收链接'
+  return checkCode(f, trimmed)
 }
 
 /** 给分享的人看的一句话说明，比如「8 位，只能是数字和大写字母，或者 example.com 的邀请链接」 */
 export function formatHint(f: CodeFormat | null): string | null {
   if (!f) return null
   const url = f.url_hosts.length ? `${f.url_hosts.join('、')} 的邀请链接` : '邀请链接（http/https）'
-  if (f.accept === 'url') return `只收${url}`
+  if (f.accept === 'url') {
+    return f.prefix ? `前缀固定为 ${f.prefix}，补充后半部分组成${url}` : `只收${url}`
+  }
   const parts: string[] = []
   if (f.min_len !== null && f.max_len !== null) parts.push(f.min_len === f.max_len ? `${f.min_len} 位` : `${f.min_len} 到 ${f.max_len} 位`)
   else if (f.min_len !== null) parts.push(`至少 ${f.min_len} 位`)
@@ -201,7 +240,13 @@ export function formatHint(f: CodeFormat | null): string | null {
   if (f.require_digit) must.push('数字')
   if (must.length) parts.push(`至少有一个${must.join('和')}`)
   if (f.require_cn_en) parts.push('中英混合')
-  const code = parts.length ? `邀请码：${parts.join('，')}` : '邀请码'
+  const code = f.prefix
+    ? parts.length
+      ? `前缀固定为 ${f.prefix}，补充部分：${parts.join('，')}`
+      : `前缀固定为 ${f.prefix}，只需补充后半部分`
+    : parts.length
+      ? `邀请码：${parts.join('，')}`
+      : '邀请码'
   return f.accept === 'both' ? `${code}；也可以填${url}` : code
 }
 

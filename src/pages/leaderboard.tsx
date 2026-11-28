@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Eye, EyeOff, Trophy } from 'lucide-react'
 import { toast } from 'sonner'
 
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
+import { UserLink } from '@/components/user-profile-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -141,13 +141,7 @@ export function LeaderboardPage({
                       {e.rank <= 3 ? <Badge variant={e.rank === 1 ? 'default' : 'secondary'}>{e.rank}</Badge> : e.rank}
                     </TableCell>
                     <TableCell>
-                      <div className="flex items-center gap-2">
-                        <Avatar className="size-7">
-                          {e.avatar_url ? <AvatarImage src={e.avatar_url} alt={e.username} /> : null}
-                          <AvatarFallback>{e.username.slice(0, 1).toUpperCase()}</AvatarFallback>
-                        </Avatar>
-                        <span>{e.username}</span>
-                      </div>
+                      <UserLink username={e.username} avatar={e.avatar_url} size="sm" />
                     </TableCell>
                     <TableCell className="text-right tabular-nums">{e.contributions}</TableCell>
                     <TableCell className="hidden text-right tabular-nums sm:table-cell">{e.codes}</TableCell>

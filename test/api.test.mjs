@@ -1682,13 +1682,13 @@ try {
     const prod = async (key) => (await new Client().json('/api/products')).data.products.find((p) => p.key === key)
     const adminProd = async (key) => (await boss.json('/api/admin/products')).data.products.find((p) => p.key === key)
 
-    // 1. 一次性码每个码可以用 1 或 2 次
-    const tk = (await mkp({ name: 'Twice', mode: 'single', max_uses: 2 })).data.key
-    assert.equal((await prod(tk)).max_uses, 2)
+    // 1. 统一模式：一次性码固定 1 次（可一次提交多个），一码多用式支持设定次数并由分享者选择
+    const tk = (await mkp({ name: 'Twice', mode: 'multi', max_uses: 5 })).data.key
+    assert.equal((await prod(tk)).max_uses, 5)
     const capped = (await mkp({ name: 'Capped', mode: 'single', max_uses: 5 })).data.key
-    assert.equal((await prod(capped)).max_uses, 2)
+    assert.equal((await prod(capped)).max_uses, 1)
     const ts = await new Client().devLogin('twice-sharer')
-    assert.equal((await ts.json('/api/codes', 'POST', { product_key: tk, codes: 'TW-X', uses: 3 })).data.error, 'bad_uses')
+    assert.equal((await ts.json('/api/codes', 'POST', { product_key: tk, codes: 'TW-X', uses: 6 })).data.error, 'bad_uses')
     assert.equal((await ts.json('/api/codes', 'POST', { product_key: tk, codes: 'TW-1', uses: 2 })).data.added, 1)
     assert.equal((await prod(tk)).available, 2)
     const u = []
@@ -1702,12 +1702,11 @@ try {
     const sc = (await ts.json('/api/my/shared')).data.codes.find((x) => x.code === 'TW-1')
     assert.equal(sc.used, 2)
     assert.equal(sc.status, 'claimed')
-    assert.equal((await ts.json('/api/codes', 'POST', { product_key: tk, codes: 'TW-2' })).data.added, 1)
-    assert.equal((await ts.json('/api/my/shared')).data.codes.find((x) => x.code === 'TW-2').max_uses, 1)
     const xd = (await mkp({ name: '小豆2', mode: 'single' })).data.key
-    await ts.json('/api/codes', 'POST', { product_key: xd, codes: 'XD-1', uses: 2 })
+    await ts.json('/api/codes', 'POST', { product_key: xd, codes: 'XD-1\nXD-2', uses: 2 })
     assert.equal((await ts.json('/api/my/shared')).data.codes.find((x) => x.code === 'XD-1').max_uses, 1)
-    ok('一次性码：管理员允许后分享者可选每码用 1 或 2 次，发给两个不同的人；不填是 1 次，没开的产品始终 1 次，上限 2')
+    assert.equal((await ts.json('/api/my/shared')).data.codes.find((x) => x.code === 'XD-2').max_uses, 1)
+    ok('统一模式：一次性码固定 1 次且可提交多个，一码多用式按分享者所选次数分发')
 
     // 2. 兑换时限
     assert.equal((await boss.json('/api/admin/settings')).data.settings.redeem_window_minutes, 30)
@@ -1742,12 +1741,13 @@ try {
       await mkp({
         name: 'Fmt6',
         mode: 'single',
-        code_format: { accept: 'code', min_len: 6, max_len: 6, letter_case: 'upper', symbols: false },
+        code_format: { accept: 'code', min_len: 6, max_len: 6, letter_case: 'upper', symbols: false, hint: '在个人中心复制 6 位大写码' },
       })
     ).data.key
     const fp = await prod(fk)
     assert.equal(fp.format_hint, '邀请码：6 位，只能有数字、大写字母')
     assert.equal(fp.code_format.min_len, 6)
+    assert.equal(fp.code_format.hint, '在个人中心复制 6 位大写码')
     const fs = await new Client().devLogin('fmt-sharer')
     const bad1 = await fs.json('/api/codes', 'POST', { product_key: fk, codes: 'ABC123\nabc123' })
     assert.equal(bad1.data.error, 'bad_format')
@@ -1828,6 +1828,93 @@ try {
     for (const key of keys) assert.equal((await boss.json(`/api/admin/products/${key}`, 'PATCH', { active: false, login_required: false })).status, 200)
     assert.deepEqual(await order(), before)
     ok('新增产品排在末尾；分享、领空、补码、改名和登录状态变化都不改变已有产品顺序')
+  }
+
+  // --- 新增功能集成测试：前缀补全、有效期模式、二次分享申诉、私信、网站反馈、更新日志、报告问题+12h冷静期、审计日志、通知渠道 ---
+  {
+    const mkp = (b) => boss.json('/api/admin/products', 'POST', b)
+    const prod = async (key) => (await new Client().json('/api/products')).data.products.find((p) => p.key === key)
+
+    // A. 固定前缀补充式填写
+    const pk = (
+      await mkp({
+        name: 'PrefixProd',
+        mode: 'single',
+        code_format: { accept: 'code', prefix: 'PRE-', min_len: 4, max_len: 4, letter_case: 'upper', symbols: false, hint: '只需填写后 4 位大写码' },
+      })
+    ).data.key
+    const ps = await new Client().devLogin('prefix-sharer')
+    assert.equal((await ps.json('/api/codes', 'POST', { product_key: pk, codes: 'ABCD' })).data.added, 1)
+    assert.equal((await ps.json('/api/my/shared')).data.codes.find((x) => x.product_key === pk).code, 'PRE-ABCD')
+    ok('补充式填写固定前缀：后端自动拼合并校验后半部分')
+
+    // B. 强制有效期模式 + 申诉 + 5 分类报告问题（不想要 -> 扣分、放回号池、匿名通知分享者、同产品 12h 冷静期）
+    const ek = (await mkp({ name: 'ExpReq', mode: 'single', expiry_mode: 'required' })).data.key
+    assert.equal((await ps.json('/api/codes', 'POST', { product_key: ek, codes: 'EXP-1' })).data.error, 'expires_at_required')
+    const future = Date.now() + 24 * 60 * 60 * 1000
+    assert.equal((await ps.json('/api/codes', 'POST', { product_key: ek, codes: 'EXP-1', expires_at: future })).data.added, 1)
+
+    const otherKey = (await mkp({ name: 'OtherFree', mode: 'single' })).data.key
+    await ps.json('/api/codes', 'POST', { product_key: otherKey, codes: 'OTH-1' })
+
+    const buyer = await new Client().devLogin('unwanted-buyer')
+    const c1 = (await buyer.json('/api/claim', 'POST', { product_key: ek })).data.claim
+    assert.equal(c1.code, 'EXP-1')
+    const rep = await buyer.json(`/api/claims/${c1.id}/report`, 'POST', { category: 'unwanted', reason: '暂时不需要了' })
+    assert.equal(rep.status, 200)
+    assert.equal(rep.data.returned_to_pool, true)
+    assert.equal(rep.data.credit_deducted, 5)
+    assert.ok(rep.data.cooldown_until > Date.now())
+
+    // 12 小时冷静期内无法再次领同一产品，但可以正常领其他产品
+    const blocked = await buyer.json('/api/claim', 'POST', { product_key: ek })
+    assert.equal(blocked.status, 429)
+    assert.equal(blocked.data.error, 'unwanted_cooldown')
+    const okOther = await buyer.json('/api/claim', 'POST', { product_key: otherKey })
+    assert.equal(okOther.status, 200)
+
+    // 码已放回号池，其他用户可领到，且分享者收到匿名通知（不含领取人用户名）
+    const buyer2 = await new Client().devLogin('unwanted-buyer-2')
+    const c2 = (await buyer2.json('/api/claim', 'POST', { product_key: ek })).data.claim
+    assert.equal(c2.code, 'EXP-1')
+    const sharerMsgs = (await ps.json('/api/my/messages')).data.messages
+    assert.ok(sharerMsgs.some((m) => m.content.includes('重新放回号池') && !m.content.includes('unwanted-buyer')))
+    ok('不想要这个码：扣 5 信用分、重新放回号池、匿名通知分享者、同产品进入 12 小时冷静期且不影响其他产品')
+
+    // C. 二次分享申诉 + 审批入池
+    const appRes = await ps.json('/api/appeals', 'POST', { product_key: otherKey, code: 'OTH-1', reason: '官方重置了该邀请码额度' })
+    assert.equal(appRes.status, 200)
+    const appId = appRes.data.id
+    assert.equal((await boss.json(`/api/admin/appeals/${appId}/approve`, 'POST', { admin_note: '核实通过' })).status, 200)
+    assert.equal((await prod(otherKey)).available, 1)
+    ok('二次分享申诉：用户提交理由后管理员可审批放行重新入池')
+
+    // D. 用户详情、管理员私信与用户回复、网站反馈（已解决/未解决）、更新日志/公告、通知渠道、操作审计日志
+    const prof = await new Client().json('/api/users/prefix-sharer')
+    assert.equal(prof.status, 200)
+    assert.equal(prof.data.user.username, 'prefix-sharer')
+    assert.equal(prof.data.user.id, undefined)
+
+    const dm = await boss.json('/api/admin/messages', 'POST', { username: 'prefix-sharer', content: '请检查你的邀请码格式' })
+    assert.equal(dm.status, 200)
+    assert.equal((await ps.json(`/api/my/messages/${dm.data.id}/reply`, 'POST', { content: '收到，已修正' })).status, 200)
+    assert.equal((await boss.json(`/api/admin/messages/${dm.data.id}/handle`, 'POST', { reply_content: '感谢配合' })).status, 200)
+
+    const fb = await ps.json('/api/feedback', 'POST', { category: 'suggestion', content: '希望在广场页面增加按产品筛选的功能' })
+    assert.equal(fb.status, 201)
+    assert.equal((await boss.json(`/api/admin/feedback/${fb.data.id}/resolve`, 'POST', { status: 'resolved', admin_note: '已上线筛选功能', notify_user: true })).status, 200)
+    assert.equal((await ps.json('/api/my/feedback')).data.feedback[0].status, 'resolved')
+
+    const cl = await boss.json('/api/admin/changelogs', 'POST', { kind: 'announcement', title: '测试公告', content: '全站公告内容', force_show: true })
+    assert.equal(cl.status, 200)
+    assert.ok((await new Client().json('/api/changelogs')).data.announcements.some((a) => a.id === cl.data.id))
+
+    assert.equal((await ps.json('/api/my/notify-settings', 'PUT', { enabled: true, webhook_url: 'http://127.0.0.1/hook' })).status, 400)
+    assert.equal((await ps.json('/api/my/notify-settings', 'PUT', { enabled: true, webhook_url: 'https://example.com/hook' })).status, 200)
+
+    const audits = (await boss.json('/api/admin/audit-logs')).data.logs
+    assert.ok(audits.length > 0)
+    ok('用户详情、管理员双向私信、网站反馈、更新日志公告、站外通知防 SSRF 及管理员操作审计日志全部通过')
   }
 
   console.log(`\n全部通过：${passed} 项`)
