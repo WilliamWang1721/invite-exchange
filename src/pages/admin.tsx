@@ -3,7 +3,7 @@ import { Plus, Search } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
+import { UserAvatar } from '@/components/user-avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -175,10 +175,7 @@ export function AdminPage({ version }: { version: number }) {
 function UserCell({ name, avatar }: { name: string; avatar: string | null }) {
   return (
     <div className="flex items-center gap-2">
-      <Avatar className="size-6">
-        {avatar ? <AvatarImage src={avatar} /> : null}
-        <AvatarFallback className="text-xs">{name.slice(0, 1).toUpperCase()}</AvatarFallback>
-      </Avatar>
+      <UserAvatar username={name} avatarUrl={avatar} isAdmin />
       <span className="text-sm">{name}</span>
     </div>
   )

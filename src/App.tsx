@@ -88,6 +88,8 @@ export default function App() {
   const [tipOpen, setTipOpen] = useState(false)
   // 从搜索结果点开产品：回广场并把产品名填进广场的筛选框
   const [squareQuery, setSquareQuery] = useState<{ text: string } | null>(null)
+  // 从领码弹窗或「我的 → 我领到的」进入分享页时预选产品（支持自愿接力）
+  const [shareTarget, setShareTarget] = useState<{ productKey: string; voluntary?: boolean } | null>(null)
 
   const loadMe = useCallback(
     () =>
@@ -170,6 +172,11 @@ export default function App() {
     } catch {
       // 微应用容器里可能不让改地址，标签已经切过去了
     }
+  }
+
+  const goShare = (productKey?: string, voluntary = false) => {
+    setShareTarget(productKey ? { productKey, voluntary } : null)
+    go('share')
   }
 
   // LINUX DO 微应用：首屏出来后告诉平台；在网页版付完款回来时刷新
@@ -306,16 +313,26 @@ export default function App() {
               limits={limits}
               version={version}
               onChanged={refresh}
-              onGoShare={() => go('share')}
+              onGoShare={goShare}
               initialQuery={squareQuery}
             />
           </TabsContent>
           <TabsContent value="share">
-            <SharePage user={user} limits={limits} version={version} onShared={() => { refresh(); go('mine') }} />
+            <SharePage
+              user={user}
+              limits={limits}
+              version={version}
+              initialShare={shareTarget}
+              onShared={() => {
+                setShareTarget(null)
+                refresh()
+                go('mine')
+              }}
+            />
           </TabsContent>
           <TabsContent value="mine">
             {MAPP && user ? <MappQueueNotice /> : null}
-            <MinePage user={user} version={version} onChanged={refresh} />
+            <MinePage user={user} version={version} onChanged={refresh} onGoShare={goShare} />
           </TabsContent>
           <TabsContent value="rank">
             <LeaderboardPage

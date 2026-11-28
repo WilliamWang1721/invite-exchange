@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
-import { Coins, Heart } from 'lucide-react'
+import { Coins, Heart, Repeat } from 'lucide-react'
 import { toast } from 'sonner'
 
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
+import { UserAvatar } from '@/components/user-avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
@@ -47,9 +47,9 @@ import {
   type User,
 } from '@/lib/api'
 
-type Props = { user: User | null; version: number; onChanged: () => void }
+type Props = { user: User | null; version: number; onChanged: () => void; onGoShare: (productKey?: string, voluntary?: boolean) => void }
 
-export function MinePage({ user, version, onChanged }: Props) {
+export function MinePage({ user, version, onChanged, onGoShare }: Props) {
   const [shared, setShared] = useState<SharedCode[] | null>(null)
   const [claimers, setClaimers] = useState<Claimer[]>([])
   const [summary, setSummary] = useState<SharedSummary | null>(null)
@@ -171,6 +171,7 @@ export function MinePage({ user, version, onChanged }: Props) {
   }
 
   const idleDeposits = deposits.filter((d) => d.status === 'paid').length
+  const sharedProductKeys = new Set((shared ?? []).map((x) => x.product_key))
 
   const pendingRequests = requests?.filter((r) => r.status === 'pending').length ?? 0
 
@@ -251,7 +252,7 @@ export function MinePage({ user, version, onChanged }: Props) {
                           )}
                         </TableCell>
                         <TableCell>
-                          <People list={byCode(c.id)} />
+                          <People list={byCode(c.id)} isAdmin={Boolean(user?.is_admin)} />
                         </TableCell>
                         <TableCell className="text-right whitespace-nowrap">
                           {c.mode === 'multi' ? (
@@ -348,6 +349,18 @@ export function MinePage({ user, version, onChanged }: Props) {
                         </span>
                       ) : null}
                       <DepositNote claim={c} />
+                      {!c.void_at && !c.deposit_cents && !c.deposit_status ? (
+                        sharedProductKeys.has(c.product_key) ? (
+                          <span className="flex items-center gap-1 text-xs text-muted-foreground">
+                            <Repeat className="size-3.5" />
+                            你已自愿分享过 {c.product} 的邀请码，感谢互助接力
+                          </span>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">
+                            用上之后如果拿到了新的 {c.product} 邀请码，欢迎自愿接力放回码池，实现互补。
+                          </span>
+                        )
+                      ) : null}
                     </div>
                     <div className="flex flex-wrap gap-2">
                       <CopyButton value={c.code} label="复制" />
@@ -355,6 +368,12 @@ export function MinePage({ user, version, onChanged }: Props) {
                         <Heart className={c.thanked_at ? 'fill-foreground' : undefined} />
                         {c.thanked_at ? '已感谢' : '感谢'}
                       </Button>
+                      {!c.void_at && !c.deposit_cents && !c.deposit_status && !sharedProductKeys.has(c.product_key) ? (
+                        <Button variant="outline" size="sm" onClick={() => onGoShare(c.product_key, true)}>
+                          <Repeat />
+                          自愿接力
+                        </Button>
+                      ) : null}
                       {!c.void_at && Boolean(c.sharer_accepts_tips) ? (
                         <Button
                           variant="outline"
@@ -596,17 +615,14 @@ function ReportBadge({ claim }: { claim: Claim }) {
   return null
 }
 
-function People({ list }: { list: Claimer[] }) {
+function People({ list, isAdmin }: { list: Claimer[]; isAdmin: boolean }) {
   if (list.length === 0) return <span className="text-sm text-muted-foreground">—</span>
   const shown = list.slice(0, 4)
   return (
     <div className="flex flex-wrap items-center gap-2">
       {shown.map((x) => (
         <div key={x.id} className="flex items-center gap-1" title={`${x.username} · ${timeAgo(x.claimed_at)}`}>
-          <Avatar className="size-6">
-            {x.avatar_url ? <AvatarImage src={x.avatar_url} /> : null}
-            <AvatarFallback className="text-xs">{x.username.slice(0, 1).toUpperCase()}</AvatarFallback>
-          </Avatar>
+          <UserAvatar username={x.username} avatarUrl={x.avatar_url} isAdmin={isAdmin} />
           <span className="text-sm">{x.username}</span>
           {x.thanked_at ? <Heart className="size-3.5 fill-foreground" aria-label="已感谢" /> : null}
         </div>

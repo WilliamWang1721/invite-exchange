@@ -9,6 +9,7 @@ export const MAPP = import.meta.env.VITE_MAPP === '1'
 /** 网页版地址（manifest 的 links 里必须有一模一样的 `${SITE}/api/mapp/pay`） */
 export const MAPP_SITE = (import.meta.env.VITE_MAPP_SITE as string | undefined) ?? 'https://exchange.fshark.cloud'
 export const MAPP_PAY_URL = `${MAPP_SITE}/api/mapp/pay`
+export const MAPP_PROFILE_URL = `${MAPP_SITE}/api/mapp/profile`
 
 // 只写用到的那部分 SDK 类型（完整类型见 linux-do/mapp-developer-guide 的 sdk/index.d.ts）
 type MiniAppSDK = {
@@ -275,4 +276,41 @@ export async function startMapp() {
     // 没有启动参数权限
   }
   interceptLinks()
+}
+
+// ---------- 管理员点击头像跳转 LINUX DO 主页 ----------
+
+const LINUXDO_USERNAME_RE = /^[A-Za-z0-9._-]{1,64}$/
+
+export function canOpenLinuxdoProfile(username: string): boolean {
+  return LINUXDO_USERNAME_RE.test(username.trim())
+}
+
+export function linuxdoProfileUrl(username: string): string {
+  return `https://linux.do/u/${encodeURIComponent(username.trim())}`
+}
+
+/** 管理员点击用户头像打开其 LINUX DO 主页：网页版直接新开标签页，微应用先登记再打开固定中转外链 */
+export async function openLinuxdoProfile(username: string) {
+  const name = username.trim()
+  if (!canOpenLinuxdoProfile(name)) return
+  if (!MAPP) {
+    window.open(linuxdoProfileUrl(name), '_blank', 'noopener,noreferrer')
+    return
+  }
+  try {
+    const res = await mappRequest('/mapp/profile-link', {
+      method: 'POST',
+      body: JSON.stringify({ username: name }),
+    })
+    if (res.status < 200 || res.status >= 300) {
+      const msg = (res.body as { message?: string } | null)?.message
+      toast.error(msg || '没能打开用户主页')
+      return
+    }
+    await sdk().links.open(MAPP_PROFILE_URL)
+  } catch (e) {
+    const t = errorText(e)
+    if (t) toast.error(t)
+  }
 }

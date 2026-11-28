@@ -44,7 +44,7 @@ type Props = {
   limits: Limits | null
   version: number
   onChanged: () => void
-  onGoShare: () => void
+  onGoShare: (productKey?: string, voluntary?: boolean) => void
   /** 从站内搜索点开产品时填进筛选框（每次点开是一个新对象） */
   initialQuery?: { text: string } | null
 }
@@ -58,6 +58,7 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
   }, [initialQuery])
   const [claiming, setClaiming] = useState<string | null>(null)
   const [claim, setClaim] = useState<NewClaim | null>(null)
+  const [claimProductKey, setClaimProductKey] = useState<string | null>(null)
   const [tipFor, setTipFor] = useState<TipClaim | null>(null)
   const [thanked, setThanked] = useState(false)
   const [reporting, setReporting] = useState<NewClaim | null>(null)
@@ -91,6 +92,7 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
       const r = await api.claim(p.key)
       setThanked(false)
       setClaim(r.claim)
+      setClaimProductKey(p.key)
       onChanged()
     } catch (e) {
       if (e instanceof ApiError && e.code === 'deposit_required') {
@@ -174,7 +176,7 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
               className="pl-9"
             />
           </div>
-          <Button variant="outline" onClick={onGoShare}>
+          <Button variant="outline" onClick={() => onGoShare()}>
             <Gift />
             分享邀请码
           </Button>
@@ -345,11 +347,33 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
                   variant="link"
                   className="h-auto p-0"
                   onClick={() => {
+                    const k = claimProductKey ?? undefined
                     setClaim(null)
-                    onGoShare()
+                    onGoShare(k, false)
                   }}
                 >
                   去放回我的码
+                </Button>
+              </AlertDescription>
+            </Alert>
+          ) : claim ? (
+            <Alert>
+              <Repeat />
+              <AlertTitle>自愿接力，让互助传下去</AlertTitle>
+              <AlertDescription>
+                <p>
+                  这个产品未开启强制接力。用这个码注册后，如果你也拿到了新的 {claim.product} 邀请码，欢迎自愿放回码池，实现互补，帮下一位需要的朋友。
+                </p>
+                <Button
+                  variant="link"
+                  className="h-auto p-0"
+                  onClick={() => {
+                    const k = claimProductKey ?? undefined
+                    setClaim(null)
+                    onGoShare(k, true)
+                  }}
+                >
+                  去自愿放回我的码
                 </Button>
               </AlertDescription>
             </Alert>
@@ -397,6 +421,7 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
         onChanged={onChanged}
         onClaimed={(c) => {
           setThanked(false)
+          setClaimProductKey(depositFor?.key ?? null)
           setClaim(c)
         }}
       />

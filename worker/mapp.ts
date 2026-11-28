@@ -37,6 +37,9 @@ type User = NonNullable<AppEnv['Variables']['user']>
 
 const PAY_LINK_TTL = 60 * 60 * 1000
 const PAY_COOKIE = 'mapp_pay'
+const PROFILE_LINK_TTL = 10 * 60 * 1000
+const PROFILE_COOKIE = 'mapp_profile'
+const PROFILE_USERNAME_RE = /^[A-Za-z0-9._-]{1,64}$/
 
 // 微应用能调的现有接口：[方法, 路径（不含 /api 和 query）]
 const ALLOW: [string, RegExp][] = [
@@ -66,6 +69,7 @@ const ALLOW: [string, RegExp][] = [
   ['POST', /^\/trust\/reviews\/[^/]+$/],
   // 微应用自己的
   ['GET', /^\/mapp\/pay-status$/],
+  ['POST', /^\/mapp\/profile-link$/],
   ['GET', /^\/mapp\/notify$/],
   ['POST', /^\/mapp\/notify$/],
 ]
@@ -528,15 +532,22 @@ export function mountMapp(app: Hono<AppEnv>) {
     }
   })
 
-  // LINUX DO 登录回来后，如果是从微应用的付款跳转来的，接着去付款
+  // LINUX DO 登录回来后，如果是从微应用的付款或管理员主页跳转来的，接着跳过去
   app.use('/auth/callback', async (c, next) => {
     await next()
-    if (getCookie(c, PAY_COOKIE) && c.res.status === 302 && c.res.headers.get('location') === '/') {
+    if (c.res.status !== 302 || c.res.headers.get('location') !== '/') return
+    if (getCookie(c, PAY_COOKIE)) {
       const res = new Response(null, c.res)
       res.headers.set('location', '/api/mapp/pay')
       c.res = undefined
       c.res = res
       deleteCookie(c, PAY_COOKIE, { path: '/api' })
+    } else if (getCookie(c, PROFILE_COOKIE)) {
+      const res = new Response(null, c.res)
+      res.headers.set('location', '/api/mapp/profile')
+      c.res = undefined
+      c.res = res
+      deleteCookie(c, PROFILE_COOKIE, { path: '/api' })
     }
   })
 }
@@ -583,6 +594,44 @@ export function mountMappRoutes(app: Hono<AppEnv>) {
       return PAY_PAGE('这笔已经付过了', '这张单已经付款或已关闭，回到 LINUX DO 微应用就能看到最新状态。')
     }
     return c.redirect(link.url)
+  })
+
+  // 微应用（管理员）：登记点击头像要打开的 LINUX DO 用户名，随后前端打开固定外链 /api/mapp/profile
+  app.post('/mapp/profile-link', async (c) => {
+    const user = c.get('user')
+    if (!user) return c.json({ error: 'login_required', message: '请先登录' }, 401)
+    if (!user.is_admin) return c.json({ error: 'forbidden', message: '只有管理员才能使用这个功能' }, 403)
+    const b = await c.req.json<{ username?: unknown }>().catch(() => null)
+    const username = typeof b?.username === 'string' ? b.username.trim() : ''
+    if (!PROFILE_USERNAME_RE.test(username)) {
+      return c.json({ error: 'bad_username', message: '用户名格式不对' }, 400)
+    }
+    await c.env.DB.prepare(
+      `INSERT INTO mapp_profile_links (user_id, username, created_at) VALUES (?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET username = excluded.username, created_at = excluded.created_at`,
+    )
+      .bind(user.id, username, Date.now())
+      .run()
+    return c.json({ ok: true })
+  })
+
+  // 网页版（管理员）：跳到微应用里刚点击的用户的 LINUX DO 主页。没登录先用 LINUX DO 登录。
+  app.get('/mapp/profile', async (c) => {
+    const user = c.get('user')
+    if (!user) {
+      setCookie(c, PROFILE_COOKIE, '1', { httpOnly: true, secure: new URL(c.req.url).protocol === 'https:', sameSite: 'Lax', path: '/api', maxAge: 900 })
+      return c.redirect('/api/auth/login')
+    }
+    deleteCookie(c, PROFILE_COOKIE, { path: '/api' })
+    if (!user.is_admin) return PAY_PAGE('只有管理员可用', '这个入口只给管理员打开用户主页用。')
+    const link = await c.env.DB.prepare('SELECT username, created_at FROM mapp_profile_links WHERE user_id = ?')
+      .bind(user.id)
+      .first<{ username: string; created_at: number }>()
+    if (!link || Date.now() - link.created_at > PROFILE_LINK_TTL || !PROFILE_USERNAME_RE.test(link.username)) {
+      return PAY_PAGE('没有待打开的用户主页', '没找到你刚点击的用户，请回到 LINUX DO 微应用重新点一次用户头像。')
+    }
+    const forum = ((c.env as MEnv).MAPP_FORUM_BASE || 'https://linux.do').replace(/\/+$/, '')
+    return c.redirect(`${forum}/u/${encodeURIComponent(link.username)}`)
   })
 
   // 微应用：查刚开的那张单到账没有（只能查自己的）

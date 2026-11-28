@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { Coins } from 'lucide-react'
+import { Coins, Repeat } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -15,9 +15,15 @@ import { RequestProductDialog } from '@/components/request-product-dialog'
 import { api, ApiError, ldc, loginUrl, type Limits, type Product, type User } from '@/lib/api'
 import { checkAgainstFormat } from '../../worker/code-format'
 
-type Props = { user: User | null; limits: Limits | null; version: number; onShared: () => void }
+type Props = {
+  user: User | null
+  limits: Limits | null
+  version: number
+  initialShare?: { productKey: string; voluntary?: boolean } | null
+  onShared: () => void
+}
 
-export function SharePage({ user, limits, version, onShared }: Props) {
+export function SharePage({ user, limits, version, initialShare, onShared }: Props) {
   const [products, setProducts] = useState<Product[] | null>(null)
   const [key, setKey] = useState('')
   const [codes, setCodes] = useState('')
@@ -25,6 +31,15 @@ export function SharePage({ user, limits, version, onShared }: Props) {
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [requesting, setRequesting] = useState(false)
+  const [voluntaryKey, setVoluntaryKey] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!initialShare) return
+    setKey(initialShare.productKey)
+    setVoluntaryKey(initialShare.voluntary ? initialShare.productKey : null)
+    setCodes('')
+    setUses('')
+  }, [initialShare])
 
   // 没登录时这个页面只显示登录提示，不拉产品列表
   useEffect(() => {
@@ -66,6 +81,7 @@ export function SharePage({ user, limits, version, onShared }: Props) {
 
   const pick = (k: string) => {
     setKey(k)
+    if (k !== voluntaryKey) setVoluntaryKey(null)
     setCodes('')
     setUses('')
   }
@@ -84,8 +100,13 @@ export function SharePage({ user, limits, version, onShared }: Props) {
       if (r.added === 0) {
         toast.error('这些码已经在池子里了')
       } else {
+        const isVoluntary = voluntaryKey === product.key && !r.relayed
         toast(`已放入 ${r.added} 个码${r.duplicates ? `，${r.duplicates} 个重复已跳过` : ''}`, {
-          description: r.relayed ? '已记为接力：这个码被别人领走后，你的押金会自动退回' : undefined,
+          description: r.relayed
+            ? '已记为接力：这个码被别人领走后，你的押金会自动退回'
+            : isVoluntary
+              ? '感谢你的自愿接力！邀请码已放回码池，让互助继续传递'
+              : undefined,
         })
         setCodes('')
         setUses('')
@@ -109,6 +130,15 @@ export function SharePage({ user, limits, version, onShared }: Props) {
       </CardHeader>
       <form onSubmit={submit}>
         <CardContent className="flex flex-col gap-6">
+          {voluntaryKey && product && voluntaryKey === product.key ? (
+            <Alert>
+              <Repeat />
+              <AlertTitle>自愿接力 · {product.name}</AlertTitle>
+              <AlertDescription>
+                已为你选中「{product.name}」。填入你使用后获得的新邀请码即可自愿放回码池，实现互助互补。
+              </AlertDescription>
+            </Alert>
+          ) : null}
           <div className="flex flex-col gap-3">
             <Label>选择产品</Label>
             {products === null ? (

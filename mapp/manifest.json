@@ -21,7 +21,7 @@
   "endpoints": {
     "api": { "url": "%SITE%/api/mapp/rpc", "method": "POST", "auth": "auto" }
   },
-  "links": ["%SITE%/api/mapp/pay"],
+  "links": ["%SITE%/api/mapp/pay", "%SITE%/api/mapp/profile"],
   "notifications": {
     "queueTurn": {
       "title": "%app_name%：排到你了",
