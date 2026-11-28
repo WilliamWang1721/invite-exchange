@@ -57,6 +57,7 @@ import {
 } from '@/lib/api'
 import { AdminTipsPanel } from '@/components/admin-tips-panel'
 import { AdminFeedbackPanel } from '@/components/admin-feedback-panel'
+import { AdminAppealsPanel } from '@/components/admin-appeals-panel'
 import { UserSupportPanel } from '@/components/user-support-panel'
 import { LoadMore } from '@/components/load-more'
 import { usePaged } from '@/lib/use-paged'
@@ -74,7 +75,7 @@ const sentToast = (r: { sent: number; failed: number; waiting: number }) => {
 }
 
 const TAB_KEY = 'admin_tab'
-const TABS = ['support', 'reports', 'feedback', 'products', 'codes', 'users', 'ldc', 'relay', 'tips', 'trust', 'credentials'] as const
+const TABS = ['support', 'reports', 'appeals', 'feedback', 'products', 'codes', 'users', 'ldc', 'relay', 'tips', 'trust', 'credentials'] as const
 type AdminTab = (typeof TABS)[number]
 
 const savedTab = (): AdminTab | null => {
@@ -135,6 +136,7 @@ export function AdminPage({ version }: { version: number }) {
           {pendingRequests ? <Badge variant="secondary">{pendingRequests}</Badge> : null}
         </TabsTrigger>
         <TabsTrigger value="codes">邀请码</TabsTrigger>
+        <TabsTrigger value="appeals">申诉</TabsTrigger>
         <TabsTrigger value="feedback">网站反馈</TabsTrigger>
         <TabsTrigger value="users">用户</TabsTrigger>
         <TabsTrigger value="ldc">LDC 奖励</TabsTrigger>
@@ -150,6 +152,9 @@ export function AdminPage({ version }: { version: number }) {
       </TabsContent>
       <TabsContent value="products">
         <ProductsPanel version={v} onChanged={changed} />
+      </TabsContent>
+      <TabsContent value="appeals">
+        <AdminAppealsPanel version={v} />
       </TabsContent>
       <TabsContent value="feedback">
         <AdminFeedbackPanel version={v} />

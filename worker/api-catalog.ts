@@ -122,6 +122,42 @@ export const API_OPS: ApiOp[] = [
     method: 'post', path: '/admin/feedback/{id}/resolve', tag: '管理后台', summary: '标记网站反馈已处理', auth: 'admin',
     params: [path('id', '反馈编号')], returns: '返回 ok: true；不存在或已处理返回 404。',
   },
+  // ===== 申诉 =====
+  {
+    method: 'post', path: '/appeals', tag: '社区', summary: '提交申诉（附截图）', auth: 'user', bodyRequired: true,
+    description: '接力接不上、没地方放回码、押金没退等问题，附 1–3 张截图申诉，管理员核实后通过（可原路退押金）或驳回。截图处理完立即删除。每人同时最多 3 条待处理、24 小时最多 5 条；同一笔押金同时只能有一条待处理申诉。',
+    body: [
+      { name: 'kind', type: 'string', required: true, enum: ['relay', 'deposit', 'claim', 'other'], description: 'relay = 接力接不上 / 没地方放回码，deposit = 押金没退或被扣，claim = 领到的码有问题，other = 其他' },
+      { name: 'deposit_id', type: 'string', description: '相关的押金单 id（自己的），选填；关联后管理员可以直接退回' },
+      { name: 'content', type: 'string', required: true, description: '情况说明，去除首尾空白后 10–1000 字' },
+      { name: 'images', type: 'array', required: true, description: '1–3 张截图，每张是 data:image/jpeg|png|webp;base64,… 的字符串，解码后每张不超过 400 KB' },
+    ],
+    returns: '201 返回 id（申诉编号）；次数超限 429，同一笔押金已有待处理申诉 409。',
+  },
+  {
+    method: 'get', path: '/appeals', tag: '社区', summary: '我的申诉', auth: 'user',
+    returns: '返回 appeals（最近 50 条：id、kind、deposit_id、product、amount_cents、content、status（open / approved / rejected）、resolution、refunded、image_count、created_at、handled_at），不含截图。不缓存。',
+  },
+  {
+    method: 'get', path: '/admin/appeals', tag: '管理后台', summary: '申诉列表', auth: 'admin', paged: true,
+    params: [...PAGE, { name: 'status', in: 'query', type: 'string', enum: ['open', 'handled', 'all'], description: '默认 open = 待处理；handled = 已处理；all = 全部' }],
+    returns: `返回 appeals（申诉内容、用户、关联押金的状态 / 金额 / LDC 单号、image_ids（截图编号，处理后为空）、处理人和处理结果），${PAGED_RETURNS}。`,
+  },
+  {
+    method: 'get', path: '/admin/appeals/{id}/images/{img}', tag: '管理后台', summary: '查看申诉截图', auth: 'admin',
+    params: [path('id', '申诉编号'), path('img', '截图编号（见列表里的 image_ids）')],
+    returns: '返回图片本身（image/jpeg、image/png 或 image/webp），不是 JSON；申诉处理后截图已删除，返回 404。',
+  },
+  {
+    method: 'post', path: '/admin/appeals/{id}/resolve', tag: '管理后台', summary: '处理申诉：通过或驳回', auth: 'admin', money: true, bodyRequired: true,
+    params: [path('id', '申诉编号')],
+    body: [
+      { name: 'action', type: 'string', required: true, enum: ['approve', 'reject'], description: 'approve = 通过，reject = 驳回' },
+      { name: 'resolution', type: 'string', required: true, description: '处理说明，2–500 字，用户会看到' },
+      { name: 'refund', type: 'boolean', description: '通过时是否把关联的押金按原单原额原路退回（只退一次）' },
+    ],
+    returns: '返回 ok: true、refunded；处理后立即删除截图并私信通知用户。已处理 409；退款失败 409 refund_failed，申诉回到待处理、截图保留。',
+  },
   // ===== 论坛私信通知 =====
   {
     method: 'get', path: '/my/dm', tag: '我的', summary: '我的论坛私信通知设置', auth: 'user',

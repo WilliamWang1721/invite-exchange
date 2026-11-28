@@ -28,6 +28,7 @@ import { TipDialog, type TipClaim } from '@/components/tip-dialog'
 import { TipSettings } from '@/components/tip-settings'
 import { DmSettings } from '@/components/dm-settings'
 import { RequestProductDialog } from '@/components/request-product-dialog'
+import { AppealDialog } from '@/components/appeal-dialog'
 import {
   api,
   ApiError,
@@ -65,6 +66,7 @@ export function MinePage({ user, version, onChanged, onOpenProduct }: Props) {
   const [reqVersion, setReqVersion] = useState(0)
   const [deposits, setDeposits] = useState<Deposit[]>([])
   const [refunding, setRefunding] = useState<string | null>(null)
+  const [appealDeposit, setAppealDeposit] = useState<string | null>(null)
 
   useEffect(() => {
     if (!user) return
@@ -515,6 +517,11 @@ export function MinePage({ user, version, onChanged, onOpenProduct }: Props) {
                         </div>
                       </TableCell>
                       <TableCell className="text-right">
+                        {d.status !== 'paid' && d.status !== 'refunded' && d.status !== 'refunding' ? (
+                          <Button variant="ghost" size="sm" onClick={() => setAppealDeposit(d.id)}>
+                            申诉
+                          </Button>
+                        ) : null}
                         {d.status === 'paid' ? (
                           <div className="flex justify-end gap-2">
                             <Button size="sm" onClick={() => onOpenProduct(d.product)}>
@@ -538,6 +545,10 @@ export function MinePage({ user, version, onChanged, onOpenProduct }: Props) {
             </CardContent>
           </Card>
         </TabsContent>
+      ) : null}
+
+      {appealDeposit ? (
+        <AppealDialog loggedIn depositId={appealDeposit} onClose={() => setAppealDeposit(null)} />
       ) : null}
 
       <RequestProductDialog

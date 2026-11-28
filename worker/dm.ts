@@ -76,6 +76,7 @@ const KIND_CATEGORY: Record<string, DmCategory> = {
   stake_forfeited: 'trust',
   admin_message: 'admin',
   feedback_resolved: 'admin',
+  appeal_resolved: 'admin',
 }
 /** 这几种马上发，不等合并 */
 const URGENT = new Set(['queue_turn', 'relay_return_due', 'admin_message'])
@@ -358,6 +359,12 @@ async function render(db: D1Database, e: Ev, at: number): Promise<Line | null> {
       const f = await q<{ title: string }>('SELECT title FROM site_feedback WHERE id = ?', e.ref)
       if (!f) return null
       return { text: `你提交的反馈「${mdEscape(f.title, 60)}」已处理，谢谢。` }
+    }
+    case 'appeal_resolved': {
+      const a = await q<{ status: string; resolution: string | null; refunded: number }>('SELECT status, resolution, refunded FROM appeals WHERE id = ?', e.ref)
+      if (!a) return null
+      const head = a.status === 'approved' ? (a.refunded ? '你的申诉已通过，押金已原路退回' : '你的申诉已通过') : '你的申诉没有通过'
+      return { text: `${head}。${a.resolution ? `管理员说明：${mdEscape(a.resolution, 300)}` : ''}` }
     }
     case 'admin_message':
       return e.body ? { urgent: true, text: `**管理员消息**：${e.body.slice(0, 2000)}` } : null
