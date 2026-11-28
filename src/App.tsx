@@ -1,20 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Bot, CircleHelp, Coins, FlaskConical, KeyRound, LogIn, LogOut, Search, Ticket } from 'lucide-react'
+import { Bot, CircleHelp, Coins, KeyRound, LogIn, LogOut, Search, Ticket } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -26,16 +16,17 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Toaster } from '@/components/ui/sonner'
 
-import { api, ApiError, loginUrl, type Limits, type User } from '@/lib/api'
+import { api, type Limits, type User } from '@/lib/api'
 import { SquarePage } from '@/pages/square'
 import { SharePage } from '@/pages/share'
 import { MinePage } from '@/pages/mine'
 import { AdminPage } from '@/pages/admin'
 import { TrustPage } from '@/pages/trust'
 import { QueueWatcher } from '@/components/queue-watcher'
+import { LoginDialog } from '@/components/login-dialog'
 import { PasskeyDialog } from '@/components/passkey-dialog'
 import { ApiTokensDialog } from '@/components/api-tokens-dialog'
-import { loginWithPasskey, passkeyApi, passkeySupported } from '@/lib/passkey'
+import { passkeyApi, passkeySupported } from '@/lib/passkey'
 import { LeaderboardPage } from '@/pages/leaderboard'
 import { SearchPage } from '@/pages/search'
 import { OnboardingDialog } from '@/components/onboarding-dialog'
@@ -87,12 +78,9 @@ export default function App() {
   const [tab, setTab] = useState<Tab>(tabFromHash)
   const [version, setVersion] = useState(0)
   const [testLogin, setTestLogin] = useState(false)
-  const [testOpen, setTestOpen] = useState(false)
-  const [testPassword, setTestPassword] = useState('')
-  const [testBusy, setTestBusy] = useState(false)
+  const [loginOpen, setLoginOpen] = useState(false)
   const [passkeyOpen, setPasskeyOpen] = useState(false)
   const [tokensOpen, setTokensOpen] = useState(false)
-  const [passkeyBusy, setPasskeyBusy] = useState(false)
   const refresh = useCallback(() => setVersion((v) => v + 1), [])
   // 新手引导、排行榜展示设置、打赏
   const [prefs, setPrefs] = useState<Prefs | null>(null)
@@ -111,6 +99,11 @@ export default function App() {
       }),
     [],
   )
+
+  const handleLoggedIn = useCallback(async () => {
+    await loadMe()
+    refresh()
+  }, [loadMe, refresh])
 
   // 登录后读偏好：还没看过引导就弹出来
   const uid = user?.id
@@ -192,37 +185,6 @@ export default function App() {
     window.addEventListener('mapp:refresh', onPaid)
     return () => window.removeEventListener('mapp:refresh', onPaid)
   }, [loadMe, refresh])
-
-  const loginAsTest = async () => {
-    setTestBusy(true)
-    try {
-      await api.testLogin(testPassword)
-      await loadMe()
-      setTestOpen(false)
-      setTestPassword('')
-      refresh()
-      toast('已用测试账号登录')
-    } catch (e) {
-      toast.error(e instanceof ApiError ? e.message : '登录失败')
-    } finally {
-      setTestBusy(false)
-    }
-  }
-
-  const loginPasskey = async () => {
-    setPasskeyBusy(true)
-    try {
-      if (await loginWithPasskey()) {
-        await loadMe()
-        refresh()
-        toast('已用 Passkey 登录')
-      }
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Passkey 登录失败')
-    } finally {
-      setPasskeyBusy(false)
-    }
-  }
 
   // 用 LinuxDO 登录后、还没绑 Passkey 时，提示一次（每个浏览器每个账号只提示一次）
   useEffect(() => {
@@ -318,27 +280,10 @@ export default function App() {
               ) : MAPP ? (
                 <span className="text-sm text-muted-foreground">登录论坛后可领取和分享</span>
               ) : (
-                <div className="flex items-center gap-2">
-                  {testLogin ? (
-                    <Button size="sm" variant="ghost" onClick={() => setTestOpen(true)}>
-                      <FlaskConical />
-                      <span className="hidden sm:inline">测试账号</span>
-                    </Button>
-                  ) : null}
-                  {passkeySupported() ? (
-                    <Button size="sm" variant="outline" aria-label="用 Passkey 登录" disabled={passkeyBusy} onClick={loginPasskey}>
-                      <KeyRound />
-                      <span className="hidden sm:inline">Passkey</span>
-                    </Button>
-                  ) : null}
-                  <Button asChild size="sm">
-                    <a href={loginUrl}>
-                      <LogIn />
-                      <span className="sm:hidden">登录</span>
-                      <span className="hidden sm:inline">用 LINUX DO 登录</span>
-                    </a>
-                  </Button>
-                </div>
+                <Button size="sm" onClick={() => setLoginOpen(true)}>
+                  <LogIn />
+                  <span>登录</span>
+                </Button>
               )}
             </div>
           </div>
@@ -420,37 +365,12 @@ export default function App() {
         onFinish={finishGuide}
         onClose={closeGuide}
       />
-      <Dialog open={testOpen} onOpenChange={setTestOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>用测试账号登录</DialogTitle>
-            <DialogDescription>
-              测试账号不需要 LinuxDO，是一个普通账号，可以拿来试分享和领取，不能进管理页，也不会收到 LDC。
-            </DialogDescription>
-          </DialogHeader>
-          <form
-            className="flex flex-col gap-2"
-            onSubmit={(e) => {
-              e.preventDefault()
-              if (testPassword) loginAsTest()
-            }}
-          >
-            <Label htmlFor="test-password">测试账号密码</Label>
-            <Input
-              id="test-password"
-              type="password"
-              autoComplete="current-password"
-              value={testPassword}
-              onChange={(e) => setTestPassword(e.target.value)}
-            />
-          </form>
-          <DialogFooter>
-            <Button disabled={testBusy || !testPassword} onClick={() => loginAsTest()}>
-              登录测试账号
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <LoginDialog
+        open={loginOpen}
+        onOpenChange={setLoginOpen}
+        testLogin={testLogin}
+        onLoggedIn={handleLoggedIn}
+      />
       <PasskeyDialog open={passkeyOpen} onOpenChange={setPasskeyOpen} />
       <ApiTokensDialog open={tokensOpen} onOpenChange={setTokensOpen} />
       <QueueWatcher user={user} version={version} onServed={refresh} onGoShare={() => go('share')} />

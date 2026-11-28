@@ -106,7 +106,7 @@ export function PasskeyDialog({ open, onOpenChange }: { open: boolean; onOpenCha
             Passkey 登录
           </DialogTitle>
           <DialogDescription>
-            绑定后，下次在登录按钮旁点「Passkey」，用指纹、面容或设备密码就能直接登录，不用再跳转 LINUX DO。
+            绑定后，下次点「登录」并选择「Passkey 登录」，用指纹、面容或设备密码就能直接登录，不用再跳转 LINUX DO。
             私钥只在你的设备或密码管理器里，本站只保存公钥。
           </DialogDescription>
         </DialogHeader>
