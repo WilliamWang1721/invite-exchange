@@ -34,6 +34,8 @@ export function ApiTokensDialog({ open, onOpenChange }: { open: boolean; onOpenC
   const [fresh, setFresh] = useState<string | null>(null)
   const [confirmId, setConfirmId] = useState<number | null>(null)
   const [showLogs, setShowLogs] = useState(false)
+  const [logsMore, setLogsMore] = useState<number | null>(null)
+  const [logsBusy, setLogsBusy] = useState(false)
 
   const load = useCallback(() => {
     apiTokensApi
@@ -60,9 +62,26 @@ export function ApiTokensDialog({ open, onOpenChange }: { open: boolean; onOpenC
     if (!open || !showLogs) return
     apiTokensApi
       .logs()
-      .then((r) => setLogs(r.logs))
+      .then((r) => {
+        setLogs(r.logs)
+        setLogsMore(r.has_more ? r.next_offset : null)
+      })
       .catch(() => setLogs([]))
   }, [open, showLogs])
+
+  const moreLogs = async () => {
+    if (logsMore === null) return
+    setLogsBusy(true)
+    try {
+      const r = await apiTokensApi.logs(logsMore)
+      setLogs((cur) => [...(cur ?? []), ...r.logs])
+      setLogsMore(r.has_more ? r.next_offset : null)
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : '读取记录失败')
+    } finally {
+      setLogsBusy(false)
+    }
+  }
 
   const create = async () => {
     setBusy(true)
@@ -230,6 +249,11 @@ export function ApiTokensDialog({ open, onOpenChange }: { open: boolean; onOpenC
                 ))}
               </ul>
             )
+          ) : null}
+          {showLogs && logsMore !== null ? (
+            <Button variant="outline" size="sm" className="self-start" disabled={logsBusy} onClick={moreLogs}>
+              加载更早的记录
+            </Button>
           ) : null}
         </div>
       </DialogContent>

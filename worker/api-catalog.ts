@@ -32,6 +32,8 @@ export type ApiOp = {
   paged?: boolean
   params?: ApiParam[]
   body?: ApiField[]
+  /** true if the handler rejects a missing JSON body (400 bad_body) even though no single field is required */
+  bodyRequired?: boolean
   /** one short Chinese sentence describing the JSON response, naming the main fields */
   returns: string
 }
@@ -372,6 +374,7 @@ export const API_OPS: ApiOp[] = [
   {
     method: 'post',
     path: '/my/prefs',
+    bodyRequired: true,
     tag: '我的',
     summary: '修改我的偏好',
     auth: 'user',
@@ -812,6 +815,7 @@ export const API_OPS: ApiOp[] = [
   {
     method: 'put',
     path: '/admin/relay-queue/settings',
+    bodyRequired: true,
     tag: '管理后台',
     summary: '修改排队设置',
     description: '只传要改的字段。',
@@ -841,6 +845,7 @@ export const API_OPS: ApiOp[] = [
   {
     method: 'post',
     path: '/admin/reports/{id}/resolve',
+    money: true,
     tag: '管理后台',
     summary: '处理一条无效反馈',
     description: 'confirm：码确实不能用，撤下码、取消它没发的奖励、作废反馈人的领取（押金回到已付）；dismiss：码没问题，关闭反馈，没有别的待处理反馈时恢复发奖励。',
@@ -873,6 +878,7 @@ export const API_OPS: ApiOp[] = [
   {
     method: 'put',
     path: '/admin/settings',
+    bodyRequired: true,
     tag: '管理后台',
     summary: '修改全站设置',
     description: '只传要改的字段。金额单位是分。',
@@ -986,6 +992,7 @@ export const API_OPS: ApiOp[] = [
   {
     method: 'put',
     path: '/admin/trust/settings',
+    bodyRequired: true,
     tag: '管理后台 · Exchange Trust',
     summary: '开关 Exchange Trust',
     auth: 'admin',
