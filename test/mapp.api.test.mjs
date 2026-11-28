@@ -252,6 +252,18 @@ try {
     assert.equal(pay.searchParams.get('out_trade_no'), stakeId)
     ok('网页版：先用 LINUX DO 登录，回来直接跳到这张单的付款页')
 
+    // 微应用先建的账号用的是占位名，或者用户在论坛改过名：网页版再登录要能把名字换过来，不能 500
+    await d1("UPDATE users SET username = 'ld770001', name = NULL WHERE linuxdo_id = 770001")
+    const again = new Jar()
+    res = await again.get('/api/auth/login')
+    const state2 = new URL(res.headers.get('location')).searchParams.get('state')
+    res = await again.get(`/api/auth/callback?code=abc&state=${state2}`)
+    assert.equal(res.status, 302, `改过名的老用户登录不该出错：${res.status}`)
+    assert.ok(again.jar.sid, '改名后登录也有会话')
+    const me = await again.get('/api/me')
+    assert.equal((await me.json()).user.username, 'mapp_user')
+    ok('改过名（或微应用占位名）的老用户用 LINUX DO 网页登录：正常登录并换成新名字')
+
     // LDC 回调照常记账，微应用查到已到账
     const q = Object.fromEntries(pay.searchParams)
     const n = { pid: q.pid, trade_no: `T-${q.out_trade_no}`, out_trade_no: q.out_trade_no, type: 'epay', name: q.name, money: q.money, trade_status: 'TRADE_SUCCESS', sign_type: 'MD5' }
