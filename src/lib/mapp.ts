@@ -69,8 +69,13 @@ export async function mappRequest(path: string, init?: RequestInit): Promise<{ s
   const body = typeof init?.body === 'string' && init.body ? JSON.parse(init.body) : undefined
   let res: Awaited<ReturnType<MiniAppSDK['http']['request']>>
   try {
+    // 平台只收纯 JSON 值：值为 undefined 的键会被当成参数错误（INVALID_ARGUMENTS），所以没有的字段直接不放
+    const user = await profile
+    const json: Record<string, unknown> = { method: (init?.method ?? 'GET').toUpperCase(), path }
+    if (body !== undefined) json.body = body
+    if (user) json.profile = user
     res = await sdk().http.request('api', {
-      json: { method: (init?.method ?? 'GET').toUpperCase(), path, body, profile: (await profile) ?? undefined },
+      json: JSON.parse(JSON.stringify(json)),
       timeoutMs: 30_000,
     })
   } catch (e) {
