@@ -189,10 +189,22 @@ try {
     assert.equal(r.status, 200)
     assert.equal(await r.text(), 'success')
     assert.equal((await myDep(u, res.id)).status, 'paid')
+    // 先有访客缓存，再付款：登录用户必须拿到自己的已付状态。
+    await viaEdge('/api/products')
+    const products = await viaEdge('/api/products', { headers: { cookie: u.cookie() } })
+    assert.match(products.headers.get('cache-control') ?? '', /no-store/)
+    assert.equal((await products.json()).products.find((p) => p.key === key).has_deposit, 1)
+    assert.match((await u.raw('/api/my/deposits')).headers.get('cache-control') ?? '', /no-store/)
     const c = await claim(u)
     assert.equal(c.status, 200, JSON.stringify(c.data))
     assert.equal(c.data.claim.deposit_cents, 300)
     assert.equal((await myDep(u, res.id)).status, 'used')
+    const mine = await u.raw('/api/my/claimed')
+    assert.match(mine.headers.get('cache-control') ?? '', /no-store/)
+    assert.ok((await mine.json()).claims.some((x) => x.id === c.data.claim.id && x.code === c.data.claim.code))
+    const after = (await u.json('/api/products')).data.products.find((p) => p.key === key)
+    assert.equal(after.has_deposit, 0)
+    assert.equal(after.i_claimed, 1)
     ok('GET 回调经前门到源站：验签通过、记为已付，然后能领到码')
 
     // 同一笔回调重发（LDC 没收到 success 会重试）：照样回 success，不重复处理

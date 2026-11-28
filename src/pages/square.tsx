@@ -120,7 +120,8 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
       setPaying(false)
       if (e instanceof ApiError && e.code === 'has_deposit') {
         setDepositFor(null)
-        onChanged()
+        await doClaim(depositFor)
+        return
       }
       toast.error(e instanceof ApiError ? e.message : '没打开付款页面')
     }
@@ -319,7 +320,6 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
                     lowTrust={tooLow(p)}
                     loading={claiming === p.key}
                     onClaim={() => doClaim(p)}
-                    onDeposit={() => setDepositFor(p)}
                     onQueue={() => setQueueFor(p)}
                   />
                 </CardFooter>
@@ -537,7 +537,6 @@ function ClaimButton({
   lowTrust,
   loading,
   onClaim,
-  onDeposit,
   onQueue,
 }: {
   product: Product
@@ -545,7 +544,6 @@ function ClaimButton({
   lowTrust: boolean
   loading: boolean
   onClaim: () => void
-  onDeposit: () => void
   onQueue: () => void
 }) {
   if (!user) {
@@ -601,8 +599,8 @@ function ClaimButton({
   }
   if (product.deposit_cents && !product.has_deposit) {
     return (
-      <Button className="w-full" onClick={onDeposit} disabled={lowTrust}>
-        付 {ldc(product.deposit_cents)} LDC 押金后领取
+      <Button className="w-full" onClick={onClaim} disabled={loading}>
+        {loading ? '领取中…' : `付 ${ldc(product.deposit_cents)} LDC 押金后领取`}
       </Button>
     )
   }

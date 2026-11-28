@@ -1083,6 +1083,7 @@ function dropProductsCache(c: Context<AppEnv>) {
 }
 
 app.get('/products', async (c) => {
+  noStore(c)
   const user = c.get('user')
   const { rows, totals, settings } = await publicProducts(c, !user)
   const db = c.env.DB
@@ -2090,6 +2091,7 @@ export async function reconcilePendingPayments(env: Env, opts: { limit?: number;
 }
 
 app.get('/my/deposits', async (c) => {
+  noStore(c)
   const user = requireUser(c)
   if (!user) return fail(c, 401, 'login_required', '请先登录')
   const { results } = await c.env.DB.prepare(
@@ -3242,6 +3244,7 @@ app.get('/my/shared', async (c) => {
 })
 
 app.get('/my/claimed', async (c) => {
+  noStore(c)
   const user = requireUser(c)
   if (!user) return fail(c, 401, 'login_required', '请先登录')
   const { results } = await c.env.DB.prepare(
