@@ -463,6 +463,8 @@ export function mountMappEntry(app: Hono<AppEnv>) {
     // 身份：带了 JWT 就必须验过；没带就是论坛访客
     let user: User | null = null
     const authz = c.req.header('authorization')
+    // 平台说已登录（前端拿到了论坛用户）却没带 JWT：按访客处理，但记一笔，方便查「明明登录了却要求登录」
+    if (!authz && input?.profile && route === '/me') console.warn('mapp auth: no_jwt_with_profile', { path: route })
     if (authz) {
       try {
         const claims = await verifyMappRequest({
