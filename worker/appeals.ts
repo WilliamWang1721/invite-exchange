@@ -22,6 +22,7 @@ export const APPEAL_LIMITS = {
 }
 // 管理员通过时可以原路退的押金状态（和后台批量退押金一致；pending 没付钱、refunding 正在退、refunded 已退不能退）
 const REFUNDABLE = ['paid', 'used', 'refund_due', 'refund_failed', 'forfeited']
+const STALE_HANDLING_MS = 10 * 60_000
 
 type Hooks = {
   refundDeposit: (env: Env, id: string, from: string[]) => Promise<{ ok: true } | { ok: false; error: string }>
@@ -116,11 +117,16 @@ export function mountAppeals(app: Hono<AppEnv>, admin: Hono<AppEnv>, hooks: Hook
         `INSERT INTO appeals (id, user_id, kind, deposit_id, product_key, content, image_count, created_at)
          SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
           WHERE (SELECT COUNT(*) FROM appeals WHERE user_id = ?2 AND status IN ('open', 'handling')) < ?9
-            AND (SELECT COUNT(*) FROM appeals WHERE user_id = ?2 AND created_at > ?8 - 86400000) < ?10`,
+            AND (SELECT COUNT(*) FROM appeals WHERE user_id = ?2 AND created_at > ?8 - 86400000) < ?10
+            AND (?4 IS NULL OR NOT EXISTS (SELECT 1 FROM appeals WHERE deposit_id = ?4 AND status IN ('open', 'handling')))`,
       )
       .bind(id, user.id, kind, depositId, productKey, content, images.length, t, APPEAL_LIMITS.maxOpenPerUser, APPEAL_LIMITS.maxPerDay)
       .run()
     if (!r.meta.changes) {
+      // 同一笔押金并发提交：前面的检查都过了，插入时才发现已经有一条
+      if (depositId && (await db.prepare("SELECT 1 FROM appeals WHERE deposit_id = ? AND status IN ('open', 'handling')").bind(depositId).first())) {
+        return fail(c, 409, 'appeal_exists', '这笔押金已经有一条申诉在处理了')
+      }
       return fail(c, 429, 'too_many_appeals', `同时最多 ${APPEAL_LIMITS.maxOpenPerUser} 条待处理申诉，24 小时最多提交 ${APPEAL_LIMITS.maxPerDay} 条`)
     }
     await db.batch(
@@ -203,14 +209,25 @@ export function mountAppeals(app: Hono<AppEnv>, admin: Hono<AppEnv>, hooks: Hook
       if (!a.deposit_id) return fail(c, 400, 'no_deposit', '这条申诉没有关联押金，不能退押金')
       if (!hooks.ldcConfigured(c.env)) return fail(c, 409, 'ldc_not_configured', '还没设置 LDC 商户凭证')
     }
-    // 先占住，两个管理员同时点也只会处理（退款）一次
-    const lock = await db.prepare("UPDATE appeals SET status = 'handling' WHERE id = ? AND status = 'open'").bind(id).run()
+    // 先占住，两个管理员同时点也只会处理（退款）一次。handled_at 先当占住的时间用；
+    // 占住超过 10 分钟还没处理完（比如等 LDC 时进程被重启），当作没占住，可以重新处理
+    const t0 = Date.now()
+    const lock = await db
+      .prepare(
+        "UPDATE appeals SET status = 'handling', handled_at = ?1 WHERE id = ?2 AND (status = 'open' OR (status = 'handling' AND COALESCE(handled_at, 0) < ?1 - ?3))",
+      )
+      .bind(t0, id, STALE_HANDLING_MS)
+      .run()
     if (!lock.meta.changes) return fail(c, 409, 'not_open', '这条申诉已经处理过了，或者正在处理')
     if (refund) {
       const r = await hooks.refundDeposit(c.env, a.deposit_id!, REFUNDABLE)
-      if (!r.ok) {
+      // 上次占住后退款其实已经成功、只是没来得及记申诉结果：押金已是 refunded，就当这次退成了
+      const already =
+        !r.ok &&
+        (await db.prepare("SELECT 1 FROM relay_deposits WHERE id = ? AND status = 'refunded'").bind(a.deposit_id).first()) !== null
+      if (!r.ok && !already) {
         // 没退成：申诉回到待处理，截图留着，管理员可以再试或改成别的处理
-        await db.prepare("UPDATE appeals SET status = 'open', refund_error = ? WHERE id = ?").bind(r.error.slice(0, 300), id).run()
+        await db.prepare("UPDATE appeals SET status = 'open', refund_error = ?, handled_at = NULL WHERE id = ?").bind(r.error.slice(0, 300), id).run()
         return fail(c, 409, 'refund_failed', `押金没退成：${r.error}`)
       }
     }

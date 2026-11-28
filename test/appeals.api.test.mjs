@@ -164,12 +164,37 @@ try {
   assert.equal(refunds.filter((r) => r.trade_no === 'T-ap-dep-2').length, 1)
   console.log('✓ 并发点通过只处理、只退款一次')
 
+  // 同一笔押金并发提交：只收一条
+  sql(`INSERT INTO relay_deposits(id,user_id,product_key,amount_cents,status,trade_no,created_at,paid_at,updated_at) VALUES
+    ('ap-dep-3', ${u.id}, 'appealrelay', 200, 'used', 'T-ap-dep-3', ${t}, ${t}, ${t})`)
+  sql("DELETE FROM appeals WHERE user_id = ? AND status IN ('approved', 'rejected')", u.id)
+  const race = await Promise.all([1, 2].map(() => call(u.cookie, '/appeals', 'POST', { kind: 'deposit', deposit_id: 'ap-dep-3', content: '码放回去了但押金一直没退回来。', images: [PNG] })))
+  assert.deepEqual(race.map((r) => r.status).sort(), [201, 409])
+  assert.equal(sql("SELECT COUNT(*) n FROM appeals WHERE deposit_id = 'ap-dep-3'")[0].n, 1)
+  console.log('✓ 同一笔押金并发提交只收一条')
+
+  // 占住后进程中断（卡在 handling）：10 分钟后可以重新处理；押金其实已经退了就当退成
+  const stuck = race.find((r) => r.status === 201).data.id
+  sql(`UPDATE appeals SET status = 'handling', handled_at = ${Date.now() - 60_000} WHERE id = '${stuck}'`)
+  assert.equal((await call(admin.cookie, `/admin/appeals/${stuck}/resolve`, 'POST', { action: 'approve', resolution: '已退回', refund: true })).status, 409)
+  sql(`UPDATE appeals SET handled_at = ${Date.now() - 11 * 60_000} WHERE id = '${stuck}'`)
+  sql("UPDATE relay_deposits SET status = 'refunded', refunded_at = updated_at WHERE id = 'ap-dep-3'")
+  const n3 = refunds.length
+  const recovered = await call(admin.cookie, `/admin/appeals/${stuck}/resolve`, 'POST', { action: 'approve', resolution: '已退回', refund: true })
+  assert.equal(recovered.status, 200, JSON.stringify(recovered.data))
+  assert.equal(refunds.length, n3)
+  const row = sql('SELECT status, refunded FROM appeals WHERE id = ?', stuck)[0]
+  assert.equal(row.status, 'approved')
+  assert.equal(row.refunded, 1)
+  assert.equal(sql('SELECT COUNT(*) n FROM appeal_images WHERE appeal_id = ?', stuck)[0].n, 0)
+  console.log('✓ 卡在处理中的申诉 10 分钟后可重新处理；押金已退的不会再退一次')
+
   // 次数：同时最多 3 条待处理
   for (let i = 0; i < 3; i++) assert.equal((await call(other.cookie, '/appeals', 'POST', { kind: 'other', content: `第 ${i} 条：领到的码打不开注册页面。`, images: [JPG] })).status, 201)
   assert.equal((await call(other.cookie, '/appeals', 'POST', { kind: 'other', content: '第 4 条：领到的码打不开注册页面。', images: [JPG] })).status, 429)
   console.log('✓ 每人同时最多 3 条待处理申诉')
   const appealsCount = (await call(admin.cookie, '/admin/appeals?status=handled')).data.appeals.length
-  assert.ok(appealsCount >= 3)
+  assert.ok(appealsCount >= 1)
   assert.equal((await call(admin.cookie, '/admin/appeals?status=bad')).status, 400)
   console.log('申诉测试全部通过')
 } finally {
