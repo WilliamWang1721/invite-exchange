@@ -71,6 +71,9 @@ export function MinePage({ user, version, unreadCount = 0, onChanged, onGoShare 
   const [breakDeposit, setBreakDeposit] = useState<Deposit | null>(null)
   const [breakReason, setBreakReason] = useState('')
   const [breakBusy, setBreakBusy] = useState(false)
+  const [appealingCode, setAppealingCode] = useState<SharedCode | null>(null)
+  const [appealReason, setAppealReason] = useState('')
+  const [appealBusy, setAppealBusy] = useState(false)
 
   useEffect(() => {
     if (!user) return
@@ -161,6 +164,30 @@ export function MinePage({ user, version, unreadCount = 0, onChanged, onGoShare 
       setReqVersion((v) => v + 1)
     } catch (e) {
       toast.error(e instanceof ApiError ? e.message : '撤回失败')
+    }
+  }
+
+  const submitTakedownAppeal = async () => {
+    if (!appealingCode || !appealingCode.code || !appealReason.trim()) return
+    setAppealBusy(true)
+    try {
+      await extrasApi.submitAppeal({
+        product_key: appealingCode.product_key,
+        code: appealingCode.code,
+        reason: appealReason.trim(),
+        uses: appealingCode.mode === 'multi' ? appealingCode.max_uses : undefined,
+        note: appealingCode.note ?? undefined,
+        expires_at: appealingCode.expires_at ?? undefined,
+        category: 'takedown_appeal',
+      })
+      toast('已提交重新上诉，管理员审核通过后将重新放回号池并恢复信用分')
+      setAppealingCode(null)
+      setAppealReason('')
+      onChanged()
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : '上诉提交失败')
+    } finally {
+      setAppealBusy(false)
     }
   }
 
@@ -279,12 +306,15 @@ export function MinePage({ user, version, unreadCount = 0, onChanged, onGoShare 
                             {c.unwanted_returns ? (
                               <Badge variant="outline">曾被匿名退回 {c.unwanted_returns} 次</Badge>
                             ) : null}
+                            {c.invalid_at ? <Badge variant="destructive">已被判定下架</Badge> : null}
                             {c.reports_open ? <Badge variant="destructive">有人反馈无效</Badge> : null}
                           </div>
                         </TableCell>
-                        <TableCell className="max-w-40 truncate font-mono text-xs">{c.code}</TableCell>
+                        <TableCell className="max-w-40 truncate font-mono text-xs">{c.code ?? '—'}</TableCell>
                         <TableCell>
-                          {c.mode === 'multi' || c.max_uses > 1 ? (
+                          {c.invalid_at ? (
+                            <Badge variant="destructive">已下架</Badge>
+                          ) : c.mode === 'multi' || c.max_uses > 1 ? (
                             <Badge variant={left > 0 ? 'outline' : 'secondary'}>
                               {left > 0 ? `剩 ${left} 次` : '已用完'} · 已用 {c.used}
                             </Badge>
@@ -298,7 +328,23 @@ export function MinePage({ user, version, unreadCount = 0, onChanged, onGoShare 
                           <People list={byCode(c.id)} isAdmin={Boolean(user?.is_admin)} />
                         </TableCell>
                         <TableCell className="text-right whitespace-nowrap">
-                          {c.mode === 'multi' ? (
+                          {c.invalid_at && c.code ? (
+                            c.appeal_pending ? (
+                              <Badge variant="outline">上诉审核中</Badge>
+                            ) : (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => {
+                                  setAppealingCode(c)
+                                  setAppealReason('')
+                                }}
+                              >
+                                重新上诉
+                              </Button>
+                            )
+                          ) : null}
+                          {!c.invalid_at && c.mode === 'multi' ? (
                             <Button variant="ghost" size="sm" onClick={() => openEdit(c)}>
                               改次数
                             </Button>
@@ -398,7 +444,11 @@ export function MinePage({ user, version, unreadCount = 0, onChanged, onGoShare 
                       {c.note ? <span className="text-xs text-muted-foreground">留言：{c.note}</span> : null}
                       {c.void_at ? (
                         <span className="text-xs text-muted-foreground">
-                          {c.self_returned ? '你已退还这个码' : '这个码已确认无效'}，可以去广场再领一个。
+                          {c.report_resolution === 'return_to_pool'
+                            ? '管理员已允许将该码退回号池（不扣信用分）'
+                            : c.self_returned
+                              ? '你已退还这个码'
+                              : '这个码已确认无效'}，可以去广场再领一个。
                         </span>
                       ) : null}
                       <DepositNote claim={c} />
@@ -640,6 +690,38 @@ export function MinePage({ user, version, unreadCount = 0, onChanged, onGoShare 
         onDone={() => setReqVersion((v) => v + 1)}
       />
 
+      <Dialog open={!!appealingCode} onOpenChange={(o) => !o && !appealBusy && setAppealingCode(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>重新上诉（申请恢复入池）</DialogTitle>
+            <DialogDescription>
+              {appealingCode
+                ? `产品「${appealingCode.product}」 · 邀请码 ${appealingCode.code ?? '（已隐藏）'}。若你的邀请码实际有效但被误判下架，可提交上诉理由；管理员审核通过后将重新放回号池并恢复相关信用分。`
+                : ''}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-2">
+            <Label htmlFor="takedown-appeal-reason">上诉理由说明</Label>
+            <Textarea
+              id="takedown-appeal-reason"
+              rows={3}
+              maxLength={500}
+              placeholder="请说明该邀请码仍然有效的原因（如已验证未消耗、对方网络/地区问题等）…"
+              value={appealReason}
+              onChange={(e) => setAppealReason(e.target.value)}
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setAppealingCode(null)} disabled={appealBusy}>
+              取消
+            </Button>
+            <Button onClick={submitTakedownAppeal} disabled={appealBusy || !appealReason.trim() || !appealingCode?.code}>
+              {appealBusy ? '提交中…' : '提交上诉'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={!!editing} onOpenChange={(o) => !o && setEditing(null)}>
         <DialogContent>
           <DialogHeader>
@@ -704,6 +786,7 @@ const returnable = (c: Claim) =>
   !c.void_at && c.report_status !== 'dismissed' && c.claimed_at > Date.now() - 24 * 60 * 60 * 1000
 
 function ReportBadge({ claim }: { claim: Claim }) {
+  if (claim.report_resolution === 'return_to_pool') return <Badge variant="secondary">已允许退回号池</Badge>
   if (claim.self_returned && claim.void_at) return <Badge variant="destructive">已退还</Badge>
   if (claim.void_at || claim.report_status === 'confirmed') return <Badge variant="destructive">已确认无效</Badge>
   if (claim.report_status === 'open') return <Badge variant="outline">已反馈，等待处理</Badge>

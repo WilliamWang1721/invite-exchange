@@ -292,8 +292,8 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
               ) : (
               <Card
                 key={p.key}
-                className={p.deposit_base_cents !== null ? 'cursor-pointer transition-colors hover:border-foreground/30' : undefined}
-                onClick={p.deposit_base_cents !== null ? () => setChainFor(p) : undefined}
+                className="cursor-pointer transition-colors hover:border-foreground/30"
+                onClick={() => setChainFor(p)}
               >
                 <CardHeader>
                   <CardTitle className="truncate">{p.name}</CardTitle>
@@ -605,7 +605,36 @@ export function SquarePage({ user, limits, version, onChanged, onGoShare, initia
         </DialogContent>
       </Dialog>
 
-      <ChainDialog product={chainFor} onClose={() => setChainFor(null)} />
+      <ChainDialog
+        product={chainFor}
+        onClose={() => setChainFor(null)}
+        action={
+          chainFor ? (
+            <ClaimButton
+              product={chainFor}
+              user={user}
+              lowTrust={tooLow(chainFor)}
+              loading={claiming === chainFor.key}
+              onClaim={() => {
+                const target = chainFor
+                setChainFor(null)
+                if ((target.paid_price_cents ?? 0) > 0) doPaidBuy(target)
+                else setConfirmFor(target)
+              }}
+              onDeposit={() => {
+                const target = chainFor
+                setChainFor(null)
+                setDepositFor(target)
+              }}
+              onQueue={() => {
+                const target = chainFor
+                setChainFor(null)
+                setQueueFor(target)
+              }}
+            />
+          ) : null
+        }
+      />
       <TipDialog open={!!tipFor} claim={tipFor} loggedIn={Boolean(user)} onClose={() => setTipFor(null)} />
       <RequestProductDialog open={requesting} initialName={query.trim()} onClose={() => setRequesting(false)} />
     </div>

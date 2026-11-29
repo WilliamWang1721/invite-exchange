@@ -35,6 +35,7 @@ export type AdminTip = {
   attempts: number
   refunded_at?: number | null
   refund_error?: string | null
+  closed_at?: number | null
   created_at: number
   paid_at: number | null
   forwarded_at: number | null
@@ -75,4 +76,5 @@ export const communityApi = {
       `/admin/tips${page ? `?limit=${page.limit}&offset=${page.offset}` : ''}`,
     ),
   adminRetryTip: (id: string) => post<{ status: TipStatus; error: string | null }>(`/admin/tips/${id}/retry`),
+  adminCloseTip: (id: string) => post<{ ok: true }>(`/admin/tips/${id}/close`),
 }

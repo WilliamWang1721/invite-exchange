@@ -658,23 +658,22 @@ export function mountMapp(app: Hono<AppEnv>) {
     }
   })
 
-  // LINUX DO 登录回来后，如果是从微应用的付款或管理员主页跳转来的，接着跳过去
+  // LINUX DO 登录回来后，如果是从微应用的付款或管理员主页跳转来的，接着跳过去（完整保留 Set-Cookie 登录态）
   app.use('/auth/callback', async (c, next) => {
     await next()
     if (c.res.status !== 302 || c.res.headers.get('location') !== '/') return
-    if (getCookie(c, PAY_COOKIE)) {
-      const res = new Response(null, c.res)
-      res.headers.set('location', '/api/mapp/pay')
-      c.res = undefined
-      c.res = res
-      deleteCookie(c, PAY_COOKIE, { path: '/api' })
-    } else if (getCookie(c, PROFILE_COOKIE)) {
-      const res = new Response(null, c.res)
-      res.headers.set('location', '/api/mapp/profile')
-      c.res = undefined
-      c.res = res
-      deleteCookie(c, PROFILE_COOKIE, { path: '/api' })
-    }
+    const redirectTo = getCookie(c, PAY_COOKIE)
+      ? { to: '/api/mapp/pay', cookie: PAY_COOKIE }
+      : getCookie(c, PROFILE_COOKIE)
+        ? { to: '/api/mapp/profile', cookie: PROFILE_COOKIE }
+        : null
+    if (!redirectTo) return
+    const headers = new Headers(c.res.headers)
+    headers.set('location', redirectTo.to)
+    headers.set('cache-control', 'no-store')
+    const secure = new URL(c.req.url).protocol === 'https:' ? '; Secure' : ''
+    headers.append('set-cookie', `${redirectTo.cookie}=; Max-Age=0; Path=/api; HttpOnly; SameSite=Lax${secure}`)
+    c.res = new Response(null, { status: 302, headers })
   })
 }
 

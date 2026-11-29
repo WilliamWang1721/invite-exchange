@@ -59,6 +59,7 @@ export type AdminStake = Stake & {
   user_id: number
   trade_no: string | null
   attempts: number
+  closed_at?: number | null
   username: string
   avatar_url: string | null
 }
@@ -151,6 +152,7 @@ export const trustApi = {
       request<{ stakes: AdminStake[] } & Paged>(`/admin/trust/stakes?status=${status}${pageQs(page)}`),
     refundStake: (id: string) => send<{ ok: true }>(`/admin/trust/stakes/${id}/refund`),
     forfeitStake: (id: string) => send<{ ok: true }>(`/admin/trust/stakes/${id}/forfeit`),
+    closeStake: (id: string) => send<{ ok: true }>(`/admin/trust/stakes/${id}/close`),
     run: () => send<{ refunded: number; failed: number; held: number; recomputed: number }>('/admin/trust/run'),
     reviews: (page?: Page) =>
       request<{ reviews: AdminReview[] } & Paged>(`/admin/trust/reviews?${pageQs(page).slice(1)}`),

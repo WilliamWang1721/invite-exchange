@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Coins, Copy, Send, X } from 'lucide-react'
+import { Coins, Copy, ExternalLink, Send, X } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Badge } from '@/components/ui/badge'
@@ -18,7 +18,7 @@ import { UserLink } from '@/components/user-profile-dialog'
 import { ApiError, ldc, timeUntil } from '@/lib/api'
 import { extrasApi, type PaidOrder } from '@/lib/extras-api'
 
-/** 广场付费邀请码 P2P 直付弹窗：展示分享者收款信息，买家直接支付后通知分享者放码（平台不中转资金） */
+/** 广场付费邀请码 P2P 直付弹窗：使用分享者的 LDC 商户直付链接，买家直接支付后通知分享者放码（平台不中转资金） */
 export function PaidBuyDialog({
   order,
   onClose,
@@ -34,8 +34,8 @@ export function PaidBuyDialog({
   const copyPayment = async () => {
     if (!order) return
     try {
-      await navigator.clipboard.writeText(order.payment_info)
-      toast('已复制分享者收款信息')
+      await navigator.clipboard.writeText(order.pay_url || order.payment_info)
+      toast(order.pay_url ? '已复制 LDC 直付链接' : '已复制分享者收款信息')
     } catch {
       toast.error('复制失败，请手动选中复制')
     }
@@ -83,7 +83,7 @@ export function PaidBuyDialog({
           </DialogTitle>
           <DialogDescription>
             {order
-              ? `已为你锁定「${order.product}」的 1 个邀请码${order.expires_at > Date.now() ? `（剩余 ${timeUntil(order.expires_at)}自动释放）` : ''}。请直接按下方收款信息向分享者付款。`
+              ? `已为你锁定「${order.product}」的 1 个邀请码${order.expires_at > Date.now() ? `（剩余 ${timeUntil(order.expires_at)}自动释放）` : ''}。请通过下方 LINUX DO Credit 直付链接完成支付。`
               : ''}
           </DialogDescription>
         </DialogHeader>
@@ -105,17 +105,25 @@ export function PaidBuyDialog({
               ) : null}
             </div>
 
-            <div className="flex flex-col gap-1.5">
+            <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between">
-                <Label>分享者收款信息（直付）</Label>
+                <Label>LINUX DO Credit 商户直付</Label>
                 <Button type="button" size="sm" variant="ghost" className="h-7 gap-1 px-2 text-xs" onClick={copyPayment}>
                   <Copy className="size-3.5" />
-                  复制收款信息
+                  {order.pay_url ? '复制直付链接' : '复制收款信息'}
                 </Button>
               </div>
               <div className="whitespace-pre-wrap break-all rounded-lg border bg-muted/40 p-3 font-mono text-xs text-foreground">
                 {order.payment_info}
               </div>
+              {order.pay_url && order.status === 'pending_payment' ? (
+                <Button asChild className="w-full">
+                  <a href={order.pay_url} target="_blank" rel="noopener noreferrer">
+                    <ExternalLink className="size-4" />
+                    前往 LINUX DO Credit 付款（{ldc(order.price_cents)} LDC）
+                  </a>
+                </Button>
+              ) : null}
             </div>
 
             {order.status === 'buyer_paid' ? (
@@ -125,11 +133,11 @@ export function PaidBuyDialog({
               </div>
             ) : (
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="paid-buyer-note">付款备注（选填，例如转账单号后四位 / 付款人昵称）</Label>
+                <Label htmlFor="paid-buyer-note">付款备注（选填，例如 LDC 订单号后四位）</Label>
                 <Input
                   id="paid-buyer-note"
                   maxLength={200}
-                  placeholder="方便分享者快速核对到账"
+                  placeholder="付款完成后可填入订单号后四位，方便分享者核对"
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
                 />

@@ -37,16 +37,13 @@ export function SharePage({ user, limits, version, initialShare, onShared }: Pro
   const [key, setKey] = useState('')
   const [codes, setCodes] = useState('')
   const [uses, setUses] = useState('')
+  const [expiryInputMode, setExpiryInputMode] = useState<'activated' | 'direct'>('activated')
+  const [activatedAtInput, setActivatedAtInput] = useState('')
   const [expiresAtInput, setExpiresAtInput] = useState('')
   const [note, setNote] = useState('')
   const [priceInput, setPriceInput] = useState('')
-  const [paymentInfo, setPaymentInfo] = useState(() => {
-    try {
-      return localStorage.getItem('ie_last_payment_info') ?? ''
-    } catch {
-      return ''
-    }
-  })
+  const [ldcClientId, setLdcClientId] = useState('')
+  const [ldcClientSecret, setLdcClientSecret] = useState('')
   const [busy, setBusy] = useState(false)
   const [requesting, setRequesting] = useState(false)
   const [voluntaryKey, setVoluntaryKey] = useState<string | null>(null)
@@ -57,6 +54,7 @@ export function SharePage({ user, limits, version, initialShare, onShared }: Pro
     setVoluntaryKey(initialShare.voluntary ? initialShare.productKey : null)
     setCodes('')
     setUses('')
+    setActivatedAtInput('')
     setExpiresAtInput('')
     setPriceInput('')
     setAppealCandidate(null)
@@ -89,8 +87,19 @@ export function SharePage({ user, limits, version, initialShare, onShared }: Pro
     parsedUses !== null &&
     (!Number.isInteger(parsedUses) || parsedUses < 1 || parsedUses > product.max_uses)
   const expiryMode = product?.expiry_mode ?? 'none'
-  const parsedExpiresAt = expiresAtInput ? new Date(expiresAtInput).getTime() : null
-  const missingExpiry = expiryMode === 'required' && !expiresAtInput
+  const fixedHours = product?.expiry_duration_hours ?? null
+  const useActivatedMode = Boolean(fixedHours && fixedHours > 0 && expiryInputMode === 'activated')
+  const parsedActivatedAt = activatedAtInput ? new Date(activatedAtInput).getTime() : null
+  const computedExpiresAt =
+    useActivatedMode && parsedActivatedAt && Number.isFinite(parsedActivatedAt) && fixedHours
+      ? parsedActivatedAt + fixedHours * 3_600_000
+      : null
+  const parsedExpiresAt = useActivatedMode
+    ? computedExpiresAt
+    : expiresAtInput
+      ? new Date(expiresAtInput).getTime()
+      : null
+  const missingExpiry = expiryMode === 'required' && (useActivatedMode ? !activatedAtInput : !expiresAtInput)
   const badExpiry =
     expiryMode !== 'none' &&
     parsedExpiresAt !== null &&
@@ -121,18 +130,12 @@ export function SharePage({ user, limits, version, initialShare, onShared }: Pro
     if (k !== voluntaryKey) setVoluntaryKey(null)
     setCodes('')
     setUses('')
+    setActivatedAtInput('')
     setExpiresAtInput('')
     const nextProd = products?.find((p) => p.key === k)
+    setExpiryInputMode(nextProd?.expiry_duration_hours ? 'activated' : 'direct')
     setPriceInput(nextProd?.paid_price_cents ? ldc(nextProd.paid_price_cents) : '')
     setAppealCandidate(null)
-  }
-
-  const setExpiryOffsetDays = (days: number) => {
-    const d = new Date(Date.now() + days * 24 * 60 * 60 * 1000)
-    const pad = (n: number) => String(n).padStart(2, '0')
-    setExpiresAtInput(
-      `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`,
-    )
   }
 
   const submit = async (e: FormEvent) => {
@@ -142,15 +145,12 @@ export function SharePage({ user, limits, version, initialShare, onShared }: Pro
     try {
       const isPaid = (product.paid_price_cents ?? 0) > 0
       let priceCents: number | undefined
+      const cid = ldcClientId.trim()
+      const csec = ldcClientSecret.trim()
       if (isPaid) {
-        if (paymentInfo.trim().length < 4) {
+        if (cid.length < 4 || csec.length < 4 || /\s/.test(cid) || /\s/.test(csec)) {
           setBusy(false)
-          return toast.error('付费直付产品必须填写你的收款信息（至少 4 个字符）')
-        }
-        try {
-          localStorage.setItem('ie_last_payment_info', paymentInfo.trim())
-        } catch {
-          /* ignore */
+          return toast.error('付费直付产品必须填写有效的 LINUX DO Credit Client ID 和 Client Secret（不能包含空格）')
         }
         if (product.price_adjust_allowed) {
           const parsed = priceInput.trim() ? parseLdc(priceInput) : product.paid_price_cents!
@@ -170,9 +170,11 @@ export function SharePage({ user, limits, version, initialShare, onShared }: Pro
         codes: multi ? codes.trim() : codes,
         note,
         uses: multi && uses.trim() ? Number(uses) : undefined,
-        expires_at: expiryMode !== 'none' && parsedExpiresAt ? parsedExpiresAt : undefined,
+        activated_at: expiryMode !== 'none' && useActivatedMode && parsedActivatedAt ? parsedActivatedAt : undefined,
+        expires_at: expiryMode !== 'none' && !useActivatedMode && parsedExpiresAt ? parsedExpiresAt : undefined,
         price_cents: priceCents,
-        payment_info: isPaid ? paymentInfo.trim() : undefined,
+        ldc_client_id: isPaid ? cid : undefined,
+        ldc_client_secret: isPaid ? csec : undefined,
       })
       if (r.added === 0) {
         const msg = '这些码已经在池子里，无法重复分享'
@@ -189,8 +191,10 @@ export function SharePage({ user, limits, version, initialShare, onShared }: Pro
         })
         setCodes('')
         setUses('')
+        setActivatedAtInput('')
         setExpiresAtInput('')
         setNote('')
+        setLdcClientSecret('')
         setAppealCandidate(null)
         onShared()
       }
@@ -265,6 +269,7 @@ export function SharePage({ user, limits, version, initialShare, onShared }: Pro
                   {expiryMode !== 'none' ? (
                     <Badge variant={expiryMode === 'required' ? 'secondary' : 'outline'}>
                       {expiryMode === 'required' ? '需填有效期（过期自动销毁）' : '可选填有效期'}
+                      {fixedHours ? ` · 固定 ${fixedHours} 小时` : ''}
                     </Badge>
                   ) : null}
                 </AlertTitle>
@@ -421,12 +426,13 @@ export function SharePage({ user, limits, version, initialShare, onShared }: Pro
                   </p>
                 </div>
               )}
+
               {!blocked && (product.paid_price_cents ?? 0) > 0 ? (
                 <div className="flex flex-col gap-3 rounded-lg border border-amber-500/40 bg-amber-50/40 p-3.5 dark:bg-amber-950/20">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="flex items-center gap-1.5 text-sm font-semibold text-amber-800 dark:text-amber-300">
                       <Coins className="size-4" />
-                      付费直付产品 · 直接向你付款（平台不中转）
+                      付费直付产品 · 仅支持 LINUX DO Credit 商户收款
                     </span>
                     <Badge variant="outline">
                       基准价 {ldc(product.paid_price_cents)} LDC
@@ -451,54 +457,122 @@ export function SharePage({ user, limits, version, initialShare, onShared }: Pro
                       该产品为固定定价 {ldc(product.paid_price_cents)} LDC（管理员未开启价格微调）。
                     </p>
                   )}
-                  <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="share-payment-info">你的收款信息（必填，买家将直接向你支付）</Label>
-                    <Textarea
-                      id="share-payment-info"
-                      rows={2}
-                      maxLength={300}
-                      required
-                      placeholder="例如：LINUX DO Credit 用户名 @xxx / 收款链接 / 支付宝或微信收款说明（最多 300 字）"
-                      value={paymentInfo}
-                      onChange={(e) => setPaymentInfo(e.target.value)}
-                    />
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="share-ldc-cid">LDC Client ID（必填）</Label>
+                      <Input
+                        id="share-ldc-cid"
+                        autoComplete="off"
+                        maxLength={200}
+                        required
+                        placeholder="你的 LINUX DO Credit 商户 Client ID"
+                        value={ldcClientId}
+                        onChange={(e) => setLdcClientId(e.target.value)}
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="share-ldc-csec">LDC Client Secret（必填）</Label>
+                      <Input
+                        id="share-ldc-csec"
+                        type="password"
+                        autoComplete="new-password"
+                        maxLength={200}
+                        required
+                        placeholder="仅用于后端生成付款链接，不会展示给买家"
+                        value={ldcClientSecret}
+                        onChange={(e) => setLdcClientSecret(e.target.value)}
+                      />
+                    </div>
                   </div>
-                </div>
-              ) : null}
-              {!blocked && expiryMode !== 'none' ? (
-                <div className="flex flex-col gap-2">
-                  <Label htmlFor="expires-at">
-                    邀请码有效期（{expiryMode === 'required' ? '必填' : '可选'}）
-                  </Label>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {[1, 3, 7, 30].map((d) => (
-                      <Button key={d} type="button" size="sm" variant="outline" onClick={() => setExpiryOffsetDays(d)}>
-                        {d} 天后
-                      </Button>
-                    ))}
-                    <Input
-                      id="expires-at"
-                      type="datetime-local"
-                      value={expiresAtInput}
-                      onChange={(e) => setExpiresAtInput(e.target.value)}
-                      className="h-8 w-52"
-                      required={expiryMode === 'required'}
-                    />
-                    {expiryMode === 'optional' && expiresAtInput ? (
-                      <Button type="button" size="sm" variant="ghost" onClick={() => setExpiresAtInput('')}>
-                        清除
-                      </Button>
-                    ) : null}
-                  </div>
-                  <p className={`text-xs ${badExpiry ? 'text-destructive' : 'text-muted-foreground'}`}>
-                    {badExpiry
-                      ? '有效期必须是未来的时间。'
-                      : expiryMode === 'required'
-                        ? '强制提供模式：过了这个时间，未用完的码会自动销毁。'
-                        : '选填：填写后会展示给领取人参考，方便及时使用。'}
+                  <p className="text-xs text-muted-foreground">
+                    收款信息仅支持填写 LINUX DO Credit 商户凭证，不支持普通文本。Client Secret 仅由服务器保存用于签名生成买家直付链接，绝不向前端或买家暴露。
                   </p>
                 </div>
               ) : null}
+
+              {!blocked && expiryMode !== 'none' ? (
+                <div className="flex flex-col gap-2.5 rounded-lg border p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Label htmlFor={useActivatedMode ? 'activated-at' : 'expires-at'}>
+                      邀请码有效期（{expiryMode === 'required' ? '必填' : '可选'}）
+                    </Label>
+                    {fixedHours ? (
+                      <div className="flex gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={useActivatedMode ? 'default' : 'outline'}
+                          className="h-7 px-2 text-xs"
+                          onClick={() => setExpiryInputMode('activated')}
+                        >
+                          填启动时间（自动 +{fixedHours}h）
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={!useActivatedMode ? 'default' : 'outline'}
+                          className="h-7 px-2 text-xs"
+                          onClick={() => setExpiryInputMode('direct')}
+                        >
+                          直接填到期时间
+                        </Button>
+                      </div>
+                    ) : null}
+                  </div>
+
+                  {useActivatedMode ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Input
+                        id="activated-at"
+                        type="datetime-local"
+                        value={activatedAtInput}
+                        onChange={(e) => setActivatedAtInput(e.target.value)}
+                        className="h-8 w-56"
+                        required={expiryMode === 'required'}
+                      />
+                      {expiryMode === 'optional' && activatedAtInput ? (
+                        <Button type="button" size="sm" variant="ghost" onClick={() => setActivatedAtInput('')}>
+                          清除
+                        </Button>
+                      ) : null}
+                      {computedExpiresAt ? (
+                        <span className="text-xs font-medium text-foreground">
+                          自动推算到期：{new Date(computedExpiresAt).toLocaleString('zh-CN', { hour12: false })}
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Input
+                        id="expires-at"
+                        type="datetime-local"
+                        value={expiresAtInput}
+                        onChange={(e) => setExpiresAtInput(e.target.value)}
+                        className="h-8 w-56"
+                        required={expiryMode === 'required'}
+                      />
+                      {expiryMode === 'optional' && expiresAtInput ? (
+                        <Button type="button" size="sm" variant="ghost" onClick={() => setExpiresAtInput('')}>
+                          清除
+                        </Button>
+                      ) : null}
+                    </div>
+                  )}
+
+                  <p className={`text-xs ${badExpiry ? 'text-destructive' : 'text-muted-foreground'}`}>
+                    {badExpiry
+                      ? useActivatedMode
+                        ? `按该产品 ${fixedHours} 小时有效期推算，该邀请码已过期，请核对启动时间。`
+                        : '到期时间必须是未来的时间。'
+                      : useActivatedMode
+                        ? `该产品单码固定有效时长为 ${fixedHours} 小时：请填写邀请码何时启动/生成，系统会自动推算到期时间。`
+                        : expiryMode === 'required'
+                          ? '请直接填写邀请码的具体到期时间；过期后未用完的码会自动销毁。'
+                          : '选填：直接填写邀请码到期时间，供领取人参考。'}
+                  </p>
+                </div>
+              ) : null}
+
               {badLine && !blocked ? (
                 <p className="text-sm text-destructive">
                   「{badLine.l.length > 40 ? `${badLine.l.slice(0, 40)}…` : badLine.l}」不符合格式：{badLine.why}
@@ -590,7 +664,8 @@ export function SharePage({ user, limits, version, initialShare, onShared }: Pro
                     reason: appealReason.trim(),
                     uses: multi && uses.trim() ? Number(uses) : undefined,
                     note: note.trim() || undefined,
-                    expires_at: expiryMode !== 'none' && parsedExpiresAt ? parsedExpiresAt : undefined,
+                    activated_at: expiryMode !== 'none' && useActivatedMode && parsedActivatedAt ? parsedActivatedAt : undefined,
+                    expires_at: expiryMode !== 'none' && !useActivatedMode && parsedExpiresAt ? parsedExpiresAt : undefined,
                   })
                   toast('已提交二次分享申诉，管理员会在问题处理中审核')
                   setAppealOpen(false)

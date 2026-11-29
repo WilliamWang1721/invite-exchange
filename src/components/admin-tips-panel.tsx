@@ -59,6 +59,19 @@ export function AdminTipsPanel({ version }: { version: number }) {
     }
   }
 
+  const closeOrder = async (id: string) => {
+    setBusy(id)
+    try {
+      await communityApi.adminCloseTip(id)
+      toast('已关闭此打赏订单，系统将不再继续尝试')
+      list.reload()
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : '关闭失败')
+    } finally {
+      setBusy(null)
+    }
+  }
+
   const s = summary
   return (
     <div className="flex flex-col gap-4">
@@ -132,19 +145,31 @@ export function AdminTipsPanel({ version }: { version: number }) {
                     <TableCell className="tabular-nums">{ldc(t.amount_cents)} LDC</TableCell>
                     <TableCell>
                       <div className="flex flex-col gap-0.5">
-                        <Badge variant={STATUS[t.status].variant}>{t.target === 'platform' && t.status === 'paid' ? '已收到' : STATUS[t.status].label}</Badge>
-                        {t.status === 'forward_failed' && t.error ? (
-                          <span className="max-w-56 text-xs text-muted-foreground">{t.error}（已试 {t.attempts} 次）</span>
+                        <Badge variant={t.closed_at ? 'secondary' : STATUS[t.status].variant}>
+                          {t.closed_at ? '已关闭（不再尝试）' : t.target === 'platform' && t.status === 'paid' ? '已收到' : STATUS[t.status].label}
+                        </Badge>
+                        {t.error ? (
+                          <span className="max-w-56 text-xs text-muted-foreground">{t.error}{t.closed_at ? '' : `（已试 ${t.attempts} 次）`}</span>
                         ) : null}
                       </div>
                     </TableCell>
                     <TableCell className="text-sm text-muted-foreground">{timeAgo(t.paid_at ?? t.created_at)}</TableCell>
-                    <TableCell className="text-right">
-                      {t.target === 'sharer' && (t.status === 'forward_failed' || t.status === 'paid') ? (
-                        <Button size="sm" variant="outline" disabled={busy === t.id} onClick={() => retry(t.id)}>
-                          <RotateCw />
-                          {t.status === 'paid' ? '立即转交' : '重试'}
-                        </Button>
+                    <TableCell className="text-right whitespace-nowrap">
+                      {!t.closed_at && t.target === 'sharer' && (t.status === 'forward_failed' || t.status === 'paid') ? (
+                        <div className="flex justify-end gap-1.5">
+                          <Button size="sm" variant="outline" disabled={busy === t.id} onClick={() => retry(t.id)}>
+                            <RotateCw />
+                            {t.status === 'paid' ? '立即转交' : '重试'}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant={t.error && /(不存在|已完成)/.test(t.error) ? 'destructive' : 'ghost'}
+                            disabled={busy === t.id}
+                            onClick={() => closeOrder(t.id)}
+                          >
+                            关闭此订单
+                          </Button>
+                        </div>
                       ) : null}
                     </TableCell>
                   </TableRow>

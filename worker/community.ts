@@ -184,6 +184,7 @@ export async function runTipForwards(env: Env, limit = 25, only?: string[]) {
        LEFT JOIN products p ON p.key = y.product_key
       WHERE y.target = 'sharer'
         AND y.refunded_at IS NULL
+        AND y.closed_at IS NULL
         AND (y.status = 'paid'
              OR (y.status = 'forward_failed' AND y.attempts <= ?1 AND y.updated_at < ?2 - y.attempts * 1800000))
         AND (?4 IS NULL OR y.id IN (SELECT value FROM json_each(?4)))
@@ -442,11 +443,11 @@ export function mountCommunity(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
          (SELECT COALESCE(SUM(amount_cents), 0) FROM tips WHERE target = 'sharer' AND status = 'forwarded') AS forwarded_cents,
          (SELECT COUNT(*) FROM tips WHERE target = 'sharer' AND status = 'forwarded') AS forwarded_count,
          (SELECT COALESCE(SUM(amount_cents), 0) FROM tips
-           WHERE target = 'sharer' AND status IN ('paid', 'forwarding', 'forward_failed')) AS owed_cents,
-         (SELECT COUNT(*) FROM tips WHERE target = 'sharer' AND status = 'forward_failed') AS failed_count`,
+           WHERE target = 'sharer' AND closed_at IS NULL AND status IN ('paid', 'forwarding', 'forward_failed')) AS owed_cents,
+         (SELECT COUNT(*) FROM tips WHERE target = 'sharer' AND closed_at IS NULL AND status = 'forward_failed') AS failed_count`,
     ).first()
     const { results: tips } = await c.env.DB.prepare(
-      `SELECT y.id, y.target, y.amount_cents, y.status, y.error, y.attempts, y.created_at, y.paid_at, y.forwarded_at, y.forward_trade_no,
+      `SELECT y.id, y.target, y.amount_cents, y.status, y.error, y.attempts, y.created_at, y.paid_at, y.forwarded_at, y.forward_trade_no, y.closed_at,
               f.username AS from_username, f.avatar_url AS from_avatar, u.username AS to_username, u.avatar_url AS to_avatar,
               p.name AS product
          FROM tips y
@@ -454,7 +455,7 @@ export function mountCommunity(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
          LEFT JOIN users u ON u.id = y.to_user_id
          LEFT JOIN products p ON p.key = y.product_key
         WHERE y.status <> 'pending'
-        ORDER BY CASE WHEN y.status = 'forward_failed' THEN 0 ELSE 1 END, COALESCE(y.paid_at, y.created_at) DESC, y.id
+        ORDER BY CASE WHEN y.status = 'forward_failed' AND y.closed_at IS NULL THEN 0 ELSE 1 END, COALESCE(y.paid_at, y.created_at) DESC, y.id
         LIMIT ?1 OFFSET ?2`,
     )
       .bind(page.limit + 1, page.offset)
@@ -465,8 +466,9 @@ export function mountCommunity(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
 
   admin.post('/tips/:id/retry', async (c) => {
     const id = c.req.param('id')
-    const tip = await c.env.DB.prepare('SELECT status, target FROM tips WHERE id = ?').bind(id).first<{ status: string; target: string }>()
+    const tip = await c.env.DB.prepare('SELECT status, target, closed_at FROM tips WHERE id = ?').bind(id).first<{ status: string; target: string; closed_at: number | null }>()
     if (!tip) return fail(c, 404, 'no_tip', '没有这笔打赏')
+    if (tip.closed_at) return fail(c, 409, 'closed', '这笔打赏订单已被手动关闭')
     if (tip.target !== 'sharer' || !['paid', 'forward_failed'].includes(tip.status)) {
       return fail(c, 409, 'not_retryable', '只有付好了还没转出去、或转交失败的打赏能重试')
     }
@@ -474,6 +476,18 @@ export function mountCommunity(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
     const r = await runTipForwards(c.env, 1, [id])
     const after = await c.env.DB.prepare('SELECT status, error FROM tips WHERE id = ?').bind(id).first<{ status: string; error: string | null }>()
     return c.json({ ...r, status: after?.status, error: after?.error ?? null })
+  })
+
+  admin.post('/tips/:id/close', async (c) => {
+    const id = c.req.param('id')
+    const tip = await c.env.DB.prepare('SELECT id, status, error, closed_at FROM tips WHERE id = ?').bind(id).first<{ id: string; status: string; error: string | null; closed_at: number | null }>()
+    if (!tip) return fail(c, 404, 'no_tip', '没有这笔打赏')
+    if (tip.closed_at) return c.json({ ok: true })
+    if (tip.status === 'forwarded') return fail(c, 409, 'already_terminal', '这笔打赏已完成转交，无需关闭')
+    const t = now()
+    const note = tip.error ? `${tip.error}（管理员已关闭此订单，不再尝试）` : '管理员已关闭此订单，系统不再尝试'
+    await c.env.DB.prepare('UPDATE tips SET closed_at = ?, error = ?, updated_at = ? WHERE id = ?').bind(t, note.slice(0, 300), t, id).run()
+    return c.json({ ok: true })
   })
 
 }

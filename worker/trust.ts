@@ -347,7 +347,7 @@ export async function runTrustJobs(env: Env, limit = 25) {
   const t = Date.now()
   if (ldcConfigured(env)) {
     const { results } = await env.DB.prepare(
-      "SELECT id, user_id FROM trust_stakes WHERE status = 'paid' AND release_at <= ? ORDER BY release_at LIMIT ?",
+      "SELECT id, user_id FROM trust_stakes WHERE status = 'paid' AND closed_at IS NULL AND release_at <= ? ORDER BY release_at LIMIT ?",
     )
       .bind(t, limit)
       .all<{ id: string; user_id: number }>()
@@ -639,7 +639,7 @@ trustAdmin.get('/stakes', async (c) => {
   const status = c.req.query('status') ?? 'all'
   const { results } = await c.env.DB.prepare(
     `SELECT s.id, s.user_id, s.amount_cents, s.status, s.trade_no, s.error, s.attempts, s.created_at, s.paid_at,
-            s.release_at, s.refunded_at, u.username, u.avatar_url
+            s.release_at, s.refunded_at, s.closed_at, u.username, u.avatar_url
        FROM trust_stakes s JOIN users u ON u.id = s.user_id
       WHERE s.status <> 'pending' AND (?1 = 'all' OR s.status = ?1)
       ORDER BY s.created_at DESC, s.id LIMIT ?2 OFFSET ?3`,
@@ -655,6 +655,26 @@ trustAdmin.post('/stakes/:id/refund', async (c) => {
   if (!ldcConfigured(c.env)) return fail(c, 409, 'ldc_not_configured', '还没设置 LDC 商户凭证')
   const r = await refundStake(c.env, c.req.param('id'), ['paid', 'refund_failed'])
   if (!r.ok) return fail(c, 409, 'refund_failed', `退款没成功：${r.error}`)
+  return c.json({ ok: true })
+})
+
+// 手动关闭异常 LDC 信用押金订单（如 LDC 提示“订单不存在或已完成”），关闭后系统不再尝试
+trustAdmin.post('/stakes/:id/close', async (c) => {
+  const id = c.req.param('id')
+  const s = await c.env.DB.prepare('SELECT id, user_id, status, error, closed_at FROM trust_stakes WHERE id = ?')
+    .bind(id)
+    .first<{ id: string; user_id: number; status: string; error: string | null; closed_at: number | null }>()
+  if (!s) return fail(c, 404, 'not_found', '没有这笔信用押金')
+  if (s.closed_at) return c.json({ ok: true })
+  if (s.status === 'refunded' || s.status === 'forfeited') {
+    return fail(c, 409, 'already_terminal', '这笔信用押金已是终态，无需关闭')
+  }
+  const t = Date.now()
+  const note = s.error ? `${s.error}（管理员已关闭此订单，不再尝试）` : '管理员已关闭此订单，系统不再尝试'
+  await c.env.DB.batch([
+    c.env.DB.prepare('UPDATE trust_stakes SET closed_at = ?, error = ?, updated_at = ? WHERE id = ?').bind(t, note.slice(0, 300), t, id),
+    c.env.DB.prepare('UPDATE users SET xt_at = NULL WHERE id = ?').bind(s.user_id),
+  ])
   return c.json({ ok: true })
 })
 

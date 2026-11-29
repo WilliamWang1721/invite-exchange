@@ -121,6 +121,12 @@ export function AdminPage({ version }: { version: number }) {
   const changed = useCallback(() => setLocal((n) => n + 1), [])
 
   useEffect(() => {
+    const onAdminChange = () => setLocal((n) => n + 1)
+    window.addEventListener('ie:admin-data-changed', onAdminChange)
+    return () => window.removeEventListener('ie:admin-data-changed', onAdminChange)
+  }, [])
+
+  useEffect(() => {
     api.admin
       .summary()
       .then((r) => {
@@ -323,6 +329,8 @@ type ProductForm = {
   format_from_pattern: CodeFormat | null
   /** 邀请码有效期模式：none 不设，optional 可提供，required 强制提供（过期自动销毁） */
   expiry_mode: ExpiryMode
+  /** 产品固定有效时长（小时），留空表示不固定 */
+  expiry_duration_hours: string
   /** 付费注册基准价（LDC），留空或 0 表示免费交换 */
   paid_price: string
   /** 是否允许分享者在此价格基础上微调 */
@@ -361,6 +369,7 @@ const EMPTY_FORM: ProductForm = {
   format: null,
   format_from_pattern: null,
   expiry_mode: 'none',
+  expiry_duration_hours: '',
   paid_price: '',
   price_adjust_allowed: false,
   price_adjust_min: '',
@@ -436,6 +445,7 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
       format: p.code_format,
       format_from_pattern: p.format_from_pattern,
       expiry_mode: p.expiry_mode ?? 'none',
+      expiry_duration_hours: p.expiry_duration_hours ? String(p.expiry_duration_hours) : '',
       paid_price: p.paid_price_cents ? ldc(p.paid_price_cents) : '',
       price_adjust_allowed: !!p.price_adjust_allowed,
       price_adjust_min: p.price_adjust_min_cents ? ldc(p.price_adjust_min_cents) : '',
@@ -476,6 +486,13 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
     if (redeemWindow !== null && (!Number.isInteger(redeemWindow) || redeemWindow < 0 || redeemWindow > 10080)) {
       return toast.error('兑换时限要是 0 到 10080 分钟，0 表示不提醒')
     }
+    const expiryDuration =
+      form.expiry_mode === 'none' || form.expiry_duration_hours.trim() === ''
+        ? null
+        : Number(form.expiry_duration_hours)
+    if (expiryDuration !== null && (!Number.isInteger(expiryDuration) || expiryDuration < 1 || expiryDuration > 24 * 365 * 5)) {
+      return toast.error('固定有效时长需要是 1 到 43800 小时的整数，或留空表示不固定')
+    }
     const paidPriceCents = form.paid_price.trim() === '' ? 0 : parseLdc(form.paid_price)
     if (paidPriceCents === null || paidPriceCents < 0) {
       return toast.error('付费注册价格格式不对，留空或填 0 表示免费交换')
@@ -500,6 +517,7 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
       code_pattern: form.format ? null : form.code_pattern.trim() || null,
       code_format: form.format,
       expiry_mode: form.expiry_mode,
+      expiry_duration_hours: expiryDuration,
       paid_price_cents: paidPriceCents,
       price_adjust_allowed: paidPriceCents > 0 && form.price_adjust_allowed,
       price_adjust_min_cents: priceMinCents,
@@ -706,6 +724,7 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
                       {p.expiry_mode && p.expiry_mode !== 'none' ? (
                         <span className="block text-xs text-muted-foreground">
                           有效期：{p.expiry_mode === 'required' ? '强制提供（过期自动销毁）' : '可提供'}
+                          {p.expiry_duration_hours ? ` · 固定 ${p.expiry_duration_hours} 小时` : ''}
                         </span>
                       ) : null}
                       {p.format_hint ? (
@@ -890,6 +909,21 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
                         ? '可提供：分享者提交邀请码时可以选填有效期，供领取人参考（过期不会自动销毁）。'
                         : '不开启邀请码有效期设置。'}
                   </p>
+                  {form.expiry_mode !== 'none' ? (
+                    <div className="flex flex-col gap-1 pt-1">
+                      <Label htmlFor="prod-expiry-hours">固定有效时长（小时，留空表示不固定）</Label>
+                      <Input
+                        id="prod-expiry-hours"
+                        type="number"
+                        inputMode="numeric"
+                        min={1}
+                        max={43800}
+                        placeholder="例如 24（1 天）或 72（3 天）；设置后分享者填启动时间自动计算到期时间"
+                        value={form.expiry_duration_hours}
+                        onChange={(e) => set({ expiry_duration_hours: e.target.value })}
+                      />
+                    </div>
+                  ) : null}
                 </div>
                 <div className="flex flex-col gap-2.5 rounded-lg border p-3">
                   <div className="flex flex-col gap-1">
@@ -1662,8 +1696,12 @@ function LdcPanel({ version, onChanged }: { version: number; onChanged: () => vo
                         </Button>
                       ) : null}
                       {p.status === 'pending' || p.status === 'held' || p.status === 'failed' ? (
-                        <Button size="sm" variant="ghost" onClick={() => act(p, 'cancel')}>
-                          取消
+                        <Button
+                          size="sm"
+                          variant={p.status === 'failed' && p.error && /(不存在|已完成)/.test(p.error) ? 'destructive' : 'ghost'}
+                          onClick={() => act(p, 'cancel')}
+                        >
+                          {p.status === 'failed' && p.error && /(不存在|已完成)/.test(p.error) ? '关闭此订单' : '取消'}
                         </Button>
                       ) : null}
                     </TableCell>
@@ -1690,7 +1728,7 @@ function RelayPanel({ version, onChanged }: { version: number; onChanged: () => 
   const [premium, setPremium] = useState('')
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState<'all' | DepositStatus>('all')
-  const [confirm, setConfirm] = useState<{ d: AdminDeposit; kind: 'refund' | 'forfeit' } | null>(null)
+  const [confirm, setConfirm] = useState<{ d: AdminDeposit; kind: 'refund' | 'forfeit' | 'close' } | null>(null)
   const [bulk, setBulk] = useState<'all' | 'pick' | null>(null)
 
   useEffect(() => {
@@ -1769,8 +1807,15 @@ function RelayPanel({ version, onChanged }: { version: number; onChanged: () => 
     const { d, kind } = confirm
     try {
       if (kind === 'refund') await api.admin.refundDeposit(d.id)
+      else if (kind === 'close') await api.admin.closeDeposit(d.id)
       else await api.admin.forfeitDeposit(d.id)
-      toast(kind === 'refund' ? `已退回 ${d.username} 的押金` : `已没收 ${d.username} 的押金`)
+      toast(
+        kind === 'refund'
+          ? `已退回 ${d.username} 的押金`
+          : kind === 'close'
+            ? `已关闭 ${d.username} 的 LDC 订单，系统将不再继续尝试`
+            : `已没收 ${d.username} 的押金`,
+      )
       setConfirm(null)
       load()
     } catch (e) {
@@ -1917,31 +1962,44 @@ function RelayPanel({ version, onChanged }: { version: number; onChanged: () => 
                     <TableCell className="max-w-56 whitespace-normal">
                       <Badge
                         variant={
-                          d.status === 'refund_failed' || d.status === 'forfeited'
-                            ? 'destructive'
-                            : d.status === 'refunded'
-                              ? 'secondary'
-                              : 'outline'
+                          d.closed_at
+                            ? 'secondary'
+                            : d.status === 'refund_failed' || d.status === 'forfeited'
+                              ? 'destructive'
+                              : d.status === 'refunded'
+                                ? 'secondary'
+                                : 'outline'
                         }
                       >
-                        {d.status === 'used' && d.relayed
-                          ? '已放回码，等人领走'
-                          : d.status === 'refund_due' && d.refund_due_at
-                            ? `${timeUntil(d.refund_due_at)}退回`
-                            : DEPOSIT_STATUS[d.status]}
+                        {d.closed_at
+                          ? '已关闭（不再尝试）'
+                          : d.status === 'used' && d.relayed
+                            ? '已放回码，等人领走'
+                            : d.status === 'refund_due' && d.refund_due_at
+                              ? `${timeUntil(d.refund_due_at)}退回`
+                              : DEPOSIT_STATUS[d.status]}
                       </Badge>
                       {d.error ? <div className="mt-1 text-xs text-muted-foreground">{d.error}</div> : null}
                       {d.trade_no ? <div className="mt-1 text-xs text-muted-foreground">LDC 单号 {d.trade_no}</div> : null}
                     </TableCell>
                     <TableCell className="text-right whitespace-nowrap">
-                      {['paid', 'used', 'refund_due', 'refund_failed'].includes(d.status) ? (
+                      {!d.closed_at && ['paid', 'used', 'refund_due', 'refund_failed'].includes(d.status) ? (
                         <Button size="sm" variant="outline" onClick={() => setConfirm({ d, kind: 'refund' })}>
                           退回
                         </Button>
                       ) : null}
-                      {d.status === 'used' || d.status === 'refund_failed' ? (
+                      {!d.closed_at && (d.status === 'used' || d.status === 'refund_failed') ? (
                         <Button size="sm" variant="ghost" onClick={() => setConfirm({ d, kind: 'forfeit' })}>
                           没收
+                        </Button>
+                      ) : null}
+                      {!d.closed_at && ['refund_failed', 'refunding', 'refund_due'].includes(d.status) ? (
+                        <Button
+                          size="sm"
+                          variant={d.error && /(不存在|已完成)/.test(d.error) ? 'destructive' : 'ghost'}
+                          onClick={() => setConfirm({ d, kind: 'close' })}
+                        >
+                          关闭此订单
                         </Button>
                       ) : null}
                     </TableCell>
@@ -1971,20 +2029,22 @@ function RelayPanel({ version, onChanged }: { version: number; onChanged: () => 
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
-              {confirm?.kind === 'refund' ? '退回' : '没收'} {confirm?.d.username} 的押金？
+              {confirm?.kind === 'refund' ? '退回' : confirm?.kind === 'close' ? '关闭此订单：' : '没收'} {confirm?.d.username} 的押金？
             </DialogTitle>
             <DialogDescription>
               {confirm?.kind === 'refund'
                 ? `马上通过 LINUX DO Credit 把 ${ldc(confirm?.d.amount_cents)} LDC 原路退给 ${confirm?.d.username}，退了收不回来。`
-                : `这笔 ${ldc(confirm?.d.amount_cents)} LDC 押金不再退回，用户在「我的 → 押金」里会看到已没收。`}
+                : confirm?.kind === 'close'
+                  ? '关闭后系统将不再继续向 LDC 发起退款重试或查单，并自动消除关联告警（适用于 LDC 提示“订单不存在或者已完成”的场景）。'
+                  : `这笔 ${ldc(confirm?.d.amount_cents)} LDC 押金不再退回，用户在「我的 → 押金」里会看到已没收。`}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button variant="outline" onClick={() => setConfirm(null)}>
               取消
             </Button>
-            <Button variant={confirm?.kind === 'forfeit' ? 'destructive' : 'default'} onClick={doConfirm}>
-              {confirm?.kind === 'refund' ? '退回' : '没收'}
+            <Button variant={confirm?.kind === 'forfeit' || confirm?.kind === 'close' ? 'destructive' : 'default'} onClick={doConfirm}>
+              {confirm?.kind === 'refund' ? '退回' : confirm?.kind === 'close' ? '确认关闭此订单' : '没收'}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -12,4 +12,4 @@ cp -r migrations "$STAGE/migrations"
 cp -r deploy "$STAGE/deploy"
 tar -czf "$OUT" -C "$STAGE" .
 rm -rf "$STAGE"
-echo "已打包 $OUT（$(du -h "$OUT" | cut -f1)）"
+echo "已打包 ${OUT}（$(du -h "$OUT" | cut -f1)）"

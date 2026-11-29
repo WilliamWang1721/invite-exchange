@@ -70,6 +70,8 @@ export type Product = {
   format_hint: string | null
   /** 邀请码有效期模式：none 不设，optional 可提供，required 强制提供（过期自动销毁） */
   expiry_mode?: ExpiryMode
+  /** 产品固定有效时长（小时）；非空时用户可填启动时间自动计算到期时间 */
+  expiry_duration_hours?: number | null
   /** 付费邀请码基准价格（分）；0 = 免费交换 */
   paid_price_cents?: number
   /** 是否允许分享者在基准价基础上微调（0/1） */
@@ -104,11 +106,13 @@ export type SharedCode = {
   product_key: string
   product: string
   mode: Mode
-  code: string
+  code: string | null
   note: string | null
-  status: 'available' | 'claimed'
+  status: 'available' | 'claimed' | 'withdrawn'
   created_at: number
   expires_at?: number | null
+  invalid_at?: number | null
+  appeal_pending?: number
   max_uses: number
   product_max_uses: number
   used: number
@@ -162,6 +166,7 @@ export type Claim = {
   thanked_at: number | null
   void_at: number | null
   report_status: 'open' | 'confirmed' | 'dismissed' | null
+  report_resolution?: string | null
   /** 1 = 我自己退还的 */
   self_returned: number | null
   sharer_username: string
@@ -217,6 +222,7 @@ export type Deposit = {
 export type AdminDeposit = Omit<Deposit, 'product_key'> & {
   trade_no: string | null
   attempts: number
+  closed_at?: number | null
   username: string
   avatar_url: string | null
   relay_claims: number
@@ -272,6 +278,7 @@ export type AdminProduct = {
   code_format: CodeFormat | null
   format_hint: string | null
   expiry_mode?: ExpiryMode
+  expiry_duration_hours?: number | null
   /** 付费邀请码基准价格（分）；0 = 免费交换 */
   paid_price_cents?: number
   /** 是否允许分享者在基准价基础上微调（0/1） */
@@ -306,6 +313,7 @@ export type ProductInput = {
   redeem_window_minutes?: number | null
   code_format?: CodeFormat | null
   expiry_mode?: ExpiryMode
+  expiry_duration_hours?: number | null
   paid_price_cents?: number
   price_adjust_allowed?: boolean
   price_adjust_min_cents?: number
@@ -346,6 +354,10 @@ export type Report = {
   claim_id: string
   reason: string | null
   status: 'open' | 'confirmed' | 'dismissed'
+  resolution?: 'return_to_pool' | 'appeal_approved' | string | null
+  in_progress_at?: number | null
+  more_info_requested_at?: number | null
+  notified_at?: number | null
   /** 1 = 领取人自己退还的 */
   self_return: number
   created_at: number
@@ -455,6 +467,7 @@ export type PaymentHealth = { last_notify_at: number | null; last_reject_at: num
 export type RelayAlert = {
   id: string
   kind: 'chain_broken' | 'chains_dead' | 'refund_failed' | 'refund_stuck' | string
+  ref_id?: string | null
   product_key: string | null
   product: string | null
   detail: string
@@ -606,7 +619,7 @@ export const api = {
   testLogin: (password: string) => post<{ ok: true }>('/auth/test-login', { password }),
   logout: () => post<{ ok: true }>('/auth/logout'),
   products: () => request<{ products: Product[]; totals: Totals }>('/products'),
-  share: (body: { product_key: string; codes: string; note: string; uses?: number; expires_at?: number; price_cents?: number; payment_info?: string }) =>
+  share: (body: { product_key: string; codes: string; note: string; uses?: number; expires_at?: number; activated_at?: number; price_cents?: number; ldc_client_id?: string; ldc_client_secret?: string }) =>
     post<{ added: number; duplicates: number; product_key: string; relayed: number }>('/codes', body),
   withdraw: (id: string) => post<{ ok: true }>(`/codes/${id}`, undefined, 'DELETE'),
   setRemaining: (id: string, remaining: number) =>
@@ -661,7 +674,7 @@ export const api = {
     productNames: () =>
       request<{ products: Pick<AdminProduct, 'key' | 'name' | 'mode' | 'active'>[] }>('/admin/products?lite=1'),
     /** 后台标签上的数字（只数个数） */
-    summary: () => request<{ open_reports: number; pending_requests: number; pending_appeals?: number; open_feedback?: number; unread_replies?: number; open_relay_alerts?: number; total_issues?: number }>('/admin/summary'),
+    summary: () => request<{ open_reports: number; pending_requests: number; pending_appeals?: number; open_feedback?: number; unread_replies?: number; open_relay_alerts?: number; in_progress_issues?: number; total_issues?: number }>('/admin/summary'),
     createProduct: (b: ProductInput) => post<{ key: string }>('/admin/products', b),
     updateProduct: (key: string, b: Partial<ProductInput>) =>
       post<{ ok: true }>(`/admin/products/${encodeURIComponent(key)}`, b, 'PATCH'),
@@ -680,9 +693,9 @@ export const api = {
       post<{ key: string; reactivated: boolean }>(`/admin/product-requests/${id}/approve`, b),
     rejectRequest: (id: string, note: string) =>
       post<{ ok: true }>(`/admin/product-requests/${id}/reject`, { note }),
-    reports: (status = 'open', page?: Page) =>
-      request<{ reports: Report[] } & Paged>(`/admin/reports?status=${status}${pageQs(page)}`),
-    resolveReport: (id: string, action: 'confirm' | 'dismiss') =>
+    reports: (status = 'open', page?: Page, stage?: 'waiting') =>
+      request<{ reports: Report[] } & Paged>(`/admin/reports?status=${status}${stage ? `&stage=${stage}` : ''}${pageQs(page)}`),
+    resolveReport: (id: string, action: 'confirm' | 'dismiss' | 'return_to_pool') =>
       post<{ ok: true }>(`/admin/reports/${id}/resolve`, { action }),
     settings: () => request<{ settings: Settings; ldc_configured: boolean; stats: PayoutStats }>('/admin/settings'),
     /** 只要设置，不算发放统计 */
@@ -704,6 +717,7 @@ export const api = {
     bulkRefund: (ids: string[], statuses: DepositStatus[]) =>
       post<{ results: BulkRefundResult[] }>('/admin/deposits/bulk-refund', { ids, statuses }),
     forfeitDeposit: (id: string) => post<{ ok: true }>(`/admin/deposits/${id}/forfeit`),
+    closeDeposit: (id: string) => post<{ ok: true }>(`/admin/deposits/${id}/close`),
   },
 }
 

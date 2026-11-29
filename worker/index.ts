@@ -127,7 +127,8 @@ function isAdmin(env: Env, username: string, linuxdoId?: number) {
 }
 
 function isSecure(c: Context<AppEnv>) {
-  return new URL(c.req.url).protocol === 'https:'
+  const proto = c.req.header('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase()
+  return proto === 'https' || new URL(c.req.url).protocol === 'https:'
 }
 
 function fail(c: Context<AppEnv>, status: 400 | 401 | 402 | 403 | 404 | 409 | 429, error: string, message: string) {
@@ -300,6 +301,7 @@ async function createSession(c: Context<AppEnv>, userId: number) {
   )
     .bind(await sha256(token), userId, t, t + SESSION_DAYS * DAY)
     .run()
+  noStore(c)
   setCookie(c, SESSION_COOKIE, token, {
     httpOnly: true,
     secure: isSecure(c),
@@ -335,12 +337,16 @@ function redirectUri(c: Context<AppEnv>) {
 }
 
 app.get('/auth/login', (c) => {
+  noStore(c)
+  if (!c.env.LINUXDO_CLIENT_ID || !c.env.LINUXDO_CLIENT_SECRET) {
+    return c.redirect('/?login_error=config')
+  }
   const state = randomToken(16)
   setCookie(c, STATE_COOKIE, state, {
     httpOnly: true,
     secure: isSecure(c),
     sameSite: 'Lax',
-    path: '/api/auth',
+    path: '/',
     maxAge: 600,
   })
   const base = c.env.LINUXDO_BASE || 'https://connect.linux.do'
@@ -373,34 +379,57 @@ function avatarFrom(u: LinuxDoUser) {
 }
 
 app.get('/auth/callback', async (c) => {
+  noStore(c)
   const code = c.req.query('code')
   const state = c.req.query('state')
   const expected = getCookie(c, STATE_COOKIE)
+  deleteCookie(c, STATE_COOKIE, { path: '/' })
   deleteCookie(c, STATE_COOKIE, { path: '/api/auth' })
   if (!code || !state || !expected || state !== expected) {
     return c.redirect('/?login_error=state')
   }
+  if (!c.env.LINUXDO_CLIENT_ID || !c.env.LINUXDO_CLIENT_SECRET) {
+    return c.redirect('/?login_error=config')
+  }
 
   const base = c.env.LINUXDO_BASE || 'https://connect.linux.do'
-  const tokenRes = await fetch(new URL('/oauth2/token', base), {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/x-www-form-urlencoded',
-      accept: 'application/json',
-      authorization: 'Basic ' + btoa(`${c.env.LINUXDO_CLIENT_ID}:${c.env.LINUXDO_CLIENT_SECRET}`),
-    },
-    body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirectUri(c) }),
-  })
+  let tokenRes: Response
+  try {
+    tokenRes = await fetch(new URL('/oauth2/token', base), {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        accept: 'application/json',
+        authorization: 'Basic ' + btoa(`${c.env.LINUXDO_CLIENT_ID}:${c.env.LINUXDO_CLIENT_SECRET}`),
+      },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: redirectUri(c),
+        client_id: c.env.LINUXDO_CLIENT_ID,
+        client_secret: c.env.LINUXDO_CLIENT_SECRET,
+      }),
+      signal: AbortSignal.timeout(15_000),
+    })
+  } catch {
+    return c.redirect('/?login_error=token')
+  }
   if (!tokenRes.ok) return c.redirect('/?login_error=token')
-  const tok = (await tokenRes.json()) as { access_token?: string }
-  if (!tok.access_token) return c.redirect('/?login_error=token')
+  const tok = (await tokenRes.json().catch(() => null)) as { access_token?: string } | null
+  if (!tok?.access_token) return c.redirect('/?login_error=token')
 
-  const userRes = await fetch(new URL('/api/user', base), {
-    headers: { authorization: `Bearer ${tok.access_token}`, accept: 'application/json' },
-  })
+  let userRes: Response
+  try {
+    userRes = await fetch(new URL('/api/user', base), {
+      headers: { authorization: `Bearer ${tok.access_token}`, accept: 'application/json' },
+      signal: AbortSignal.timeout(15_000),
+    })
+  } catch {
+    return c.redirect('/?login_error=user')
+  }
   if (!userRes.ok) return c.redirect('/?login_error=user')
-  const lu = (await userRes.json()) as LinuxDoUser
-  if (!lu.id || !lu.username) return c.redirect('/?login_error=user')
+  const lu = (await userRes.json().catch(() => null)) as LinuxDoUser | null
+  if (!lu?.id || !lu.username) return c.redirect('/?login_error=user')
   if (lu.active === false || lu.silenced === true) return c.redirect('/?login_error=blocked')
 
   const id = await upsertUser(c.env.DB, {
@@ -777,6 +806,8 @@ type ProductRow = {
   code_format: string | null
   /** 邀请码有效期模式：none 不设，optional 可提供，required 强制提供（过期自动销毁） */
   expiry_mode: ExpiryMode
+  /** 产品固定有效时长（小时）；非空时用户可填启动时间自动计算到期时间 */
+  expiry_duration_hours: number | null
   /** 付费邀请码基准价格（分）；0 = 免费交换 */
   paid_price_cents: number
   /** 是否允许分享者在此价格基础上微调（0/1） */
@@ -868,6 +899,7 @@ type ProductInput = {
   redeem_window_minutes?: unknown
   code_format?: unknown
   expiry_mode?: unknown
+  expiry_duration_hours?: unknown
   paid_price_cents?: unknown
   price_adjust_allowed?: unknown
   price_adjust_min_cents?: unknown
@@ -949,6 +981,13 @@ function checkProduct(b: ProductInput):
         ? b.expiry_mode
         : null
   if (!expiryMode) return { error: 'bad_expiry_mode', message: '有效期模式只能是不设、可提供或强制提供' }
+  const expiryDurationHours =
+    expiryMode === 'none' || empty(b.expiry_duration_hours)
+      ? null
+      : intIn(b.expiry_duration_hours, 1, 24 * 365 * 5)
+  if (expiryMode !== 'none' && !empty(b.expiry_duration_hours) && expiryDurationHours === null) {
+    return { error: 'bad_expiry_duration', message: '固定有效时长需要是 1 到 43800 小时的整数，或留空表示不固定' }
+  }
 
   const paidPrice = empty(b.paid_price_cents) ? 0 : intIn(b.paid_price_cents, 0, LIMITS.rewardCents)
   if (paidPrice === null) {
@@ -990,6 +1029,7 @@ function checkProduct(b: ProductInput):
       redeem_window_minutes: windowMin,
       code_format: fmt.value ? JSON.stringify(fmt.value) : null,
       expiry_mode: expiryMode,
+      expiry_duration_hours: expiryDurationHours,
       paid_price_cents: paidPrice,
       price_adjust_allowed: adjustAllowed,
       price_adjust_min_cents: adjustMin,
@@ -1034,6 +1074,7 @@ type PublicProductRow = {
   has_pattern: number
   code_format: string | null
   expiry_mode: ExpiryMode
+  expiry_duration_hours: number | null
   paid_price_cents: number
   price_adjust_allowed: number
   price_adjust_min_cents: number
@@ -1065,7 +1106,7 @@ async function loadPublicProducts(db: D1Database, anon = false): Promise<PublicP
         `SELECT p.key, p.name, p.login_required, p.mode, p.max_uses, p.max_codes_per_user, p.description,
                 p.share_reward_cents, p.claim_reward_cents, p.relay_required,
                 p.deposit_cents AS own_deposit_cents, p.min_trust_level AS own_min_trust, p.deposit_tiers,
-                p.code_pattern IS NOT NULL AS has_pattern, p.code_format, p.expiry_mode, p.paid_price_cents, p.price_adjust_allowed, p.price_adjust_min_cents, p.price_adjust_max_cents,
+                p.code_pattern IS NOT NULL AS has_pattern, p.code_format, p.expiry_mode, p.expiry_duration_hours, p.paid_price_cents, p.price_adjust_allowed, p.price_adjust_min_cents, p.price_adjust_max_cents,
                 p.redeem_window_minutes AS own_redeem_window,
                 ${stat(`(SELECT COUNT(*) FROM relay_deposits d
                   WHERE d.product_key = p.key AND d.status = 'used' AND d.relay_code_id IS NULL
@@ -1480,7 +1521,7 @@ app.post('/codes', async (c) => {
   const user = requireUser(c)
   if (!user) return fail(c, 401, 'login_required', '请先登录')
   const body = await c.req
-    .json<{ product_key?: string; codes?: string; note?: string; uses?: unknown; expires_at?: unknown; price_cents?: unknown; payment_info?: unknown }>()
+    .json<{ product_key?: string; codes?: string; note?: string; uses?: unknown; expires_at?: unknown; activated_at?: unknown; price_cents?: unknown; payment_info?: unknown; ldc_client_id?: unknown; ldc_client_secret?: unknown }>()
     .catch(() => null)
   const product = await c.env.DB.prepare('SELECT * FROM products WHERE key = ? AND active = 1')
     .bind(body?.product_key ?? '')
@@ -1522,17 +1563,26 @@ app.post('/codes', async (c) => {
   let expiresAt: number | null = null
   const expiryMode: ExpiryMode = product.expiry_mode ?? 'none'
   if (expiryMode !== 'none') {
+    const rawAct = body?.activated_at
     const rawExp = body?.expires_at
-    if (rawExp === undefined || rawExp === null || rawExp === '') {
-      if (expiryMode === 'required') {
-        return fail(c, 400, 'expires_at_required', `${product.name} 要求填写邀请码有效期`)
+    if (rawAct !== undefined && rawAct !== null && rawAct !== '' && product.expiry_duration_hours && product.expiry_duration_hours > 0) {
+      const act = typeof rawAct === 'string' ? Number(rawAct) : rawAct
+      if (typeof act !== 'number' || !Number.isFinite(act) || !Number.isInteger(act) || act < t - 365 * DAY || act > t + 365 * DAY) {
+        return fail(c, 400, 'bad_activated_at', '邀请码启动时间无效')
       }
-    } else {
+      const calc = act + product.expiry_duration_hours * 3_600_000
+      if (calc <= t || calc > t + 365 * 5 * DAY) {
+        return fail(c, 400, 'bad_expires_at', `按该产品 ${product.expiry_duration_hours} 小时有效期推算，该邀请码已过期或超出允许范围`)
+      }
+      expiresAt = calc
+    } else if (rawExp !== undefined && rawExp !== null && rawExp !== '') {
       const n = typeof rawExp === 'string' ? Number(rawExp) : rawExp
       if (typeof n !== 'number' || !Number.isFinite(n) || !Number.isInteger(n) || n <= t || n > t + 365 * 5 * DAY) {
         return fail(c, 400, 'bad_expires_at', '有效期必须是未来的有效时间（最多 5 年内）')
       }
       expiresAt = n
+    } else if (expiryMode === 'required') {
+      return fail(c, 400, 'expires_at_required', `${product.name} 要求填写邀请码有效期`)
     }
   }
 
@@ -1587,11 +1637,17 @@ app.post('/codes', async (c) => {
   let priceCents = 0
   let paymentInfo: string | null = null
   if ((product.paid_price_cents ?? 0) > 0) {
-    const rawInfo = typeof body?.payment_info === 'string' ? body.payment_info.trim().slice(0, 300) : ''
-    if (rawInfo.length < 4) {
-      return fail(c, 400, 'payment_info_required', `${product.name} 为付费直付产品，必须填写你的收款信息（至少 4 个字符），以便领取人直接向你支付`)
+    const cid = typeof body?.ldc_client_id === 'string' ? body.ldc_client_id.trim() : ''
+    const csec = typeof body?.ldc_client_secret === 'string' ? body.ldc_client_secret.trim() : ''
+    if (!cid || !csec || cid.length < 4 || cid.length > 200 || csec.length < 4 || csec.length > 200 || /\s/.test(cid) || /\s/.test(csec)) {
+      return fail(
+        c,
+        400,
+        'ldc_merchant_required',
+        `${product.name} 为付费直付产品，收款信息仅支持填写 LINUX DO Credit 商户的 Client ID 和 Client Secret（不可填写普通文本）`,
+      )
     }
-    paymentInfo = rawInfo
+    paymentInfo = JSON.stringify({ type: 'ldc_merchant', client_id: cid, client_secret: csec })
     if (product.price_adjust_allowed) {
       const pMin = product.price_adjust_min_cents || product.paid_price_cents
       const pMax = product.price_adjust_max_cents || product.paid_price_cents
@@ -2847,11 +2903,11 @@ export async function runRelayHousekeeping(env: Env, at = now()) {
     }
   }
 
-  // 5. 退款失败自动重试
+  // 5. 退款失败自动重试（已手动关闭的订单不再自动重试）
   if (ldc) {
     const { results: retry } = await env.DB.prepare(
       `SELECT id FROM relay_deposits
-        WHERE status = 'refund_failed' AND attempts < ?1
+        WHERE status = 'refund_failed' AND closed_at IS NULL AND attempts < ?1
           AND updated_at <= CASE WHEN attempts < ?2 THEN ?3 ELSE ?4 END
         ORDER BY updated_at LIMIT 10`,
     )
@@ -2864,7 +2920,7 @@ export async function runRelayHousekeeping(env: Env, at = now()) {
   }
   const { results: failing } = await env.DB.prepare(
     `SELECT d.id, d.product_key, d.attempts, d.error, u.username FROM relay_deposits d JOIN users u ON u.id = d.user_id
-      WHERE d.status = 'refund_failed' AND d.attempts >= 3`,
+      WHERE d.status = 'refund_failed' AND d.closed_at IS NULL AND d.attempts >= 3`,
   ).all<{ id: string; product_key: string; attempts: number; error: string | null; username: string }>()
   for (const f of failing) {
     await raiseAlert(
@@ -2884,7 +2940,7 @@ export async function runRelayHousekeeping(env: Env, at = now()) {
   await env.DB.prepare(
     `UPDATE relay_alerts SET resolved_at = ?1
       WHERE kind = 'refund_failed' AND resolved_at IS NULL
-        AND ref_id IN (SELECT id FROM relay_deposits WHERE status <> 'refund_failed')`,
+        AND ref_id IN (SELECT id FROM relay_deposits WHERE status <> 'refund_failed' OR closed_at IS NOT NULL)`,
   )
     .bind(at)
     .run()
@@ -2892,7 +2948,7 @@ export async function runRelayHousekeeping(env: Env, at = now()) {
   // 6. 退款中途断了
   const { results: stuck } = await env.DB.prepare(
     `SELECT d.id, d.product_key, d.trade_no, u.username FROM relay_deposits d JOIN users u ON u.id = d.user_id
-      WHERE d.status = 'refunding' AND d.updated_at <= ?`,
+      WHERE d.status = 'refunding' AND d.closed_at IS NULL AND d.updated_at <= ?`,
   )
     .bind(at - REFUND_STUCK_MS)
     .all<{ id: string; product_key: string; trade_no: string | null; username: string }>()
@@ -2909,7 +2965,7 @@ export async function runRelayHousekeeping(env: Env, at = now()) {
   await env.DB.prepare(
     `UPDATE relay_alerts SET resolved_at = ?1
       WHERE kind = 'refund_stuck' AND resolved_at IS NULL
-        AND ref_id IN (SELECT id FROM relay_deposits WHERE status <> 'refunding')`,
+        AND ref_id IN (SELECT id FROM relay_deposits WHERE status <> 'refunding' OR closed_at IS NOT NULL)`,
   )
     .bind(at)
     .run()
@@ -3404,9 +3460,16 @@ app.get('/my/shared', async (c) => {
   const user = requireUser(c)
   if (!user) return fail(c, 401, 'login_required', '请先登录')
   const { results: codes } = await c.env.DB.prepare(
-    `SELECT ${CODE_COLUMNS}
+    `SELECT c.id, c.product_key, p.name AS product, p.mode,
+            COALESCE(c.code, (SELECT x.code FROM claims x WHERE x.code_id = c.id ORDER BY x.claimed_at DESC LIMIT 1)) AS code,
+            c.note, c.status, c.created_at, c.expires_at, c.invalid_at, c.max_uses, p.max_uses AS product_max_uses,
+            (SELECT COUNT(*) FROM claims x WHERE x.code_id = c.id) AS used,
+            (SELECT COUNT(*) FROM claims x WHERE x.code_id = c.id AND x.thanked_at IS NOT NULL) AS thanks,
+            (SELECT COUNT(*) FROM reports r WHERE r.code_id = c.id AND r.status = 'open') AS reports_open,
+            (SELECT COUNT(*) FROM reports r WHERE r.code_id = c.id AND r.category = 'unwanted') AS unwanted_returns,
+            EXISTS (SELECT 1 FROM tickets t WHERE t.kind = 'appeal' AND t.user_id = c.sharer_id AND t.product_key = c.product_key AND t.ref_hash = c.code_hash AND t.status = 'open') AS appeal_pending
        FROM codes c JOIN products p ON p.key = c.product_key
-      WHERE c.sharer_id = ? AND c.status <> 'withdrawn'
+      WHERE c.sharer_id = ? AND (c.status <> 'withdrawn' OR c.invalid_at IS NOT NULL)
       ORDER BY c.created_at DESC
       LIMIT 500`,
   )
@@ -3451,7 +3514,7 @@ app.get('/my/claimed', async (c) => {
     `SELECT x.id, x.product_key, p.name AS product, p.mode, x.code, c.note, c.expires_at, x.claimed_at, x.redeem_by, x.thanked_at, x.void_at,
             u.username AS sharer_username, u.avatar_url AS sharer_avatar,
             COALESCE(pr.accept_tips, 0) AS sharer_accepts_tips,
-            r.status AS report_status, r.self_return AS self_returned,
+            r.status AS report_status, r.resolution AS report_resolution, r.self_return AS self_returned,
             d.id AS deposit_id, d.status AS deposit_status, d.amount_cents AS deposit_cents,
             d.relay_code_id IS NOT NULL AS relayed, d.refund_due_at
        FROM claims x
@@ -3491,6 +3554,9 @@ function describeAdminAction(method: string, path: string): string {
   if (p.startsWith('/changelogs') && method === 'PATCH') return '修改更新日志或公告'
   if (p.startsWith('/changelogs') && method === 'DELETE') return '删除更新日志或公告'
   if (p.includes('/relay-queue/alerts/')) return '处理接力告警'
+  if (p.includes('/deposits/') && p.endsWith('/close')) return '关闭 LDC 押金订单'
+  if (p.includes('/stakes/') && p.endsWith('/close')) return '关闭 LDC 信用押金订单'
+  if (p.includes('/tips/') && p.endsWith('/close')) return '关闭 LDC 打赏订单'
   if (p.startsWith('/deposits')) return '操作押金管理'
   if (p.startsWith('/payouts')) return '操作奖励发放'
   if (p.startsWith('/trust')) return '操作信用管理'
@@ -3530,7 +3596,9 @@ admin.get('/summary', async (c) => {
             (SELECT COUNT(*) FROM tickets WHERE kind = 'appeal' AND status = 'open') AS pending_appeals,
             (SELECT COUNT(*) FROM tickets WHERE kind = 'feedback' AND status = 'open') AS open_feedback,
             (SELECT COUNT(*) FROM user_messages WHERE reply_content IS NOT NULL AND reply_handled_at IS NULL) AS unread_replies,
-            (SELECT COUNT(*) FROM relay_alerts WHERE resolved_at IS NULL) AS open_relay_alerts`,
+            (SELECT COUNT(*) FROM relay_alerts WHERE resolved_at IS NULL) AS open_relay_alerts,
+            (SELECT COUNT(*) FROM reports WHERE status = 'open' AND in_progress_at IS NOT NULL) +
+            (SELECT COUNT(*) FROM tickets WHERE status = 'open' AND in_progress_at IS NOT NULL) AS in_progress_issues`,
   ).first<{
     open_reports: number
     pending_requests: number
@@ -3538,6 +3606,7 @@ admin.get('/summary', async (c) => {
     open_feedback: number
     unread_replies: number
     open_relay_alerts: number
+    in_progress_issues: number
   }>()
   const open_reports = r?.open_reports ?? 0
   const pending_requests = r?.pending_requests ?? 0
@@ -3545,6 +3614,7 @@ admin.get('/summary', async (c) => {
   const open_feedback = r?.open_feedback ?? 0
   const unread_replies = r?.unread_replies ?? 0
   const open_relay_alerts = r?.open_relay_alerts ?? 0
+  const in_progress_issues = r?.in_progress_issues ?? 0
   const total_issues = open_reports + pending_appeals + open_feedback + unread_replies + open_relay_alerts
   return c.json({
     open_reports,
@@ -3553,6 +3623,7 @@ admin.get('/summary', async (c) => {
     open_feedback,
     unread_replies,
     open_relay_alerts,
+    in_progress_issues,
     total_issues,
   })
 })
@@ -3609,7 +3680,7 @@ admin.get('/products', async (c) => {
     `SELECT p.key, p.name, p.mode, p.max_uses, p.max_codes_per_user, p.code_pattern, p.description,
             p.active, p.created_at, p.share_reward_cents, p.claim_reward_cents, p.relay_required,
             p.deposit_cents, p.min_trust_level, p.deposit_tiers, p.redeem_window_minutes, p.code_format,
-            p.expiry_mode, p.paid_price_cents, p.price_adjust_allowed, p.price_adjust_min_cents, p.price_adjust_max_cents, p.login_required,
+            p.expiry_mode, p.expiry_duration_hours, p.paid_price_cents, p.price_adjust_allowed, p.price_adjust_min_cents, p.price_adjust_max_cents, p.login_required,
             (SELECT COUNT(*) FROM codes c WHERE c.product_key = p.key AND c.status <> 'withdrawn') AS codes,
             (SELECT COALESCE(SUM(${REMAINING}), 0) FROM codes c
               WHERE c.product_key = p.key AND c.status = 'available') AS available,
@@ -3645,8 +3716,8 @@ admin.post('/products', async (c) => {
     `INSERT OR IGNORE INTO products
        (key, name, created_by, created_at, updated_at, mode, max_uses, max_codes_per_user, code_pattern, description,
         share_reward_cents, claim_reward_cents, relay_required, deposit_cents, min_trust_level, deposit_tiers,
-        redeem_window_minutes, code_format, expiry_mode, paid_price_cents, price_adjust_allowed, price_adjust_min_cents, price_adjust_max_cents, active)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+        redeem_window_minutes, code_format, expiry_mode, expiry_duration_hours, paid_price_cents, price_adjust_allowed, price_adjust_min_cents, price_adjust_max_cents, active)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
   )
     .bind(
       key,
@@ -3668,6 +3739,7 @@ admin.post('/products', async (c) => {
       v.redeem_window_minutes,
       v.code_format,
       v.expiry_mode,
+      v.expiry_duration_hours,
       v.paid_price_cents,
       v.price_adjust_allowed,
       v.price_adjust_min_cents,
@@ -3706,7 +3778,7 @@ admin.patch('/products/:key', async (c) => {
   await c.env.DB.prepare(
     `UPDATE products SET name = ?, mode = ?, max_uses = ?, max_codes_per_user = ?, code_pattern = ?,
             description = ?, share_reward_cents = ?, claim_reward_cents = ?, relay_required = ?, deposit_cents = ?,
-            min_trust_level = ?, deposit_tiers = ?, redeem_window_minutes = ?, code_format = ?, expiry_mode = ?,
+            min_trust_level = ?, deposit_tiers = ?, redeem_window_minutes = ?, code_format = ?, expiry_mode = ?, expiry_duration_hours = ?,
             paid_price_cents = ?, price_adjust_allowed = ?, price_adjust_min_cents = ?, price_adjust_max_cents = ?,
             active = ?, login_required = ?, updated_at = ?
       WHERE key = ?`,
@@ -3727,6 +3799,7 @@ admin.patch('/products/:key', async (c) => {
       v.redeem_window_minutes,
       v.code_format,
       v.expiry_mode,
+      v.expiry_duration_hours,
       v.paid_price_cents,
       v.price_adjust_allowed,
       v.price_adjust_min_cents,
@@ -3751,7 +3824,7 @@ admin.delete('/products/:key', async (c) => {
 
   const [activeDep, activePay, activePaidOrder] = await Promise.all([
     c.env.DB.prepare(
-      "SELECT 1 FROM relay_deposits WHERE product_key = ? AND status IN ('pending', 'paid', 'used', 'refund_due', 'refunding', 'refund_failed') LIMIT 1",
+      "SELECT 1 FROM relay_deposits WHERE product_key = ? AND closed_at IS NULL AND status IN ('pending', 'paid', 'used', 'refund_due', 'refunding', 'refund_failed') LIMIT 1",
     )
       .bind(key)
       .first(),
@@ -3776,11 +3849,12 @@ admin.delete('/products/:key', async (c) => {
     c.env.DB.prepare('DELETE FROM trust_reviews WHERE report_id IN (SELECT id FROM reports WHERE product_key = ?)').bind(key),
     c.env.DB.prepare('DELETE FROM reports WHERE product_key = ?').bind(key),
     c.env.DB.prepare('DELETE FROM relay_queue_offers WHERE product_key = ?').bind(key),
-    c.env.DB.prepare('DELETE FROM relay_queue_weights WHERE product_key = ?').bind(key),
+    c.env.DB.prepare('DELETE FROM relay_queue_config WHERE product_key = ?').bind(key),
     c.env.DB.prepare('DELETE FROM tickets WHERE product_key = ?').bind(key),
     c.env.DB.prepare('DELETE FROM relay_alerts WHERE product_key = ?').bind(key),
     c.env.DB.prepare('DELETE FROM payouts WHERE product_key = ?').bind(key),
     c.env.DB.prepare('DELETE FROM paid_orders WHERE product_key = ?').bind(key),
+    c.env.DB.prepare('DELETE FROM relay_notices WHERE product_key = ?').bind(key),
     c.env.DB.prepare('DELETE FROM relay_deposits WHERE product_key = ?').bind(key),
     c.env.DB.prepare('DELETE FROM claims WHERE product_key = ?').bind(key),
     c.env.DB.prepare('DELETE FROM codes WHERE product_key = ?').bind(key),
@@ -3829,8 +3903,22 @@ admin.delete('/codes/:id', async (c) => {
 admin.get('/reports', async (c) => {
   const page = pageOf(c.req)
   const status = c.req.query('status') ?? 'open'
+  const stage = c.req.query('stage') ?? ''
+  const where =
+    status === 'in_progress'
+      ? "r.status = 'open' AND r.in_progress_at IS NOT NULL"
+      : status === 'open' && stage === 'waiting'
+        ? "r.status = 'open' AND r.in_progress_at IS NULL"
+        : "(?1 = 'all' OR r.status = ?1)"
+  const bindArgs =
+    status === 'in_progress' || (status === 'open' && stage === 'waiting')
+      ? [page.limit + 1, page.offset]
+      : [status, page.limit + 1, page.offset]
+  const limitPh = bindArgs.length === 2 ? 'LIMIT ?1 OFFSET ?2' : 'LIMIT ?2 OFFSET ?3'
   const { results } = await c.env.DB.prepare(
-    `SELECT r.id, r.code_id, r.claim_id, r.category, r.reason, r.status, r.self_return, r.created_at, r.resolved_at,
+    `SELECT r.id, r.code_id, r.claim_id, r.category, r.reason, r.status, r.resolution,
+            r.in_progress_at, r.more_info_requested_at, r.notified_at,
+            r.self_return, r.created_at, r.resolved_at,
             p.name AS product, p.mode, x.code, c.status AS code_status,
             ru.username AS reporter_username, ru.avatar_url AS reporter_avatar,
             su.username AS sharer_username, su.avatar_url AS sharer_avatar,
@@ -3844,11 +3932,11 @@ admin.get('/reports', async (c) => {
        JOIN codes c ON c.id = r.code_id
        JOIN users ru ON ru.id = r.reporter_id
        JOIN users su ON su.id = r.sharer_id
-      WHERE ?1 = 'all' OR r.status = ?1
+      WHERE ${where}
       ORDER BY r.created_at DESC, r.id
-      LIMIT ?2 OFFSET ?3`,
+      ${limitPh}`,
   )
-    .bind(status, page.limit + 1, page.offset)
+    .bind(...bindArgs)
     .all()
   const { rows, has_more, next_offset } = paged(results, page)
   return c.json({ reports: rows, has_more, next_offset })
@@ -3856,19 +3944,33 @@ admin.get('/reports', async (c) => {
 
 // confirm：码确实不能用 → 撤下这个码、取消它没发的奖励、作废反馈人的领取（他们可以再领一个）
 // dismiss：码没问题 → 关闭反馈，没有别的待处理反馈时恢复发奖励
+// return_to_pool：允许通过退回 → 码重新放回可用号池、反馈人本次领取作废（可重领）、不扣任何一方信用分
 admin.post('/reports/:id/resolve', async (c) => {
   const body = await c.req.json<{ action?: string }>().catch(() => null)
   const action = body?.action
-  if (action !== 'confirm' && action !== 'dismiss') return fail(c, 400, 'bad_action', '只能确认无效或驳回')
+  if (action !== 'confirm' && action !== 'dismiss' && action !== 'return_to_pool') {
+    return fail(c, 400, 'bad_action', '只能确认无效、允许退回号池或驳回')
+  }
   const report = await c.env.DB.prepare(
-    `SELECT r.id, r.code_id, r.reporter_id, p.name AS product_name
+    `SELECT r.id, r.code_id, r.claim_id, r.product_key, r.reporter_id, r.sharer_id,
+            c.status AS code_status, c.code AS code_text, p.name AS product_name
        FROM reports r
        JOIN codes c ON c.id = r.code_id
        JOIN products p ON p.key = c.product_key
       WHERE r.id = ? AND r.status = 'open'`,
   )
     .bind(c.req.param('id'))
-    .first<{ id: string; code_id: string; reporter_id: number; product_name: string }>()
+    .first<{
+      id: string
+      code_id: string
+      claim_id: string
+      product_key: string
+      reporter_id: number
+      sharer_id: number
+      code_status: string
+      code_text: string | null
+      product_name: string
+    }>()
   if (!report) return fail(c, 404, 'not_found', '这条反馈不存在或已处理')
   const t = now()
   const by = c.get('user')!.id
@@ -3876,6 +3978,42 @@ admin.post('/reports/:id/resolve', async (c) => {
   if (action === 'confirm') {
     await db.batch(invalidateCode(db, report.code_id, t, by))
     await cancelOffers(c.env, 'code', report.code_id, waitUntilOf(c))
+  } else if (action === 'return_to_pool') {
+    if (report.code_status === 'withdrawn' || !report.code_text) {
+      return fail(c, 409, 'code_withdrawn', '该邀请码已被撤下，无法退回号池')
+    }
+    await db.batch([
+      db
+        .prepare("UPDATE codes SET status = 'available', max_uses = max_uses + 1, invalid_at = NULL WHERE id = ? AND status <> 'withdrawn'")
+        .bind(report.code_id),
+      db.prepare('UPDATE claims SET void_at = ? WHERE id = ? AND void_at IS NULL').bind(t, report.claim_id),
+      db
+        .prepare(
+          "UPDATE relay_deposits SET status = 'paid', claim_id = NULL, relay_code_id = NULL, chain_broken_at = NULL, updated_at = ? WHERE claim_id = ? AND status = 'used'",
+        )
+        .bind(t, report.claim_id),
+      db
+        .prepare("UPDATE reports SET status = 'dismissed', resolution = 'return_to_pool', resolved_at = ?, resolved_by = ? WHERE id = ?")
+        .bind(t, by, report.id),
+      db
+        .prepare("UPDATE payouts SET status = 'canceled', updated_at = ? WHERE claim_id = ? AND kind = 'claim' AND status IN ('pending', 'held')")
+        .bind(t, report.claim_id),
+      db
+        .prepare(
+          `UPDATE payouts SET status = 'pending', updated_at = ?1
+            WHERE code_id = ?2 AND status = 'held'
+              AND NOT EXISTS (SELECT 1 FROM reports WHERE code_id = ?2 AND status = 'open')`,
+        )
+        .bind(t, report.code_id),
+    ])
+    await serveQueue(c.env, report.product_key, waitUntilOf(c))
+    const sharerMsg = `【问题反馈处理结果：码已放回号池】管理员已审核通过「${report.product_name}」邀请码的退回申请，该邀请码已重新放回可用号池，本次处理不会扣除你的信用分。`
+    await db
+      .prepare('INSERT INTO user_messages (id, sender_id, recipient_id, content, created_at) VALUES (?, ?, ?, ?, ?)')
+      .bind(crypto.randomUUID(), by, report.sharer_id, sharerMsg, t)
+      .run()
+      .catch(() => {})
+    dispatchUserNotify(db, report.sharer_id, '邀请码已重新放回号池', sharerMsg, waitUntilOf(c))
   } else {
     await db.batch([
       db
@@ -3893,12 +4031,15 @@ admin.post('/reports/:id/resolve', async (c) => {
   const noticeMsg =
     action === 'confirm'
       ? `【无效反馈处理结果：已判定无效】你反馈的「${report.product_name}」邀请码已确认无效并撤下，你本次的领取资格已退还，可以重新领取。`
-      : `【无效反馈处理结果：已驳回】管理员核实后认为你反馈的「${report.product_name}」邀请码有效，已关闭该条反馈并保留原领取记录。`
+      : action === 'return_to_pool'
+        ? `【问题反馈处理结果：已允许退回号池】你反馈的「${report.product_name}」邀请码已由管理员允许退回号池，你本次的领取资格已退还，可以重新领取，且不会扣除信用分。`
+        : `【无效反馈处理结果：已驳回】管理员核实后认为你反馈的「${report.product_name}」邀请码有效，已关闭该条反馈并保留原领取记录。`
   await db
     .prepare('INSERT INTO user_messages (id, sender_id, recipient_id, content, created_at) VALUES (?, ?, ?, ?, ?)')
     .bind(crypto.randomUUID(), by, report.reporter_id, noticeMsg, t)
     .run()
     .catch(() => {})
+  dispatchUserNotify(db, report.reporter_id, '问题反馈处理结果', noticeMsg, waitUntilOf(c))
   return c.json({ ok: true })
 })
 
@@ -4178,8 +4319,8 @@ admin.post('/product-requests/:id/approve', async (c) => {
         `INSERT INTO products
            (key, name, created_by, created_at, updated_at, mode, max_uses, max_codes_per_user, code_pattern, description,
             share_reward_cents, claim_reward_cents, relay_required, deposit_cents, min_trust_level, deposit_tiers,
-            redeem_window_minutes, code_format, expiry_mode, paid_price_cents, price_adjust_allowed, price_adjust_min_cents, price_adjust_max_cents, active)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+            redeem_window_minutes, code_format, expiry_mode, expiry_duration_hours, paid_price_cents, price_adjust_allowed, price_adjust_min_cents, price_adjust_max_cents, active)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
       ).bind(
         key,
         v.name,
@@ -4200,6 +4341,7 @@ admin.post('/product-requests/:id/approve', async (c) => {
         v.redeem_window_minutes,
         v.code_format,
         v.expiry_mode,
+        v.expiry_duration_hours,
         v.paid_price_cents,
         v.price_adjust_allowed,
         v.price_adjust_min_cents,
@@ -4313,7 +4455,7 @@ admin.get('/deposits', async (c) => {
   const status = c.req.query('status') ?? 'all'
   const { results } = await c.env.DB.prepare(
     `SELECT d.id, d.amount_cents, d.status, d.trade_no, d.claim_id, d.queued, d.relay_code_id IS NOT NULL AS relayed,
-            d.refund_due_at, d.error, d.attempts, d.created_at, d.paid_at, d.refunded_at,
+            d.refund_due_at, d.error, d.attempts, d.created_at, d.paid_at, d.refunded_at, d.closed_at,
             p.name AS product, u.username, u.avatar_url,
             (SELECT COUNT(*) FROM claims y WHERE y.code_id = d.relay_code_id) AS relay_claims
        FROM relay_deposits d JOIN products p ON p.key = d.product_key JOIN users u ON u.id = d.user_id
@@ -4333,6 +4475,26 @@ admin.post('/deposits/:id/refund', async (c) => {
   return c.json({ ok: true })
 })
 
+// 手动关闭异常 LDC 押金订单（如 LDC 提示“订单不存在或已完成”），关闭后系统不再继续尝试退款并自动消除相关告警
+admin.post('/deposits/:id/close', async (c) => {
+  const id = c.req.param('id')
+  const t = now()
+  const cur = await c.env.DB.prepare('SELECT id, status, error, closed_at FROM relay_deposits WHERE id = ?')
+    .bind(id)
+    .first<{ id: string; status: string; error: string | null; closed_at: number | null }>()
+  if (!cur) return fail(c, 404, 'not_found', '没有这笔押金订单')
+  if (cur.closed_at) return c.json({ ok: true })
+  if (cur.status === 'refunded' || cur.status === 'forfeited') {
+    return fail(c, 409, 'already_terminal', '这笔押金已是终态，无需关闭')
+  }
+  const note = cur.error ? `${cur.error}（管理员已关闭此订单，不再尝试）` : '管理员已关闭此订单，系统不再尝试'
+  await c.env.DB.batch([
+    c.env.DB.prepare('UPDATE relay_deposits SET closed_at = ?, error = ?, updated_at = ? WHERE id = ?').bind(t, note.slice(0, 300), t, id),
+    c.env.DB.prepare("UPDATE relay_alerts SET resolved_at = ? WHERE ref_id = ? AND resolved_at IS NULL").bind(t, id),
+  ])
+  return c.json({ ok: true })
+})
+
 // 批量退押金能退的状态。pending 没付钱、refunding 正在退、refunded 已退，这三种不退。
 const BULK_REFUNDABLE = ['paid', 'used', 'refund_due', 'refund_failed', 'forfeited'] as const
 
@@ -4340,7 +4502,7 @@ const BULK_REFUNDABLE = ['paid', 'used', 'refund_due', 'refund_failed', 'forfeit
 admin.get('/deposits/refundable', async (c) => {
   const { results } = await c.env.DB.prepare(
     `SELECT id, status, amount_cents FROM relay_deposits
-      WHERE status IN (SELECT value FROM json_each(?1)) AND trade_no IS NOT NULL
+      WHERE status IN (SELECT value FROM json_each(?1)) AND closed_at IS NULL AND trade_no IS NOT NULL
       ORDER BY created_at`,
   )
     .bind(JSON.stringify(BULK_REFUNDABLE))
@@ -4424,7 +4586,7 @@ admin.get('/relay-queue', async (c) => {
       .all<{ key: string; name: string; queue_slot: number; queue_count: number; offers: number; broken: number }>(),
     db
       .prepare(
-        `SELECT a.id, a.kind, a.product_key, p.name AS product, a.detail, a.created_at
+        `SELECT a.id, a.kind, a.ref_id, a.product_key, p.name AS product, a.detail, a.created_at
            FROM relay_alerts a LEFT JOIN products p ON p.key = a.product_key
           WHERE a.resolved_at IS NULL ORDER BY a.created_at DESC LIMIT 200`,
       )

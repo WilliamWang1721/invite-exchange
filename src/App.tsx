@@ -50,6 +50,7 @@ const LOGIN_ERRORS: Record<string, string> = {
   token: 'LinuxDO 授权失败，请再试一次',
   user: '没拿到 LinuxDO 账号信息，请再试一次',
   blocked: '这个 LinuxDO 账号已被禁言或未激活，不能登录',
+  config: '服务器尚未配置 LinuxDO OAuth 凭证，请联系管理员',
 }
 
 // LDC 的付款回调可能比浏览器跳回来晚几秒，没付好就再查几次

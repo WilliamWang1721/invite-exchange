@@ -69,11 +69,23 @@ async function runCron(cron: string) {
 }
 
 function withPublicOrigin(req: Request) {
-  if (!PUBLIC_ORIGIN) return req
   const u = new URL(req.url)
-  const target = new URL(u.pathname + u.search, PUBLIC_ORIGIN)
+  let base = PUBLIC_ORIGIN
+  if (!base) {
+    const proto = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim()
+    const host = (req.headers.get('x-forwarded-host') || req.headers.get('host'))?.split(',')[0]?.trim()
+    if (proto && host && `${proto}://${host}` !== u.origin) base = `${proto}://${host}`
+  }
+  if (!base) return req
+  const target = new URL(u.pathname + u.search, base)
   if (target.href === u.href) return req
-  return new Request(target, req)
+  const hasBody = req.method !== 'GET' && req.method !== 'HEAD'
+  return new Request(target, {
+    method: req.method,
+    headers: req.headers,
+    body: hasBody ? req.body : undefined,
+    ...(hasBody ? { duplex: 'half' } : {}),
+  } as RequestInit)
 }
 
 const cmd = process.argv[2] ?? 'serve'

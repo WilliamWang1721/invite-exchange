@@ -1,9 +1,11 @@
 // 二次分享申诉、用户详情与管理员站内私信（含用户反馈回复）、网站反馈、更新日志与全站公告。
+import { createHash } from 'node:crypto'
 import type { Context, Hono } from 'hono'
 import type { AppEnv } from './index'
 import { applyFormatPrefix, checkAgainstFormat, looksLikeUrl, storedFormat } from './code-format'
 import { BUILTIN_CHANGELOGS, type ChangelogKind } from './changelog-data'
 import { sendLinuxdoForumDm, type LinuxdoDmResult } from './mapp'
+import { computeTrust } from './trust'
 
 type Ctx = Context<AppEnv>
 
@@ -152,6 +154,51 @@ export async function pruneColdData(db: D1Database, at = Date.now()) {
   }
 }
 
+function epaySign(params: Record<string, string>, secret: string) {
+  const qs = Object.keys(params)
+    .filter((k) => k !== 'sign' && k !== 'sign_type' && params[k] !== '')
+    .sort()
+    .map((k) => `${k}=${params[k]}`)
+    .join('&')
+  return createHash('md5').update(qs + secret).digest('hex')
+}
+
+function sanitizePaidOrder<T extends { id?: string; product?: string; product_key?: string; price_cents?: number; payment_info?: string | null }>(
+  row: T,
+  origin: string,
+  ldcBase?: string,
+): T & { ldc_client_id: string | null; pay_url: string | null } {
+  const raw = typeof row.payment_info === 'string' ? row.payment_info : ''
+  if (raw.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw) as { type?: string; client_id?: string; client_secret?: string }
+      if (parsed?.type === 'ldc_merchant' && typeof parsed.client_id === 'string' && typeof parsed.client_secret === 'string') {
+        const base = (ldcBase || 'https://credit.linux.do').replace(/\/+$/, '')
+        const params: Record<string, string> = {
+          pid: parsed.client_id,
+          type: 'epay',
+          name: `${row.product || row.product_key || '邀请码'} 邀请码直付`.slice(0, 60),
+          money: ((row.price_cents ?? 0) / 100).toFixed(2),
+          out_trade_no: `paid-${row.id ?? ''}`,
+          return_url: `${origin}/#mine`,
+          sign_type: 'MD5',
+        }
+        params.sign = epaySign(params, parsed.client_secret)
+        const payUrl = `${base}/epay/pay/submit.php?${new URLSearchParams(params).toString()}`
+        return {
+          ...row,
+          payment_info: `LDC 商户直付（Client ID: ${parsed.client_id}）`,
+          ldc_client_id: parsed.client_id,
+          pay_url: payUrl,
+        }
+      }
+    } catch {
+      // ignore invalid json
+    }
+  }
+  return { ...row, ldc_client_id: null, pay_url: null }
+}
+
 export function mountExtras(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
   // ---------- 1. 二次分享申诉 ----------
 
@@ -166,17 +213,20 @@ export function mountExtras(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
         uses?: unknown
         note?: unknown
         expires_at?: unknown
+        activated_at?: unknown
+        category?: unknown
       }>()
       .catch(() => null)
     const productKey = typeof body?.product_key === 'string' ? body.product_key.trim() : ''
     const rawCode = typeof body?.code === 'string' ? body.code.trim() : ''
     const reason = typeof body?.reason === 'string' ? body.reason.trim() : ''
+    const category = body?.category === 'takedown_appeal' ? 'takedown_appeal' : 'appeal'
     if (!productKey) return fail(c, 400, 'bad_product', '缺少产品')
     if (!rawCode) return fail(c, 400, 'no_codes', '请填写要申诉的邀请码')
     if (!reason || reason.length > 500) return fail(c, 400, 'bad_reason', '请写明申诉理由（1 到 500 字）')
 
     const product = await c.env.DB.prepare(
-      'SELECT key, name, mode, max_uses, code_format, expiry_mode FROM products WHERE key = ? AND active = 1',
+      'SELECT key, name, mode, max_uses, code_format, expiry_mode, expiry_duration_hours FROM products WHERE key = ? AND active = 1',
     )
       .bind(productKey)
       .first<{
@@ -186,6 +236,7 @@ export function mountExtras(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
         max_uses: number
         code_format: string | null
         expiry_mode: 'none' | 'optional' | 'required'
+        expiry_duration_hours: number | null
       }>()
     if (!product) return fail(c, 404, 'no_product', '没有这个产品或已下架')
 
@@ -212,17 +263,26 @@ export function mountExtras(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
     const t = now()
     let expiresAt: number | null = null
     if (product.expiry_mode !== 'none') {
+      const rawAct = body?.activated_at
       const rawExp = body?.expires_at
-      if (rawExp === undefined || rawExp === null || rawExp === '') {
-        if (product.expiry_mode === 'required') {
-          return fail(c, 400, 'expires_at_required', `${product.name} 要求填写邀请码有效期`)
+      if (rawAct !== undefined && rawAct !== null && rawAct !== '' && product.expiry_duration_hours && product.expiry_duration_hours > 0) {
+        const act = typeof rawAct === 'string' ? Number(rawAct) : rawAct
+        if (typeof act !== 'number' || !Number.isFinite(act) || !Number.isInteger(act) || act < t - 365 * DAY || act > t + 365 * DAY) {
+          return fail(c, 400, 'bad_activated_at', '邀请码启动时间无效')
         }
-      } else {
+        const calc = act + product.expiry_duration_hours * 3_600_000
+        if (calc <= t || calc > t + 365 * 5 * DAY) {
+          return fail(c, 400, 'bad_expires_at', `按该产品 ${product.expiry_duration_hours} 小时有效期推算，该邀请码已过期或超出允许范围`)
+        }
+        expiresAt = calc
+      } else if (rawExp !== undefined && rawExp !== null && rawExp !== '') {
         const n = typeof rawExp === 'string' ? Number(rawExp) : rawExp
         if (typeof n !== 'number' || !Number.isInteger(n) || n <= t || n > t + 365 * 5 * DAY) {
           return fail(c, 400, 'bad_expires_at', '有效期必须是未来的有效时间')
         }
         expiresAt = n
+      } else if (product.expiry_mode === 'required') {
+        return fail(c, 400, 'expires_at_required', `${product.name} 要求填写邀请码有效期`)
       }
     }
 
@@ -247,9 +307,9 @@ export function mountExtras(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
     const payload = JSON.stringify({ code, uses, note, expires_at: expiresAt })
     await c.env.DB.prepare(
       `INSERT INTO tickets (id, kind, category, user_id, product_key, ref_hash, content, payload, status, created_at)
-       VALUES (?, 'appeal', 'appeal', ?, ?, ?, ?, ?, 'open', ?)`,
+       VALUES (?, 'appeal', ?, ?, ?, ?, ?, ?, 'open', ?)`,
     )
-      .bind(id, user.id, product.key, hash, reason, payload, t)
+      .bind(id, category, user.id, product.key, hash, reason, payload, t)
       .run()
     return c.json({ id })
   })
@@ -357,11 +417,20 @@ export function mountExtras(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
   })
 
   admin.get('/appeals', async (c) => {
-    const status = c.req.query('status') === 'all' ? 'all' : 'pending'
-    const where = status === 'pending' ? "WHERE a.kind = 'appeal' AND a.status = 'open'" : "WHERE a.kind = 'appeal'"
+    const rawStatus = c.req.query('status') ?? 'pending'
+    const stage = c.req.query('stage') ?? ''
+    const where =
+      rawStatus === 'all'
+        ? "WHERE a.kind = 'appeal'"
+        : rawStatus === 'in_progress'
+          ? "WHERE a.kind = 'appeal' AND a.status = 'open' AND a.in_progress_at IS NOT NULL"
+          : stage === 'waiting'
+            ? "WHERE a.kind = 'appeal' AND a.status = 'open' AND a.in_progress_at IS NULL"
+            : "WHERE a.kind = 'appeal' AND a.status = 'open'"
     const { results } = await c.env.DB.prepare(
       `SELECT a.id, a.category, a.product_key, p.name AS product, p.mode, a.content AS reason, a.payload,
-              a.status, a.admin_note, a.created_at, a.resolved_at,
+              a.status, a.admin_note, a.in_progress_at, a.more_info_requested_at, a.notified_at,
+              a.created_at, a.resolved_at,
               u.username, u.avatar_url,
               rb.username AS resolved_by_username
          FROM tickets a
@@ -373,7 +442,8 @@ export function mountExtras(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
         LIMIT 200`,
     ).all<{
       id: string; category: string; product_key: string; product: string; mode: string; reason: string; payload: string | null
-      status: string; admin_note: string | null; created_at: number; resolved_at: number | null
+      status: string; admin_note: string | null; in_progress_at: number | null; more_info_requested_at: number | null; notified_at: number | null
+      created_at: number; resolved_at: number | null
       username: string; avatar_url: string | null; resolved_by_username: string | null
     }>()
     return c.json({
@@ -399,13 +469,13 @@ export function mountExtras(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
     const adminNote = typeof body?.admin_note === 'string' && body.admin_note.trim() ? body.admin_note.trim().slice(0, 500) : null
     const notifyUser = body?.notify_user === true || (body?.notify_user !== false && Boolean(adminNote))
     const row = await c.env.DB.prepare(
-      "SELECT id, user_id, product_key, ref_hash, payload FROM tickets WHERE id = ? AND kind = 'appeal' AND category <> 'relay_break' AND status = 'open'",
+      "SELECT id, category, user_id, product_key, ref_hash, payload FROM tickets WHERE id = ? AND kind = 'appeal' AND category <> 'relay_break' AND status = 'open'",
     )
       .bind(id)
-      .first<{ id: string; user_id: number; product_key: string; ref_hash: string; payload: string | null }>()
+      .first<{ id: string; category: string; user_id: number; product_key: string; ref_hash: string; payload: string | null }>()
     if (!row) return fail(c, 404, 'not_found', '没有这条待处理的申诉')
     const pl = parseAppealPayload(row.payload)
-    const appeal = { id: row.id, user_id: row.user_id, product_key: row.product_key, code: pl.code, code_hash: row.ref_hash, uses: pl.uses, note: pl.note, expires_at: pl.expires_at }
+    const appeal = { id: row.id, category: row.category, user_id: row.user_id, product_key: row.product_key, code: pl.code, code_hash: row.ref_hash, uses: pl.uses, note: pl.note, expires_at: pl.expires_at }
 
     const t = now()
     if (appeal.expires_at !== null && appeal.expires_at <= t) {
@@ -421,8 +491,15 @@ export function mountExtras(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
     if (!claimed.meta.changes) return fail(c, 409, 'already_resolved', '这条申诉已被处理过')
 
     const newCodeId = crypto.randomUUID()
-    // 清理旧的同码占用（已领记录在 claims 表中独立保存 code，不受影响），再重新放回号池
+    // 清理旧的同码占用（已领记录在 claims 表中独立保存 code，不受影响）；若原码因下架被判假码扣分，一并恢复信用分
     await c.env.DB.batch([
+      c.env.DB.prepare(
+        "UPDATE reports SET status = 'dismissed', resolution = 'appeal_approved' WHERE status = 'confirmed' AND sharer_id = ? AND code_id IN (SELECT id FROM codes WHERE product_key = ? AND code_hash = ? AND sharer_id = ?)",
+      ).bind(appeal.user_id, appeal.product_key, appeal.code_hash, appeal.user_id),
+      c.env.DB.prepare(
+        "UPDATE codes SET invalid_at = NULL WHERE product_key = ? AND code_hash = ? AND sharer_id = ? AND invalid_at IS NOT NULL",
+      ).bind(appeal.product_key, appeal.code_hash, appeal.user_id),
+      c.env.DB.prepare('UPDATE users SET xt_at = NULL WHERE id = ?').bind(appeal.user_id),
       c.env.DB.prepare(
         "UPDATE codes SET status = 'withdrawn', code = NULL WHERE product_key = ? AND code = ? AND status <> 'withdrawn'",
       ).bind(appeal.product_key, appeal.code),
@@ -441,21 +518,22 @@ export function mountExtras(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
         appeal.expires_at,
       ),
     ])
+    const label = appeal.category === 'takedown_appeal' ? '下架重新上诉' : '二次分享申诉'
     if (notifyUser) {
-      const msg = `【二次分享申诉结果：已通过】\n你的邀请码已获准重新进入号池。${adminNote ? `\n管理员说明：${adminNote}` : ''}`
+      const msg = `【${label}结果：已通过】\n你的邀请码已获准重新进入号池${appeal.category === 'takedown_appeal' ? '，相关信用分扣分已同步恢复' : ''}。${adminNote ? `\n管理员说明：${adminNote}` : ''}`
       await c.env.DB.prepare(
         'INSERT INTO user_messages (id, sender_id, recipient_id, content, created_at) VALUES (?, ?, ?, ?, ?)',
       )
         .bind(crypto.randomUUID(), c.get('user')!.id, appeal.user_id, msg.slice(0, 1000), t)
         .run()
-      dispatchUserNotify(c.env.DB, appeal.user_id, '二次分享申诉已通过', msg, waitUntilOf(c))
+      dispatchUserNotify(c.env.DB, appeal.user_id, `${label}已通过`, msg, waitUntilOf(c))
     }
     let linuxdoDm: LinuxdoDmResult | undefined
     if (notifyUser && body?.send_linuxdo_dm !== false) {
       const target = await c.env.DB.prepare('SELECT username FROM users WHERE id = ?').bind(appeal.user_id).first<{ username: string }>()
       if (target) {
-        const msg = `【二次分享申诉结果：已通过】\n你的邀请码已获准重新进入号池。${adminNote ? `\n管理员说明：${adminNote}` : ''}`
-        linuxdoDm = await sendLinuxdoForumDm(c.env, { userId: appeal.user_id, username: target.username }, '二次分享申诉结果：已通过', msg, '二次分享申诉')
+        const msg = `【${label}结果：已通过】\n你的邀请码已获准重新进入号池${appeal.category === 'takedown_appeal' ? '，相关信用分扣分已同步恢复' : ''}。${adminNote ? `\n管理员说明：${adminNote}` : ''}`
+        linuxdoDm = await sendLinuxdoForumDm(c.env, { userId: appeal.user_id, username: target.username }, `${label}结果：已通过`, msg, label)
       }
     }
     return c.json({ ok: true, code_id: newCodeId, linuxdo_dm: linuxdoDm })
@@ -478,7 +556,7 @@ export function mountExtras(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
       .bind(adminNote, t, c.get('user')!.id, id)
       .run()
     if (!r.meta.changes) return fail(c, 404, 'not_found', '没有这条待处理的申诉')
-    const label = appeal.category === 'relay_break' ? '断链退款申诉' : '二次分享申诉'
+    const label = appeal.category === 'relay_break' ? '断链退款申诉' : appeal.category === 'takedown_appeal' ? '下架重新上诉' : '二次分享申诉'
     if (notifyUser) {
       const msg = `【${label}结果：已驳回】${adminNote ? `\n管理员说明：${adminNote}` : `\n你的${label}未通过审核。`}`
       await c.env.DB.prepare(
@@ -542,9 +620,197 @@ export function mountExtras(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
     })
   })
 
+  admin.get('/users/:username/full', async (c) => {
+    const username = c.req.param('username').trim()
+    if (!username) return fail(c, 400, 'bad_username', '缺少用户名')
+    const u = await c.env.DB.prepare(
+      `SELECT id, linuxdo_id, username, name, avatar_url, trust_level, created_at, last_login_at, xt_score, xt_adjust, xt_note
+         FROM users
+        WHERE LOWER(username) = LOWER(?)
+        LIMIT 1`,
+    )
+      .bind(username)
+      .first<{
+        id: number
+        linuxdo_id: number
+        username: string
+        name: string | null
+        avatar_url: string | null
+        trust_level: number
+        created_at: number
+        last_login_at: number
+        xt_score: number | null
+        xt_adjust: number | null
+        xt_note: string | null
+      }>()
+    if (!u) return fail(c, 404, 'not_found', '没有找到这个用户')
+
+    const adminNames = (c.env.ADMIN_USERNAMES ?? '')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean)
+    const isAdmin = u.linuxdo_id >= 0 && adminNames.includes(u.username.toLowerCase())
+    const origin = new URL(c.req.url).origin
+    const ldcBase = c.env.LDC_BASE
+
+    const [trust, deposits, stakes, payouts, codes, claims, reports, appeals, tips, paidOrders] = await Promise.all([
+      computeTrust(c.env.DB, u.id).catch(() => null),
+      c.env.DB.prepare(
+        `SELECT d.id, d.product_key, p.name AS product, d.amount_cents, d.status, d.trade_no, d.claim_id,
+                d.queued, d.relay_code_id IS NOT NULL AS relayed, d.refund_due_at, d.error, d.attempts,
+                d.created_at, d.paid_at, d.refunded_at, d.closed_at
+           FROM relay_deposits d
+           JOIN products p ON p.key = d.product_key
+          WHERE d.user_id = ? AND d.status <> 'pending'
+          ORDER BY d.created_at DESC
+          LIMIT 50`,
+      )
+        .bind(u.id)
+        .all(),
+      c.env.DB.prepare(
+        `SELECT id, amount_cents, status, trade_no, release_at, error, created_at, paid_at, refunded_at, closed_at
+           FROM trust_stakes
+          WHERE user_id = ? AND status <> 'pending'
+          ORDER BY created_at DESC
+          LIMIT 50`,
+      )
+        .bind(u.id)
+        .all(),
+      c.env.DB.prepare(
+        `SELECT y.id, y.kind, y.code_id, p.name AS product, y.amount_cents, y.status, y.due_at, y.trade_no,
+                y.error, y.attempts, y.created_at, y.sent_at
+           FROM payouts y
+           JOIN products p ON p.key = y.product_key
+          WHERE y.sharer_id = ?
+          ORDER BY y.created_at DESC
+          LIMIT 50`,
+      )
+        .bind(u.id)
+        .all(),
+      c.env.DB.prepare(
+        `SELECT c.id, c.product_key, p.name AS product, p.mode, c.code, c.note, c.status, c.created_at,
+                c.expires_at, c.invalid_at, c.max_uses,
+                (SELECT COUNT(*) FROM claims x WHERE x.code_id = c.id) AS used
+           FROM codes c
+           JOIN products p ON p.key = c.product_key
+          WHERE c.sharer_id = ?
+          ORDER BY c.created_at DESC
+          LIMIT 50`,
+      )
+        .bind(u.id)
+        .all(),
+      c.env.DB.prepare(
+        `SELECT x.id, x.product_key, p.name AS product, x.code, su.username AS sharer_username,
+                x.claimed_at, x.thanked_at, x.void_at
+           FROM claims x
+           JOIN products p ON p.key = x.product_key
+           JOIN users su ON su.id = x.sharer_id
+          WHERE x.user_id = ?
+          ORDER BY x.claimed_at DESC
+          LIMIT 50`,
+      )
+        .bind(u.id)
+        .all(),
+      c.env.DB.prepare(
+        `SELECT r.id, r.code_id, r.claim_id, r.category, r.reason, r.status, r.resolution, r.self_return,
+                r.created_at, r.resolved_at, p.name AS product, x.code, c.status AS code_status,
+                ru.username AS reporter_username, su.username AS sharer_username
+           FROM reports r
+           JOIN products p ON p.key = r.product_key
+           JOIN claims x ON x.id = r.claim_id
+           JOIN codes c ON c.id = r.code_id
+           JOIN users ru ON ru.id = r.reporter_id
+           JOIN users su ON su.id = r.sharer_id
+          WHERE r.reporter_id = ?1 OR r.sharer_id = ?1
+          ORDER BY r.created_at DESC
+          LIMIT 50`,
+      )
+        .bind(u.id)
+        .all(),
+      c.env.DB.prepare(
+        `SELECT a.id, a.category, a.product_key, p.name AS product, a.content AS reason, a.status,
+                a.admin_note, a.created_at, a.resolved_at
+           FROM tickets a
+           LEFT JOIN products p ON p.key = a.product_key
+          WHERE a.user_id = ? AND a.kind = 'appeal'
+          ORDER BY a.created_at DESC
+          LIMIT 50`,
+      )
+        .bind(u.id)
+        .all(),
+      c.env.DB.prepare(
+        `SELECT t.id, t.target, t.amount_cents, t.status, t.error, t.attempts, t.created_at, t.paid_at,
+                t.forwarded_at, t.closed_at, fu.username AS from_username, tu.username AS to_username,
+                p.name AS product
+           FROM tips t
+           JOIN users fu ON fu.id = t.from_user_id
+           LEFT JOIN users tu ON tu.id = t.to_user_id
+           LEFT JOIN products p ON p.key = t.product_key
+          WHERE (t.from_user_id = ?1 OR t.to_user_id = ?1) AND t.status <> 'pending'
+          ORDER BY t.created_at DESC
+          LIMIT 50`,
+      )
+        .bind(u.id)
+        .all(),
+      c.env.DB.prepare(
+        `SELECT o.id, o.product_key, p.name AS product, o.price_cents, o.payment_info, o.buyer_note,
+                o.status, o.expires_at, o.paid_at, o.completed_at, o.created_at,
+                su.username AS sharer_username, bu.username AS buyer_username
+           FROM paid_orders o
+           JOIN products p ON p.key = o.product_key
+           JOIN users su ON su.id = o.sharer_id
+           JOIN users bu ON bu.id = o.buyer_id
+          WHERE o.buyer_id = ?1 OR o.sharer_id = ?1
+          ORDER BY o.created_at DESC
+          LIMIT 50`,
+      )
+        .bind(u.id)
+        .all<{ id: string; product_key: string; product: string; price_cents: number; payment_info: string }>(),
+    ])
+
+    return c.json({
+      user: {
+        id: u.id,
+        linuxdo_id: u.linuxdo_id,
+        username: u.username,
+        name: u.name,
+        avatar_url: u.avatar_url,
+        trust_level: u.trust_level,
+        created_at: u.created_at,
+        last_login_at: u.last_login_at,
+        is_admin: isAdmin,
+        xt_score: u.xt_score,
+        xt_adjust: u.xt_adjust ?? 0,
+        xt_note: u.xt_note,
+        linuxdo_url: `https://linux.do/u/${encodeURIComponent(u.username)}`,
+      },
+      trust: trust
+        ? { score: trust.score, level: trust.level, name: trust.name, breakdown: trust.breakdown }
+        : { score: u.xt_score ?? 60, level: 'standard', name: '标准' },
+      deposits: deposits.results,
+      stakes: stakes.results,
+      payouts: payouts.results,
+      codes: codes.results,
+      claims: claims.results,
+      reports: reports.results,
+      appeals: appeals.results,
+      tips: tips.results,
+      paid_orders: paidOrders.results.map((r) => sanitizePaidOrder(r, origin, ldcBase)),
+    })
+  })
+
   admin.post('/messages', async (c) => {
     const body = await c.req
-      .json<{ username?: unknown; content?: unknown; send_linuxdo_dm?: unknown; channels?: unknown; title?: unknown }>()
+      .json<{
+        username?: unknown
+        content?: unknown
+        send_linuxdo_dm?: unknown
+        channels?: unknown
+        title?: unknown
+        issue_type?: unknown
+        issue_id?: unknown
+        issue_action?: unknown
+      }>()
       .catch(() => null)
     const username = typeof body?.username === 'string' ? body.username.trim() : ''
     const content = typeof body?.content === 'string' ? body.content.trim() : ''
@@ -563,6 +829,7 @@ export function mountExtras(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
           : 'both'
     const title =
       typeof body?.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 120) : '邀请码交换 · 管理员私信'
+    const t = now()
 
     let id: string | null = null
     if (channels === 'both' || channels === 'site') {
@@ -571,7 +838,7 @@ export function mountExtras(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
         `INSERT INTO user_messages (id, sender_id, recipient_id, content, created_at)
          VALUES (?, ?, ?, ?, ?)`,
       )
-        .bind(id, c.get('user')!.id, recipient.id, content, now())
+        .bind(id, c.get('user')!.id, recipient.id, content, t)
         .run()
       dispatchUserNotify(c.env.DB, recipient.id, title, content, waitUntilOf(c))
     }
@@ -587,6 +854,29 @@ export function mountExtras(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
       )
       if (channels === 'linuxdo' && !linuxdoDm.sent) {
         return fail(c, 400, 'linuxdo_dm_failed', linuxdoDm.reason ?? 'LinuxDO 论坛私信发送失败')
+      }
+    }
+
+    // 若从问题处理中发起「要求提交更多信息」或「通知」，自动将该条记录流转至「处理中」并记录时间戳
+    const issueType = body?.issue_type
+    const issueId = typeof body?.issue_id === 'string' ? body.issue_id.trim() : ''
+    const issueAction = body?.issue_action === 'more_info' ? 'more_info' : body?.issue_action === 'notify' ? 'notify' : null
+    if (issueId && issueAction) {
+      const col = issueAction === 'more_info' ? 'more_info_requested_at' : 'notified_at'
+      if (issueType === 'report') {
+        await c.env.DB.prepare(
+          `UPDATE reports SET in_progress_at = COALESCE(in_progress_at, ?1), ${col} = ?1 WHERE id = ?2 AND status = 'open'`,
+        )
+          .bind(t, issueId)
+          .run()
+          .catch(() => {})
+      } else if (issueType === 'appeal' || issueType === 'feedback') {
+        await c.env.DB.prepare(
+          `UPDATE tickets SET in_progress_at = COALESCE(in_progress_at, ?1), ${col} = ?1 WHERE id = ?2 AND status = 'open'`,
+        )
+          .bind(t, issueId)
+          .run()
+          .catch(() => {})
       }
     }
     return c.json({ id, username: recipient.username, channels, linuxdo_dm: linuxdoDm })
@@ -743,10 +1033,20 @@ export function mountExtras(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
   })
 
   admin.get('/feedback', async (c) => {
-    const status = c.req.query('status') === 'all' ? 'all' : 'open'
-    const where = status === 'open' ? "WHERE f.kind = 'feedback' AND f.status = 'open'" : "WHERE f.kind = 'feedback'"
+    const rawStatus = c.req.query('status') ?? 'open'
+    const stage = c.req.query('stage') ?? ''
+    const where =
+      rawStatus === 'all'
+        ? "WHERE f.kind = 'feedback'"
+        : rawStatus === 'in_progress'
+          ? "WHERE f.kind = 'feedback' AND f.status = 'open' AND f.in_progress_at IS NOT NULL"
+          : stage === 'waiting'
+            ? "WHERE f.kind = 'feedback' AND f.status = 'open' AND f.in_progress_at IS NULL"
+            : "WHERE f.kind = 'feedback' AND f.status = 'open'"
     const { results } = await c.env.DB.prepare(
-      `SELECT f.id, f.category, f.content, f.status, f.admin_note, f.created_at, f.resolved_at,
+      `SELECT f.id, f.category, f.content, f.status, f.admin_note,
+              f.in_progress_at, f.more_info_requested_at, f.notified_at,
+              f.created_at, f.resolved_at,
               u.username, u.avatar_url,
               rb.username AS resolved_by_username
          FROM tickets f
@@ -1310,6 +1610,7 @@ export function mountExtras(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
       .first()
     if (claimed) return fail(c, 409, 'already_claimed', `你已经领过 ${product.name} 的邀请码了`)
 
+    const origin = new URL(c.req.url).origin
     const existingOrder = await c.env.DB.prepare(
       `SELECT o.*, p.name AS product, u.username AS sharer_username, u.avatar_url AS sharer_avatar
          FROM paid_orders o JOIN products p ON p.key = o.product_key JOIN users u ON u.id = o.sharer_id
@@ -1317,8 +1618,8 @@ export function mountExtras(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
         ORDER BY o.created_at DESC LIMIT 1`,
     )
       .bind(user.id, key)
-      .first()
-    if (existingOrder) return c.json({ order: existingOrder, reused: true })
+      .first<{ id: string; product_key: string; product: string; price_cents: number; payment_info: string }>()
+    if (existingOrder) return c.json({ order: sanitizePaidOrder(existingOrder, origin, c.env.LDC_BASE), reused: true })
 
     const orderId = crypto.randomUUID()
     const expiresAt = t + PAID_ORDER_TTL_MS
@@ -1354,8 +1655,8 @@ export function mountExtras(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
         WHERE o.id = ?`,
     )
       .bind(orderId)
-      .first()
-    return c.json({ order, reused: false }, 201)
+      .first<{ id: string; product_key: string; product: string; price_cents: number; payment_info: string }>()
+    return c.json({ order: order ? sanitizePaidOrder(order, origin, c.env.LDC_BASE) : null, reused: false }, 201)
   })
 
   app.get('/my/paid-orders', async (c) => {
@@ -1395,7 +1696,11 @@ export function mountExtras(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
         .bind(user.id, t)
         .all(),
     ])
-    return c.json({ as_buyer: asBuyer.results, as_sharer: asSharer.results })
+    const origin = new URL(c.req.url).origin
+    return c.json({
+      as_buyer: asBuyer.results.map((r) => sanitizePaidOrder(r as { id: string; product_key: string; product: string; price_cents: number; payment_info: string }, origin, c.env.LDC_BASE)),
+      as_sharer: asSharer.results.map((r) => sanitizePaidOrder(r as { id: string; product_key: string; product: string; price_cents: number; payment_info: string }, origin, c.env.LDC_BASE)),
+    })
   })
 
   app.post('/paid-orders/:id/mark-paid', async (c) => {

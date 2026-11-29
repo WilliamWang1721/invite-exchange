@@ -16,6 +16,9 @@ export type ReshareAppeal = {
   reason: string
   status: 'pending' | 'approved' | 'rejected'
   admin_note: string | null
+  in_progress_at?: number | null
+  more_info_requested_at?: number | null
+  notified_at?: number | null
   created_at: number
   resolved_at: number | null
   username?: string
@@ -57,6 +60,9 @@ export type SiteFeedback = {
   content: string
   status: 'open' | 'resolved' | 'unresolved'
   admin_note: string | null
+  in_progress_at?: number | null
+  more_info_requested_at?: number | null
+  notified_at?: number | null
   created_at: number
   resolved_at: number | null
   username: string
@@ -135,6 +141,8 @@ export type PaidOrder = {
   code_id?: string
   price_cents: number
   payment_info: string
+  ldc_client_id?: string | null
+  pay_url?: string | null
   buyer_note?: string | null
   status: 'pending_payment' | 'buyer_paid' | 'completed' | 'canceled' | 'disputed'
   expires_at: number
@@ -146,6 +154,142 @@ export type PaidOrder = {
   buyer_username?: string
   buyer_avatar?: string | null
   code?: string | null
+}
+
+export type AdminUserFull = {
+  user: {
+    id: number
+    linuxdo_id: number
+    username: string
+    name: string | null
+    avatar_url: string | null
+    trust_level: number
+    created_at: number
+    last_login_at: number
+    is_admin: boolean
+    xt_score: number | null
+    xt_adjust: number
+    xt_note: string | null
+    linuxdo_url: string
+  }
+  trust: {
+    score: number
+    level: string | number
+    name: string
+    breakdown?: Record<string, number>
+  }
+  deposits: {
+    id: string
+    product_key: string
+    product: string
+    amount_cents: number
+    status: string
+    trade_no: string | null
+    claim_id: string | null
+    queued: number
+    relayed: number
+    refund_due_at: number | null
+    error: string | null
+    attempts: number
+    created_at: number
+    paid_at: number | null
+    refunded_at: number | null
+    closed_at: number | null
+  }[]
+  stakes: {
+    id: string
+    amount_cents: number
+    status: string
+    trade_no: string | null
+    release_at: number | null
+    error: string | null
+    created_at: number
+    paid_at: number | null
+    refunded_at: number | null
+    closed_at: number | null
+  }[]
+  payouts: {
+    id: string
+    kind: string
+    code_id: string
+    product: string
+    amount_cents: number
+    status: string
+    due_at: number
+    trade_no: string | null
+    error: string | null
+    attempts: number
+    created_at: number
+    sent_at: number | null
+  }[]
+  codes: {
+    id: string
+    product_key: string
+    product: string
+    mode: string
+    code: string | null
+    note: string | null
+    status: string
+    created_at: number
+    expires_at: number | null
+    invalid_at: number | null
+    max_uses: number
+    used: number
+  }[]
+  claims: {
+    id: string
+    product_key: string
+    product: string
+    code: string
+    sharer_username: string
+    claimed_at: number
+    thanked_at: number | null
+    void_at: number | null
+  }[]
+  reports: {
+    id: string
+    code_id: string
+    claim_id: string
+    category: string | null
+    reason: string | null
+    status: string
+    resolution: string | null
+    self_return: number
+    created_at: number
+    resolved_at: number | null
+    product: string
+    code: string
+    code_status: string
+    reporter_username: string
+    sharer_username: string
+  }[]
+  appeals: {
+    id: string
+    category: string
+    product_key: string | null
+    product: string | null
+    reason: string
+    status: string
+    admin_note: string | null
+    created_at: number
+    resolved_at: number | null
+  }[]
+  tips: {
+    id: string
+    target: string
+    amount_cents: number
+    status: string
+    error: string | null
+    attempts: number
+    created_at: number
+    paid_at: number | null
+    forwarded_at: number | null
+    closed_at: number | null
+    from_username: string
+    to_username: string | null
+    product: string | null
+  }[]
+  paid_orders: PaidOrder[]
 }
 
 export type ExchangeAnalytics = {
@@ -179,6 +323,8 @@ export const extrasApi = {
     uses?: number
     note?: string
     expires_at?: number
+    activated_at?: number
+    category?: 'appeal' | 'takedown_appeal'
   }) => post<{ id: string }>('/appeals', body),
   myAppeals: () => request<{ appeals: ReshareAppeal[] }>('/my/appeals'),
 
@@ -217,8 +363,8 @@ export const extrasApi = {
   markChangelogViewed: (id: string) => post<{ ok: true }>(`/changelogs/${encodeURIComponent(id)}/view`),
 
   admin: {
-    appeals: (status: 'pending' | 'all' = 'pending') =>
-      request<{ appeals: ReshareAppeal[] }>(`/admin/appeals?status=${status}`),
+    appeals: (status: 'pending' | 'in_progress' | 'all' = 'pending', stage?: 'waiting') =>
+      request<{ appeals: ReshareAppeal[] }>(`/admin/appeals?status=${status}${stage ? `&stage=${stage}` : ''}`),
     approveAppeal: (id: string, admin_note?: string, notify_user = true, send_linuxdo_dm = true) =>
       post<{ ok: true; code_id: string; linuxdo_dm?: LinuxdoDmResult }>(`/admin/appeals/${id}/approve`, { admin_note, notify_user, send_linuxdo_dm }),
     refundTerminateRelayAppeal: (id: string, admin_note?: string, notify_user = true) =>
@@ -226,16 +372,30 @@ export const extrasApi = {
     rejectAppeal: (id: string, admin_note?: string, notify_user = true, send_linuxdo_dm = true) =>
       post<{ ok: true; linuxdo_dm?: LinuxdoDmResult }>(`/admin/appeals/${id}/reject`, { admin_note, notify_user, send_linuxdo_dm }),
 
-    sendMessage: (username: string, content: string, send_linuxdo_dm = true, channels?: 'both' | 'site' | 'linuxdo', title?: string) =>
-      post<{ id: string | null; username: string; channels?: string; linuxdo_dm?: LinuxdoDmResult }>('/admin/messages', { username, content, send_linuxdo_dm, channels, title }),
+    sendMessage: (
+      username: string,
+      content: string,
+      send_linuxdo_dm = true,
+      channels?: 'both' | 'site' | 'linuxdo',
+      title?: string,
+      issue?: { issue_type: 'report' | 'appeal' | 'feedback'; issue_id: string; issue_action: 'more_info' | 'notify' },
+    ) =>
+      post<{ id: string | null; username: string; channels?: string; linuxdo_dm?: LinuxdoDmResult }>('/admin/messages', {
+        username,
+        content,
+        send_linuxdo_dm,
+        channels,
+        title,
+        ...(issue ?? {}),
+      }),
     messages: (onlyReplies = true, status: 'open' | 'all' = 'open') =>
       request<{ messages: DirectMessage[] }>(
         `/admin/messages?only_replies=${onlyReplies ? '1' : '0'}&status=${status}`,
       ),
     handleMessageReply: (id: string, reply_content?: string, send_linuxdo_dm = true) => post<{ ok: true; linuxdo_dm?: LinuxdoDmResult }>(`/admin/messages/${id}/handle`, { reply_content, send_linuxdo_dm }),
 
-    feedback: (status: 'open' | 'all' = 'open') =>
-      request<{ feedback: SiteFeedback[] }>(`/admin/feedback?status=${status}`),
+    feedback: (status: 'open' | 'in_progress' | 'all' = 'open', stage?: 'waiting') =>
+      request<{ feedback: SiteFeedback[] }>(`/admin/feedback?status=${status}${stage ? `&stage=${stage}` : ''}`),
     resolveFeedback: (id: string, body: { status?: 'resolved' | 'unresolved'; admin_note?: string; notify_user?: boolean; send_linuxdo_dm?: boolean }) =>
       post<{ ok: true; status: 'resolved' | 'unresolved'; notified: boolean; linuxdo_dm?: LinuxdoDmResult }>(`/admin/feedback/${id}/resolve`, body),
 
@@ -257,6 +417,7 @@ export const extrasApi = {
     replyPresets: () => request<{ presets: string[] }>('/admin/reply-presets'),
     saveReplyPresets: (presets: string[]) =>
       request<{ presets: string[] }>('/admin/reply-presets', { method: 'PUT', body: JSON.stringify({ presets }) }),
+    userFull: (username: string) => request<AdminUserFull>(`/admin/users/${encodeURIComponent(username)}/full`),
     auditLogs: () => request<{ logs: AdminAuditLog[] }>('/admin/audit-logs'),
     exchangeAnalytics: (params: { days?: number; product_key?: string; tz_offset?: number } = {}) => {
       const q = new URLSearchParams()

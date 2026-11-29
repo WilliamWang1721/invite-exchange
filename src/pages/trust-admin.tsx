@@ -339,7 +339,7 @@ function UserDialog({ user, onClose, onSaved }: { user: AdminTrustUser; onClose:
 
 function StakesCard({ version }: { version: number }) {
   const [status, setStatus] = useState<'all' | StakeStatus>('all')
-  const [confirm, setConfirm] = useState<{ s: AdminStake; kind: 'refund' | 'forfeit' } | null>(null)
+  const [confirm, setConfirm] = useState<{ s: AdminStake; kind: 'refund' | 'forfeit' | 'close' } | null>(null)
 
   const list = usePaged<AdminStake>(
     (page) => trustApi.admin.stakes(status, page).then((r) => ({ items: r.stakes, has_more: r.has_more })),
@@ -363,8 +363,9 @@ function StakesCard({ version }: { version: number }) {
     if (!confirm) return
     try {
       if (confirm.kind === 'refund') await trustApi.admin.refundStake(confirm.s.id)
+      else if (confirm.kind === 'close') await trustApi.admin.closeStake(confirm.s.id)
       else await trustApi.admin.forfeitStake(confirm.s.id)
-      toast(confirm.kind === 'refund' ? '已退回' : '已没收')
+      toast(confirm.kind === 'refund' ? '已退回' : confirm.kind === 'close' ? '已关闭此订单，系统不再尝试' : '已没收')
       setConfirm(null)
       load()
     } catch (e) {
@@ -421,7 +422,9 @@ function StakesCard({ version }: { version: number }) {
                   </TableCell>
                   <TableCell>{ldc(s.amount_cents)} LDC</TableCell>
                   <TableCell>
-                    <Badge variant={s.status === 'refund_failed' ? 'destructive' : 'secondary'}>{STAKE_STATUS[s.status]}</Badge>
+                    <Badge variant={s.closed_at ? 'secondary' : s.status === 'refund_failed' ? 'destructive' : 'secondary'}>
+                      {s.closed_at ? '已关闭（不再尝试）' : STAKE_STATUS[s.status]}
+                    </Badge>
                     {s.error ? <div className="mt-1 max-w-56 whitespace-normal text-xs text-muted-foreground">{s.error}</div> : null}
                   </TableCell>
                   <TableCell className="text-muted-foreground">
@@ -434,14 +437,27 @@ function StakesCard({ version }: { version: number }) {
                         : '—'}
                   </TableCell>
                   <TableCell className="text-right">
-                    {s.status === 'paid' || s.status === 'refund_failed' ? (
+                    {!s.closed_at && (s.status === 'paid' || s.status === 'refund_failed' || s.status === 'refunding') ? (
                       <div className="flex justify-end gap-2">
-                        <Button size="sm" variant="outline" onClick={() => setConfirm({ s, kind: 'refund' })}>
-                          退回
-                        </Button>
-                        <Button size="sm" variant="outline" onClick={() => setConfirm({ s, kind: 'forfeit' })}>
-                          没收
-                        </Button>
+                        {s.status === 'paid' || s.status === 'refund_failed' ? (
+                          <>
+                            <Button size="sm" variant="outline" onClick={() => setConfirm({ s, kind: 'refund' })}>
+                              退回
+                            </Button>
+                            <Button size="sm" variant="outline" onClick={() => setConfirm({ s, kind: 'forfeit' })}>
+                              没收
+                            </Button>
+                          </>
+                        ) : null}
+                        {s.status === 'refund_failed' || s.status === 'refunding' ? (
+                          <Button
+                            size="sm"
+                            variant={s.error && /(不存在|已完成)/.test(s.error) ? 'destructive' : 'ghost'}
+                            onClick={() => setConfirm({ s, kind: 'close' })}
+                          >
+                            关闭此订单
+                          </Button>
+                        ) : null}
                       </div>
                     ) : null}
                   </TableCell>
@@ -456,17 +472,19 @@ function StakesCard({ version }: { version: number }) {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
-              {confirm?.kind === 'refund' ? '退回' : '没收'} {confirm?.s.username} 的 {ldc(confirm?.s.amount_cents)} LDC？
+              {confirm?.kind === 'refund' ? '退回' : confirm?.kind === 'close' ? '关闭此订单：' : '没收'} {confirm?.s.username} 的 {ldc(confirm?.s.amount_cents)} LDC？
             </DialogTitle>
             <DialogDescription>
               {confirm?.kind === 'refund'
                 ? '会通过 LINUX DO Credit 原路退给用户，退了就收不回。'
-                : '押金不再退给用户，信用押金加分也随之取消。这一步不能撤销。'}
+                : confirm?.kind === 'close'
+                  ? '关闭后系统将不再尝试向 LDC 发起退款或重试，适用于 LDC 已提示“订单不存在或者已完成”的场景。'
+                  : '押金不再退给用户，信用押金加分也随之取消。这一步不能撤销。'}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant={confirm?.kind === 'forfeit' ? 'destructive' : 'default'} onClick={act}>
-              {confirm?.kind === 'refund' ? '确认退回' : '确认没收'}
+            <Button variant={confirm?.kind === 'forfeit' || confirm?.kind === 'close' ? 'destructive' : 'default'} onClick={act}>
+              {confirm?.kind === 'refund' ? '确认退回' : confirm?.kind === 'close' ? '确认关闭此订单' : '确认没收'}
             </Button>
           </DialogFooter>
         </DialogContent>
