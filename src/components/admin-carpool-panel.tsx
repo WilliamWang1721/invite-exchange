@@ -241,6 +241,8 @@ function CarpoolProductEditorDialog({
   const [category, setCategory] = useState('AI')
   const [driverFee, setDriverFee] = useState('0')
   const [riderFee, setRiderFee] = useState('0')
+  const [platformPenalty, setPlatformPenalty] = useState('5')
+  const [lowCreditBond, setLowCreditBond] = useState('20')
   const [minTrustPick, setMinTrustPick] = useState('60')
   const [defaultCurrency, setDefaultCurrency] = useState('LDC')
   const [standardAgreement, setStandardAgreement] = useState(DEFAULT_AGREEMENT)
@@ -256,6 +258,8 @@ function CarpoolProductEditorDialog({
       setCategory('AI')
       setDriverFee('0')
       setRiderFee('0')
+      setPlatformPenalty('5')
+      setLowCreditBond('20')
       setMinTrustPick('60')
       setDefaultCurrency('LDC')
       setStandardAgreement(DEFAULT_AGREEMENT)
@@ -267,6 +271,8 @@ function CarpoolProductEditorDialog({
       setCategory(target.category || 'AI')
       setDriverFee(ldc(target.driver_fee_cents))
       setRiderFee(ldc(target.rider_fee_cents))
+      setPlatformPenalty(ldc(target.platform_penalty_cents ?? 500))
+      setLowCreditBond(ldc(target.low_credit_bond_cents ?? 2000))
       setMinTrustPick(String(target.min_trust_pick ?? 60))
       setDefaultCurrency(target.default_currency || 'LDC')
       setStandardAgreement(target.standard_agreement || DEFAULT_AGREEMENT)
@@ -300,6 +306,8 @@ function CarpoolProductEditorDialog({
         category: category.trim() || 'AI',
         driver_fee_cents: parseLdc(driverFee) ?? 0,
         rider_fee_cents: parseLdc(riderFee) ?? 0,
+        platform_penalty_cents: parseLdc(platformPenalty) ?? 500,
+        low_credit_bond_cents: parseLdc(lowCreditBond) ?? 2000,
         min_trust_pick: Number(minTrustPick) || 60,
         default_currency: defaultCurrency,
         standard_agreement: standardAgreement.trim() || DEFAULT_AGREEMENT,
@@ -370,6 +378,17 @@ function CarpoolProductEditorDialog({
                 <option value="CNY">CNY</option>
                 <option value="USD">USD</option>
               </select>
+            </div>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="flex flex-col gap-1.5">
+              <Label>成员退车平台违约金（LDC）</Label>
+              <Input value={platformPenalty} onChange={(e) => setPlatformPenalty(e.target.value)} placeholder="5" />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label>C/D 级低信用车主保证金（LDC）</Label>
+              <Input value={lowCreditBond} onChange={(e) => setLowCreditBond(e.target.value)} placeholder="20" />
             </div>
           </div>
 

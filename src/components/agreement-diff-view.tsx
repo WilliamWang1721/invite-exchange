@@ -135,9 +135,15 @@ export function computeLocalDiff(standardText: string, editedText: string): {
 
 const EVENT_LABELS: Record<ChainBlock['event_type'], string> = {
   ride_created: '发起拼车 · 初始协议上链',
-  agreement_amended: '车主修订协议 · Diff 上链',
+  agreement_amended: '车主修订协议 · Diff 上链（触发重签锁）',
   member_joined: '成员签署同意协议上车',
+  member_reconsented: '成员重新同意新版协议 Diff',
+  member_left: '成员支付双重违约金退车',
+  member_kicked: '车主移出未付款占位成员',
+  ride_cancelled: '车主取消未发车车次',
   ride_departed: '车满发车 · 周期与协议封链存证',
+  ride_delivered: '车主标记已发放拼车权益',
+  ride_completed: '拼车周期履约完结',
 }
 
 export function ChainProofCard({

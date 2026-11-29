@@ -18,6 +18,7 @@ import { dispatchUserNotify, mountExtras, pruneColdData } from './extras'
 import { drainDeferredJobs } from './defer-queue'
 import { mountCluster, refreshClusterHealth } from './cluster'
 import { mountCarpool } from './carpool'
+import { handleCarpoolLdcNotify, mountCarpoolV2, runCarpoolExpiryReminders } from './carpool-v2'
 import { mountFaq } from './faq'
 import { mountAdminStats, refreshAdminOverviewDaily } from './admin-stats'
 import { applyFormatPrefix, checkAgainstFormat, formatFromPattern, formatHint, looksLikeUrl, parseFormat, storedFormat } from './code-format'
@@ -2103,6 +2104,7 @@ app.on(['GET', 'POST'], '/ldc/notify', async (c) => {
   if ((q.out_trade_no ?? '').startsWith('tip-')) return handleTipNotify(c, q, waitUntilOf(c))
   // 信用押金（stk- 开头）走 Exchange Trust 自己的处理
   if ((q.out_trade_no ?? '').startsWith('stk-')) return handleStakeNotify(c, q)
+  if ((q.out_trade_no ?? '').startsWith('cp-')) return handleCarpoolLdcNotify(c, q)
   const d = await c.env.DB.prepare('SELECT * FROM relay_deposits WHERE id = ?')
     .bind(q.out_trade_no ?? '')
     .first<DepositRow>()
@@ -4709,6 +4711,7 @@ mountSearch(app, admin)
 mountExtras(app, admin)
 mountCluster(app, admin)
 mountCarpool(app, admin)
+mountCarpoolV2(app, admin)
 mountFaq(app, admin)
 mountAdminStats(admin)
 // 个人 API 令牌和 /api/v1 文档（worker/api-tokens.ts）
@@ -4737,6 +4740,7 @@ export default {
       await pruneTokenLogs(env.DB)
       await pruneColdData(env.DB)
       await refreshAdminOverviewDaily(env.DB)
+      await runCarpoolExpiryReminders(env)
     }
     await backfillCodeHashes(env, 500)
     await destroyExpiredCodes(env)

@@ -36,6 +36,8 @@ export type CarpoolProduct = {
   param_schema: CarpoolParamField[]
   min_trust_pick: number
   default_currency: string
+  platform_penalty_cents?: number
+  low_credit_bond_cents?: number
   active: boolean
   open_rides?: number
   can_free_pick?: boolean
@@ -75,6 +77,14 @@ export type CarpoolRideSummary = {
   delivery_method: string
   departed_at: number | null
   departure_block_hash: string | null
+  agreement_version?: number
+  delivery_note?: string
+  delivered_at?: number | null
+  completed_at?: number | null
+  driver_bond_cents?: number
+  driver_bond_status?: string
+  platform_penalty_cents?: number
+  low_credit_bond_cents?: number
   created_at: number
   driver_credit: DriverCreditEvaluation
   is_participant?: boolean
@@ -96,6 +106,8 @@ export type CarpoolMember = {
   payment_ref: string | null
   payment_amount: string | null
   contact_note: string
+  needs_reconsent?: number
+  delivery_confirmed_at?: number | null
   joined_at: number
   username: string
   avatar_url: string | null
@@ -107,7 +119,7 @@ export type ChainBlock = {
   block_hash: string
   prev_hash: string
   timestamp: number
-  event_type: 'ride_created' | 'agreement_amended' | 'member_joined' | 'ride_departed'
+  event_type: 'ride_created' | 'agreement_amended' | 'member_joined' | 'member_reconsented' | 'member_left' | 'member_kicked' | 'ride_cancelled' | 'ride_departed' | 'ride_delivered' | 'ride_completed'
   ride_id: string
   product_id: string
   actor_id: number
@@ -124,6 +136,33 @@ export type ChainVerifyResult = {
   reason?: string
   scope?: 'ride' | 'global'
   blocks?: ChainBlock[]
+}
+
+export type CarpoolReview = {
+  id: string
+  ride_id: string
+  reviewer_id: number
+  target_user_id: number
+  role: 'rider_to_driver' | 'driver_to_rider'
+  rating: number
+  tags: string | string[]
+  comment: string
+  created_at: number
+  reviewer_username?: string
+  target_username?: string
+  ride_title?: string | null
+}
+
+export type UserCarpoolReviewSummary = {
+  username: string
+  total: number
+  avg_rating: number | null
+  positive_rate: number | null
+  as_driver_count: number
+  as_driver_avg: number | null
+  as_rider_count: number
+  as_rider_avg: number | null
+  reviews: (CarpoolReview & { tags: string[] })[]
 }
 
 export type CarpoolProductRequest = {
@@ -175,6 +214,10 @@ export const carpoolApi = {
       }
       driver_credit: DriverCreditEvaluation
       members: CarpoolMember[]
+      reviews: CarpoolReview[]
+      pending_reconsent_count: number
+      my_needs_reconsent: boolean
+      my_delivery_confirmed: boolean
       chain_blocks: ChainBlock[]
       chain_verified: ChainVerifyResult
       is_driver: boolean
@@ -265,6 +308,80 @@ export const carpoolApi = {
       requests: CarpoolProductRequest[]
     }>('/carpool/my'),
 
+  reconsent: (rideId: string) =>
+    request<{ ok: boolean; chain_block: ChainBlock }>(`/carpool/rides/${encodeURIComponent(rideId)}/reconsent`, {
+      method: 'POST',
+    }),
+
+  leaveRide: (
+    rideId: string,
+    body: { driver_penalty_cents: number; penalty_note?: string; agreed_penalty: boolean },
+  ) =>
+    request<{
+      ok?: boolean
+      payment_required?: boolean
+      pay_url?: string
+      order_id?: string
+      platform_penalty_cents?: number
+      message?: string
+      chain_block?: ChainBlock
+    }>(`/carpool/rides/${encodeURIComponent(rideId)}/leave`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  kickMember: (rideId: string, member_id: string, reason?: string) =>
+    request<{ ok: boolean; chain_block: ChainBlock }>(`/carpool/rides/${encodeURIComponent(rideId)}/kick`, {
+      method: 'POST',
+      body: JSON.stringify({ member_id, reason }),
+    }),
+
+  cancelRide: (rideId: string, reason?: string) =>
+    request<{ ok: boolean; chain_block: ChainBlock }>(`/carpool/rides/${encodeURIComponent(rideId)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+
+  deliverRide: (rideId: string, delivery_note: string) =>
+    request<{ ok: boolean; chain_block: ChainBlock }>(`/carpool/rides/${encodeURIComponent(rideId)}/deliver`, {
+      method: 'POST',
+      body: JSON.stringify({ delivery_note }),
+    }),
+
+  confirmDelivery: (rideId: string) =>
+    request<{ ok: boolean }>(`/carpool/rides/${encodeURIComponent(rideId)}/confirm-delivery`, {
+      method: 'POST',
+    }),
+
+  completeRide: (rideId: string) =>
+    request<{ ok: boolean; chain_block: ChainBlock }>(`/carpool/rides/${encodeURIComponent(rideId)}/complete`, {
+      method: 'POST',
+    }),
+
+  submitReview: (
+    rideId: string,
+    body: { target_user_id: number; rating: number; tags?: string[]; comment?: string },
+  ) =>
+    request<{ ok: boolean }>(`/carpool/rides/${encodeURIComponent(rideId)}/review`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  userReviews: (username: string) =>
+    request<UserCarpoolReviewSummary>(`/carpool/reviews/${encodeURIComponent(username)}`),
+
+  sendMessage: (rideId: string, body: { recipient_id?: number; content: string }) =>
+    request<{ ok: boolean }>(`/carpool/rides/${encodeURIComponent(rideId)}/message`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  createLdcOrder: (body: { ride_id: string; kind: 'driver_fee' | 'rider_fee' | 'driver_bond' }) =>
+    request<{ ok: boolean; order_id?: string; pay_url?: string; paid?: boolean; already_free?: boolean }>(
+      '/carpool/ldc-orders',
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+
   verifyChain: (rideId?: string) =>
     request<ChainVerifyResult>(`/carpool/chain/verify${rideId ? `?ride_id=${encodeURIComponent(rideId)}` : ''}`),
 
@@ -301,6 +418,8 @@ export const carpoolApi = {
       param_schema: CarpoolParamField[]
       min_trust_pick: number
       default_currency?: string
+      platform_penalty_cents?: number
+      low_credit_bond_cents?: number
     }) =>
       request<{ ok: boolean; id: string }>('/admin/carpool/products', {
         method: 'POST',
@@ -319,6 +438,8 @@ export const carpoolApi = {
         param_schema: CarpoolParamField[]
         min_trust_pick: number
         default_currency: string
+        platform_penalty_cents: number
+        low_credit_bond_cents: number
         active: boolean
       }>,
     ) =>

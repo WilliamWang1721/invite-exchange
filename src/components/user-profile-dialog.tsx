@@ -20,6 +20,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { api, ApiError, DEPOSIT_STATUS, ldc, PAYOUT_STATUS, timeAgo, type DepositStatus, type PayoutStatus } from '@/lib/api'
 import { communityApi } from '@/lib/community-api'
 import { extrasApi, type AdminUserFull, type PublicUserProfile } from '@/lib/extras-api'
+import { carpoolApi, type UserCarpoolReviewSummary } from '@/lib/carpool-api'
 import { STAKE_STATUS, trustApi, type StakeStatus } from '@/lib/trust-api'
 
 const EVENT_NAME = 'ie:open-user-profile'
@@ -74,6 +75,7 @@ type AdminSection = 'overview' | 'deposits' | 'rewards' | 'codes' | 'issues'
 export function UserProfileDialog({ isAdmin }: { isAdmin: boolean }) {
   const [username, setUsername] = useState<string | null>(null)
   const [profile, setProfile] = useState<PublicUserProfile | null>(null)
+  const [carpoolRev, setCarpoolRev] = useState<UserCarpoolReviewSummary | null>(null)
   const [full, setFull] = useState<AdminUserFull | null>(null)
   const [loading, setLoading] = useState(false)
   const [section, setSection] = useState<AdminSection>('overview')
@@ -101,6 +103,7 @@ export function UserProfileDialog({ isAdmin }: { isAdmin: boolean }) {
   const loadData = useCallback(
     async (targetName: string) => {
       setLoading(true)
+      carpoolApi.userReviews(targetName).then(setCarpoolRev).catch(() => setCarpoolRev(null))
       try {
         if (isAdmin) {
           const data = await extrasApi.admin.userFull(targetName)
@@ -126,6 +129,7 @@ export function UserProfileDialog({ isAdmin }: { isAdmin: boolean }) {
   useEffect(() => {
     if (!username) {
       setProfile(null)
+      setCarpoolRev(null)
       setFull(null)
       return
     }
@@ -228,6 +232,43 @@ export function UserProfileDialog({ isAdmin }: { isAdmin: boolean }) {
                   <div className="text-xs text-muted-foreground">收到感谢</div>
                 </div>
               </div>
+
+
+              {carpoolRev ? (
+                <div className="flex flex-col gap-2 rounded-lg border bg-muted/20 p-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-1 font-medium">
+                    <span>拼车双向评价（共 {carpoolRev.total} 条）</span>
+                    {carpoolRev.avg_rating !== null ? (
+                      <span className="text-amber-600">
+                        ★ {carpoolRev.avg_rating} 分 · 好评率 {carpoolRev.positive_rate}%
+                      </span>
+                    ) : (
+                      <span className="text-muted-foreground">暂无评价</span>
+                    )}
+                  </div>
+                  {carpoolRev.total > 0 ? (
+                    <>
+                      <div className="flex flex-wrap gap-3 text-[11px] text-muted-foreground">
+                        <span>作为车主：{carpoolRev.as_driver_count} 评{carpoolRev.as_driver_avg ? `（★ ${carpoolRev.as_driver_avg}）` : ''}</span>
+                        <span>作为成员：{carpoolRev.as_rider_count} 评{carpoolRev.as_rider_avg ? `（★ ${carpoolRev.as_rider_avg}）` : ''}</span>
+                      </div>
+                      <div className="flex max-h-36 flex-col gap-1.5 overflow-y-auto">
+                        {carpoolRev.reviews.slice(0, 5).map((rv) => (
+                          <div key={rv.id} className="rounded border bg-background p-2">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="font-medium">
+                                {rv.reviewer_username}（{rv.role === 'rider_to_driver' ? '成员评车主' : '车主评成员'}）
+                              </span>
+                              <span className="text-amber-600">{'★'.repeat(rv.rating)}</span>
+                            </div>
+                            {rv.comment ? <p className="mt-0.5 text-muted-foreground">{rv.comment}</p> : null}
+                          </div>
+                        ))}
+                      </div>
+                    </>
+                  ) : null}
+                </div>
+              ) : null}
 
               <Button asChild variant="outline" className="w-full">
                 <a href={profile.linuxdo_url} target="_blank" rel="noopener noreferrer">

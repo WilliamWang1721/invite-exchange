@@ -34,12 +34,21 @@ import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
 import { AgreementDiffView, ChainProofCard, computeLocalDiff } from '@/components/agreement-diff-view'
+import {
+  BidirectionalReviewSection,
+  DeliveryAndCompleteSection,
+  DriverBondBanner,
+  InSiteCarpoolDmBox,
+  LeaveRideBox,
+  ReconsentBanner,
+} from '@/components/carpool-v2-sections'
 import { CopyButton } from '@/components/copy-button'
 import { ApiError, ldc, type User } from '@/lib/api'
 import {
   carpoolApi,
   type CarpoolMember,
   type CarpoolProduct,
+  type CarpoolReview,
   type CarpoolRideSummary,
   type ChainBlock,
   type ChainVerifyResult,
@@ -1030,6 +1039,10 @@ function RideDetailDialog({
     }
     driver_credit: DriverCreditEvaluation
     members: CarpoolMember[]
+    reviews: CarpoolReview[]
+    pending_reconsent_count: number
+    my_needs_reconsent: boolean
+    my_delivery_confirmed: boolean
     chain_blocks: ChainBlock[]
     chain_verified: ChainVerifyResult
     is_driver: boolean
@@ -1161,6 +1174,36 @@ function RideDetailDialog({
     }
   }
 
+  const doKick = async (memberId: string) => {
+    if (!rideId) return
+    setBusy(true)
+    try {
+      await carpoolApi.kickMember(rideId, memberId, '超时未付款占位')
+      toast.success('已移出该占坑成员并释放车位')
+      await load()
+      onUpdated()
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : '移出失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const doCancelRide = async () => {
+    if (!rideId) return
+    setBusy(true)
+    try {
+      await carpoolApi.cancelRide(rideId, '车主主动取消未发车车次')
+      toast.success('车次已取消（取消记录已计入车主信用评估）')
+      await load()
+      onUpdated()
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : '取消失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const ride = data?.ride
   const credit = data?.driver_credit
 
@@ -1267,6 +1310,28 @@ function RideDetailDialog({
                   ) : null}
                 </div>
               ) : null}
+
+              {/* 协议防偷梁换柱重签提醒 & C/D 级车主 LDC 保证金 */}
+              <ReconsentBanner
+                rideId={ride.id}
+                myNeedsReconsent={data.my_needs_reconsent}
+                pendingCount={data.pending_reconsent_count}
+                isDriver={data.is_driver}
+                onDone={() => {
+                  load()
+                  onUpdated()
+                }}
+              />
+              <DriverBondBanner
+                rideId={ride.id}
+                bondCents={ride.driver_bond_cents ?? 0}
+                bondStatus={ride.driver_bond_status ?? 'none'}
+                isDriver={data.is_driver}
+                onDone={() => {
+                  load()
+                  onUpdated()
+                }}
+              />
 
               {/* 协议 Diff 高亮展示 + 车主在发车前修订协议入口 */}
               <div className="flex flex-col gap-2">
@@ -1402,11 +1467,18 @@ function RideDetailDialog({
                       车上成员（{data.members.length}/{ride.total_seats}）
                     </span>
                   </div>
-                  {data.is_driver && ride.status === 'open' && data.members.length > 0 ? (
-                    <Button size="sm" variant="outline" onClick={doDepart} disabled={busy}>
-                      <Link2 className="size-3.5" />
-                      提前发车并封链
-                    </Button>
+                  {data.is_driver && ride.status === 'open' ? (
+                    <div className="flex items-center gap-1.5">
+                      {data.members.length > 0 ? (
+                        <Button size="sm" variant="outline" onClick={doDepart} disabled={busy}>
+                          <Link2 className="size-3.5" />
+                          提前发车并封链
+                        </Button>
+                      ) : null}
+                      <Button size="sm" variant="ghost" className="text-destructive" onClick={doCancelRide} disabled={busy}>
+                        取消车次
+                      </Button>
+                    </div>
                   ) : null}
                 </div>
                 {data.members.length === 0 ? (
@@ -1442,12 +1514,70 @@ function RideDetailDialog({
                               确认收款
                             </Button>
                           ) : null}
+                          {data.is_driver && ride.status === 'open' && m.payment_status !== 'confirmed' ? (
+                            <Button size="sm" variant="ghost" className="text-destructive" onClick={() => doKick(m.id)} disabled={busy}>
+                              移出占坑
+                            </Button>
+                          ) : null}
                         </div>
                       </div>
                     ))}
                   </div>
                 )}
               </div>
+
+              {/* 成员退车（平台违约金 + 车主协商违约金） */}
+              {data.is_member && ride.status === 'open' ? (
+                <LeaveRideBox
+                  rideId={ride.id}
+                  platformPenaltyCents={ride.platform_penalty_cents ?? 500}
+                  onLeft={() => {
+                    load()
+                    onUpdated()
+                  }}
+                />
+              ) : null}
+
+              {/* 站内私信直连（车主 ↔ 车内成员） */}
+              {(data.is_driver || data.is_member) ? (
+                <InSiteCarpoolDmBox
+                  rideId={ride.id}
+                  isDriver={data.is_driver}
+                  members={data.members}
+                  driverUsername={ride.driver_username}
+                />
+              ) : null}
+
+              {/* 发车后权益交付与周期完结 */}
+              <DeliveryAndCompleteSection
+                rideId={ride.id}
+                status={ride.status}
+                deliveryNote={ride.delivery_note}
+                deliveredAt={ride.delivered_at}
+                isDriver={data.is_driver}
+                isMember={data.is_member}
+                myDeliveryConfirmed={data.my_delivery_confirmed}
+                onDone={() => {
+                  load()
+                  onUpdated()
+                }}
+              />
+
+              {/* 双向评价（成员评车主 + 车主评成员） */}
+              <BidirectionalReviewSection
+                rideId={ride.id}
+                status={ride.status}
+                isDriver={data.is_driver}
+                isMember={data.is_member}
+                driverId={ride.driver_id}
+                driverUsername={ride.driver_username}
+                members={data.members}
+                reviews={data.reviews ?? []}
+                onDone={() => {
+                  load()
+                  onUpdated()
+                }}
+              />
 
               {/* 区块链存证校验 */}
               <ChainProofCard rideId={ride.id} blocks={data.chain_blocks} initialVerify={data.chain_verified} />

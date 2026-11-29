@@ -12,7 +12,17 @@ export type AgreementDiffSummary = {
   modified: boolean
 }
 
-export type ChainEventType = 'ride_created' | 'agreement_amended' | 'member_joined' | 'ride_departed'
+export type ChainEventType =
+  | 'ride_created'
+  | 'agreement_amended'
+  | 'member_joined'
+  | 'member_reconsented'
+  | 'member_left'
+  | 'member_kicked'
+  | 'ride_cancelled'
+  | 'ride_departed'
+  | 'ride_delivered'
+  | 'ride_completed'
 
 export type ChainBlockRow = {
   block_index: number
@@ -348,12 +358,18 @@ export function evaluateDriverCredit(input: {
   cancelledRides: number
   totalShares: number
   badReports: number
+  avgRating?: number | null
+  reviewCount?: number
 }): DriverCreditEvaluation {
   let score = Math.round(input.trustScore * 0.72 + Math.min(4, Math.max(0, input.trustLevel)) * 4)
   score += Math.min(12, input.completedRides * 3)
   score += Math.min(6, Math.floor(input.totalShares / 3))
   score -= input.cancelledRides * 12
   score -= input.badReports * 10
+  if (input.reviewCount && input.reviewCount > 0 && typeof input.avgRating === 'number') {
+    // 双向评价反哺信用分：高于 4 分加分，低于 3.5 分扣分
+    score += Math.round((input.avgRating - 3.8) * Math.min(6, input.reviewCount) * 1.5)
+  }
   score = Math.max(0, Math.min(100, score))
 
   let grade: DriverCreditGrade = 'B'

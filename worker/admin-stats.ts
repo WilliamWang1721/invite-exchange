@@ -271,6 +271,12 @@ export async function computeAdminOverview(db: D1Database, nowMs = Date.now()): 
     ),
   ])
 
+  const cpForf = await safeFirst<{ cents: number | null; cnt: number | null }>(
+    db,
+    `SELECT SUM(amount_cents) AS cents, COUNT(*) AS cnt FROM carpool_ldc_orders WHERE status = 'forfeited' OR (kind = 'platform_penalty' AND status = 'paid')`,
+  )
+  const cpForfCents = Number(cpForf?.cents ?? 0)
+  const cpForfCnt = Number(cpForf?.cnt ?? 0)
   const relayForfCents = Number(relayDep?.forfeited_cents ?? 0)
   const relayForfCnt = Number(relayDep?.forfeited_cnt ?? 0)
   const trustForfCents = Number(trustStake?.forfeited_cents ?? 0)
@@ -278,8 +284,8 @@ export async function computeAdminOverview(db: D1Database, nowMs = Date.now()): 
 
   return {
     forfeited_ldc: {
-      total_cents: relayForfCents + trustForfCents,
-      total_count: relayForfCnt + trustForfCnt,
+      total_cents: relayForfCents + trustForfCents + cpForfCents,
+      total_count: relayForfCnt + trustForfCnt + cpForfCnt,
       relay_cents: relayForfCents,
       relay_count: relayForfCnt,
       trust_cents: trustForfCents,

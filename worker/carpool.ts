@@ -2,6 +2,7 @@
 import type { Hono } from 'hono'
 import type { AppEnv } from './index'
 import { computeTrust } from './trust'
+import { dispatchUserNotify } from './extras'
 import {
   appendAgreementBlock,
   buildCarpoolPaymentLink,
@@ -39,6 +40,8 @@ type CarpoolProductRow = {
   param_schema: string
   min_trust_pick: number
   default_currency: string
+  platform_penalty_cents?: number
+  low_credit_bond_cents?: number
   active: number
   created_by: number | null
   created_at: number
@@ -75,6 +78,12 @@ type CarpoolRideRow = {
   credit_grade_snapshot: string
   departed_at: number | null
   departure_block_hash: string | null
+  agreement_version?: number
+  delivery_note?: string
+  delivered_at?: number | null
+  completed_at?: number | null
+  driver_bond_cents?: number
+  driver_bond_status?: string
   created_at: number
   updated_at: number
   driver_username?: string
@@ -97,6 +106,10 @@ type CarpoolMemberRow = {
   payment_ref: string | null
   payment_amount: string | null
   contact_note: string
+  needs_reconsent?: number
+  delivery_confirmed_at?: number | null
+  driver_penalty_cents?: number
+  platform_penalty_cents?: number
   joined_at: number
   updated_at: number
   username?: string
@@ -171,7 +184,7 @@ function sanitizeParamSchema(raw: unknown): CarpoolParamField[] {
 }
 
 async function getDriverCredit(db: D1Database, userId: number): Promise<DriverCreditEvaluation> {
-  const [trust, userRow, rideStats, shareStats] = await Promise.all([
+  const [trust, userRow, rideStats, shareStats, reviewStats] = await Promise.all([
     computeTrust(db, userId).catch(() => null),
     db.prepare('SELECT trust_level FROM users WHERE id = ?').bind(userId).first<{ trust_level: number }>(),
     db
@@ -191,6 +204,11 @@ async function getDriverCredit(db: D1Database, userId: number): Promise<DriverCr
       )
       .bind(userId, userId)
       .first<{ shares: number | null; bad_reports: number | null }>(),
+    db
+      .prepare('SELECT COUNT(*) AS cnt, AVG(rating) AS avg_r FROM carpool_reviews WHERE target_user_id = ?')
+      .bind(userId)
+      .first<{ cnt: number | null; avg_r: number | null }>()
+      .catch(() => null),
   ])
 
   const trustLevel = userRow?.trust_level ?? 0
@@ -202,6 +220,8 @@ async function getDriverCredit(db: D1Database, userId: number): Promise<DriverCr
     cancelledRides: Number(rideStats?.cancelled ?? 0),
     totalShares: Number(shareStats?.shares ?? 0),
     badReports: Number(shareStats?.bad_reports ?? 0),
+    avgRating: reviewStats?.avg_r ?? null,
+    reviewCount: Number(reviewStats?.cnt ?? 0),
   })
 }
 
@@ -405,14 +425,14 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
     const id = c.req.param('id')
     const row = await c.env.DB.prepare(
       `SELECT r.*, u.username AS driver_username, u.avatar_url AS driver_avatar, u.trust_level AS driver_trust_level,
-              p.name AS product_name, p.min_trust_pick, p.param_schema
+              p.name AS product_name, p.min_trust_pick, p.param_schema, p.platform_penalty_cents, p.low_credit_bond_cents
        FROM carpool_rides r
        JOIN users u ON u.id = r.driver_id
        JOIN carpool_products p ON p.id = r.product_id
        WHERE r.id = ?`,
     )
       .bind(id)
-      .first<CarpoolRideRow & { min_trust_pick: number; param_schema: string }>()
+      .first<CarpoolRideRow & { min_trust_pick: number; param_schema: string; platform_penalty_cents?: number; low_credit_bond_cents?: number }>()
 
     if (!row) return c.json({ error: 'not_found', message: '这趟拼车不存在' }, 404)
 
@@ -421,7 +441,7 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
         `SELECT m.*, u.username, u.avatar_url, u.trust_level
          FROM carpool_members m
          JOIN users u ON u.id = m.user_id
-         WHERE m.ride_id = ?
+         WHERE m.ride_id = ? AND m.status NOT IN ('left', 'kicked')
          ORDER BY m.seat_no ASC`,
       )
         .bind(id)
@@ -449,6 +469,19 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
       hmacSecret: hmacSecretOf(c.env),
     })
 
+    const reviewsRes = await c.env.DB.prepare(
+      `SELECT r.*, su.username AS reviewer_username, tu.username AS target_username
+       FROM carpool_reviews r
+       JOIN users su ON su.id = r.reviewer_id
+       JOIN users tu ON tu.id = r.target_user_id
+       WHERE r.ride_id = ? ORDER BY r.created_at DESC`,
+    )
+      .bind(id)
+      .all()
+      .catch(() => ({ results: [] }))
+    const pendingReconsentCount = members.filter((m) => Boolean(m.needs_reconsent)).length
+    const myMember = u ? members.find((m) => m.user_id === u.id) : null
+
     return c.json({
       ride: {
         ...row,
@@ -460,12 +493,18 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
         contact_info: isParticipant ? row.contact_info : null,
         payment_target: isParticipant ? row.payment_target : null,
         payment_link: isParticipant ? row.payment_link : null,
+        platform_penalty_cents: Number(row.platform_penalty_cents ?? 500),
+        low_credit_bond_cents: Number(row.low_credit_bond_cents ?? 2000),
       },
       driver_credit: credit,
       members: members.map((m) => ({
         ...m,
         contact_note: isParticipant ? m.contact_note : '',
       })),
+      reviews: reviewsRes.results ?? [],
+      pending_reconsent_count: pendingReconsentCount,
+      my_needs_reconsent: Boolean(myMember?.needs_reconsent),
+      my_delivery_confirmed: Boolean(myMember?.delivery_confirmed_at),
       chain_blocks: blocks,
       chain_verified: chainCheck,
       is_driver: isDriver,
@@ -606,6 +645,16 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
       )
       .run()
 
+    const needBond = (credit.grade === 'C' || credit.grade === 'D') && Number(product.low_credit_bond_cents ?? 2000) > 0
+    if (needBond) {
+      await c.env.DB.prepare(
+        `UPDATE carpool_rides SET driver_bond_cents = ?, driver_bond_status = 'pending' WHERE id = ?`,
+      )
+        .bind(Number(product.low_credit_bond_cents ?? 2000), rideId)
+        .run()
+        .catch(() => {})
+    }
+
     const block = await appendAgreementBlock(
       c.env.DB,
       {
@@ -669,10 +718,36 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
     const diff = diffAgreement(ride.standard_agreement_snapshot, nextText)
     const ts = Date.now()
     await c.env.DB.prepare(
-      `UPDATE carpool_rides SET agreement_text = ?, agreement_diff = ?, agreement_modified = ?, updated_at = ? WHERE id = ?`,
+      `UPDATE carpool_rides SET agreement_text = ?, agreement_diff = ?, agreement_modified = ?, agreement_version = COALESCE(agreement_version, 1) + 1, updated_at = ? WHERE id = ?`,
     )
       .bind(nextText, JSON.stringify(diff.lines), diff.modified ? 1 : 0, ts, id)
       .run()
+
+    // 协议防偷梁换柱锁：已有成员上车时，标记全部已上车成员需重新签署新版协议 Diff，并站内通知
+    const activeMembers = (
+      await c.env.DB.prepare(
+        `SELECT user_id FROM carpool_members WHERE ride_id = ? AND status NOT IN ('left', 'kicked')`,
+      )
+        .bind(id)
+        .all<{ user_id: number }>()
+    ).results ?? []
+    if (activeMembers.length > 0) {
+      await c.env.DB.prepare(
+        `UPDATE carpool_members SET needs_reconsent = 1, updated_at = ? WHERE ride_id = ? AND status NOT IN ('left', 'kicked')`,
+      )
+        .bind(ts, id)
+        .run()
+      const notice = `[拼车协议变更提醒 · ${ride.title}] 车主修订了本车协议（新增 ${diff.addedCount} 行 / 删减 ${diff.removedCount} 行）。为保障您的权益，请立即前往拼车详情核对高亮 Diff 并重新点击同意；全员重签前本车不会发车。`
+      for (const m of activeMembers) {
+        await c.env.DB.prepare(
+          `INSERT INTO user_messages (id, sender_id, recipient_id, content, created_at, msg_type) VALUES (?, ?, ?, ?, ?, 'system_notice')`,
+        )
+          .bind(crypto.randomUUID(), u.id, m.user_id, notice, ts)
+          .run()
+          .catch(() => {})
+        dispatchUserNotify(c.env.DB, m.user_id, '拼车协议已修改，请重新确认', notice)
+      }
+    }
 
     const block = await appendAgreementBlock(
       c.env.DB,
@@ -880,7 +955,13 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
       hmacSecretOf(c.env),
     )
 
-    const isNowFull = seatNo >= ride.total_seats
+    const pendingRe = await c.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM carpool_members WHERE ride_id = ? AND status NOT IN ('left', 'kicked') AND needs_reconsent = 1`,
+    )
+      .bind(id)
+      .first<{ cnt: number }>()
+      .catch(() => ({ cnt: 0 }))
+    const isNowFull = seatNo >= ride.total_seats && (pendingRe?.cnt ?? 0) === 0 && ride.driver_bond_status !== 'pending'
     let departureBlock: ChainBlockRow | null = null
 
     if (isNowFull) {
@@ -965,6 +1046,18 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
     if (ride.driver_id !== u.id && !u.is_admin) return c.json({ error: 'forbidden', message: '只有车主可以发车' }, 403)
     if (ride.status !== 'open') return c.json({ error: 'invalid_state', message: '当前状态无法发车' }, 409)
     if (ride.occupied_seats < 1) return c.json({ error: 'no_members', message: '至少需要 1 名成员上车才能发车' }, 400)
+    const pendingRe = await c.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM carpool_members WHERE ride_id = ? AND status NOT IN ('left', 'kicked') AND needs_reconsent = 1`,
+    )
+      .bind(id)
+      .first<{ cnt: number }>()
+      .catch(() => ({ cnt: 0 }))
+    if ((pendingRe?.cnt ?? 0) > 0) {
+      return c.json({ error: 'reconsent_required', message: `还有 ${pendingRe?.cnt} 名成员尚未重新同意修订后的新版协议，全员同意后方可发车` }, 409)
+    }
+    if (ride.driver_bond_status === 'pending') {
+      return c.json({ error: 'bond_required', message: '当前车主信用等级为 C/D 级，请先缴纳 LDC 履约保证金后再发车' }, 403)
+    }
 
     const ts = Date.now()
     const agreedHash = await sha256Hex(ride.agreement_text)
@@ -1170,6 +1263,8 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
         param_schema?: CarpoolParamField[]
         min_trust_pick?: number
         default_currency?: string
+        platform_penalty_cents?: number
+        low_credit_bond_cents?: number
       }>()
       .catch(() => null)
 
@@ -1190,8 +1285,8 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
 
     await c.env.DB.prepare(
       `INSERT INTO carpool_products
-        (id, key, name, description, category, driver_fee_cents, rider_fee_cents, standard_agreement, param_schema, min_trust_pick, default_currency, active, created_by, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+        (id, key, name, description, category, driver_fee_cents, rider_fee_cents, standard_agreement, param_schema, min_trust_pick, default_currency, platform_penalty_cents, low_credit_bond_cents, active, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
     )
       .bind(
         id,
@@ -1205,6 +1300,8 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
         JSON.stringify(paramSchema),
         minTrustPick,
         defaultCurrency,
+        Math.max(0, Math.round(Number(body?.platform_penalty_cents ?? 500))),
+        Math.max(0, Math.round(Number(body?.low_credit_bond_cents ?? 2000))),
         u.id,
         ts,
         ts,
@@ -1232,6 +1329,8 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
         param_schema?: CarpoolParamField[]
         min_trust_pick?: number
         default_currency?: string
+        platform_penalty_cents?: number
+        low_credit_bond_cents?: number
         active?: boolean
       }>()
       .catch(() => null)
@@ -1261,7 +1360,7 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
     await c.env.DB.prepare(
       `UPDATE carpool_products
        SET name = ?, key = ?, description = ?, category = ?, driver_fee_cents = ?, rider_fee_cents = ?,
-           standard_agreement = ?, param_schema = ?, min_trust_pick = ?, default_currency = ?, active = ?, updated_at = ?
+           standard_agreement = ?, param_schema = ?, min_trust_pick = ?, default_currency = ?, platform_penalty_cents = ?, low_credit_bond_cents = ?, active = ?, updated_at = ?
        WHERE id = ?`,
     )
       .bind(
@@ -1275,6 +1374,8 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
         paramSchemaJson,
         minTrustPick,
         defaultCurrency,
+        body?.platform_penalty_cents !== undefined ? Math.max(0, Math.round(Number(body.platform_penalty_cents))) : Number(existing.platform_penalty_cents ?? 500),
+        body?.low_credit_bond_cents !== undefined ? Math.max(0, Math.round(Number(body.low_credit_bond_cents))) : Number(existing.low_credit_bond_cents ?? 2000),
         active,
         Date.now(),
         id,

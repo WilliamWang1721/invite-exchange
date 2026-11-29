@@ -67,6 +67,16 @@ const STEPS: Step[] = [
     ],
   },
   {
+    icon: <ShieldCheck />,
+    title: '拼车信用与双向评价',
+    intro: 'DO Exchange 支持独立拼车池、协议区块链存证以及车主与成员双向互评。',
+    points: [
+      { icon: <ShieldCheck />, text: '发车与上车前均须同意产品标准协议，车主修改的条款会以 Diff 高亮提示并受防篡改重签锁保护。' },
+      { icon: <Heart />, text: '拼车结束后车主与成员可互相评价，评分与评语会直接体现在个人主页信息与信用等级中。' },
+      { icon: <Coins />, text: '请理性上车，发车前退车需支付平台违约金及车主协商违约金；低信用车主需缴纳 LDC 履约保证金。' },
+    ],
+  },
+  {
     icon: <Trophy />,
     title: '感谢打赏和贡献排行榜',
     intro: '最后两个小功能，都是自愿的。',
