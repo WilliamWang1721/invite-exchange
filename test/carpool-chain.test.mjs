@@ -4,6 +4,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   buildCarpoolPaymentLink,
+  buildInstallmentPaymentSchedule,
+  decryptSensitiveText,
+  encryptSensitiveText,
   computeBlockHash,
   diffAgreement,
   evaluateDriverCredit,
@@ -164,4 +167,59 @@ test('signMatchToken and verifyMatchToken prevent low-trust manual selection byp
   assert.equal(await verifyMatchToken(secret, tok, 42, 'ride-xyz'), true)
   assert.equal(await verifyMatchToken(secret, tok, 42, 'ride-other'), false)
   assert.equal(await verifyMatchToken(secret, tok, 99, 'ride-xyz'), false)
+})
+
+
+test('evaluateDriverCredit gives normal TL2 47-point user an A grade (never C/D)', () => {
+  const normalTl2 = evaluateDriverCredit({
+    trustScore: 47,
+    trustLevel: 2,
+    completedRides: 0,
+    cancelledRides: 0,
+    totalShares: 0,
+    badReports: 0,
+  })
+  assert.equal(normalTl2.score, 70)
+  assert.equal(normalTl2.grade, 'A')
+  assert.equal(normalTl2.riskLevel, 'low')
+  assert.equal(normalTl2.recommendation, '推荐上车')
+})
+
+test('buildInstallmentPaymentSchedule splits 1-month 28 LDC into 4 weekly payment links with dates', () => {
+  const plan = buildInstallmentPaymentSchedule({
+    method: 'ldc',
+    target: 'StarFox',
+    totalAmount: '28',
+    currency: 'LDC',
+    rideId: 'ride-12345678',
+    planType: 'weekly',
+    periodStart: '2026-12-01',
+    periodEnd: '2026-12-29',
+  })
+  assert.equal(plan.planType, 'weekly')
+  assert.equal(plan.installmentCount, 4)
+  assert.equal(plan.schedule.length, 4)
+  assert.equal(plan.schedule[0].due_date, '2026-12-01')
+  assert.equal(plan.schedule[1].due_date, '2026-12-08')
+  assert.equal(plan.schedule[2].due_date, '2026-12-15')
+  assert.equal(plan.schedule[3].due_date, '2026-12-22')
+  assert.equal(plan.schedule.reduce((s, x) => s + Number(x.amount), 0), 28)
+  assert.ok(plan.schedule[0].url.includes('to=StarFox'))
+  assert.ok(plan.schedule[0].url.includes('amount=7'))
+})
+
+
+test('encryptSensitiveText & decryptSensitiveText protect Alipay red-packet passcodes with AES-256-GCM', async () => {
+  const secret = 'do-exchange-secret-key'
+  const passcode = '支付宝口令红包-886699'
+  const enc1 = await encryptSensitiveText(secret, passcode)
+  const enc2 = await encryptSensitiveText(secret, passcode)
+  // 每次加密必须使用随机 IV，同一口令生成不同密文
+  assert.notEqual(enc1.iv, enc2.iv)
+  assert.notEqual(enc1.cipher, enc2.cipher)
+  assert.ok(!enc1.cipher.includes('886699'))
+
+  // 正确密钥可还原明文，错误密钥解密失败返回 null
+  assert.equal(await decryptSensitiveText(secret, enc1.cipher, enc1.iv), passcode)
+  assert.equal(await decryptSensitiveText('wrong-secret', enc1.cipher, enc1.iv), null)
 })

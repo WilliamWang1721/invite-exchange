@@ -27,6 +27,7 @@ import { RedeemCountdown } from '@/components/redeem-countdown'
 import { ReportDialog } from '@/components/report-dialog'
 import { TipDialog, type TipClaim } from '@/components/tip-dialog'
 import { MineInboxPanel } from '@/components/mine-inbox-panel'
+import { MineCarpoolPanel } from '@/components/mine-carpool-panel'
 import { PaidOrdersPanel } from '@/components/paid-orders-panel'
 import { extrasApi } from '@/lib/extras-api'
 import { TipSettings } from '@/components/tip-settings'
@@ -248,7 +249,12 @@ export function MinePage({ user, version, unreadCount = 0, onChanged, onGoShare 
             {idleDeposits ? <Badge variant="secondary">{idleDeposits}</Badge> : null}
           </TabsTrigger>
         ) : null}
+        <TabsTrigger value="carpool">我的拼车</TabsTrigger>
       </TabsList>
+
+      <TabsContent value="carpool">
+        <MineCarpoolPanel user={user} version={version} onChanged={onChanged} />
+      </TabsContent>
 
       <TabsContent value="shared" className="flex flex-col gap-6">
         <div className={`grid gap-3 ${hasRewards ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'}`}>

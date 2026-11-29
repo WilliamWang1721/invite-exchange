@@ -6,6 +6,9 @@ import { dispatchUserNotify } from './extras'
 import {
   appendAgreementBlock,
   buildCarpoolPaymentLink,
+  buildInstallmentPaymentSchedule,
+  decryptSensitiveText,
+  type PaymentInstallment,
   diffAgreement,
   evaluateDriverCredit,
   GENESIS_PREV_HASH,
@@ -39,9 +42,11 @@ type CarpoolProductRow = {
   standard_agreement: string
   param_schema: string
   min_trust_pick: number
+  min_driver_trust_level?: number
   default_currency: string
   platform_penalty_cents?: number
   low_credit_bond_cents?: number
+  apply_deposit_cents?: number
   active: number
   created_by: number | null
   created_at: number
@@ -69,6 +74,9 @@ type CarpoolRideRow = {
   payment_method: string
   payment_target: string
   payment_link: string
+  payment_plan_type?: string
+  installment_count?: number
+  payment_schedule?: string
   contact_info: string
   period_start: string
   period_end: string
@@ -84,6 +92,7 @@ type CarpoolRideRow = {
   completed_at?: number | null
   driver_bond_cents?: number
   driver_bond_status?: string
+  require_approval?: number
   created_at: number
   updated_at: number
   driver_username?: string
@@ -110,6 +119,10 @@ type CarpoolMemberRow = {
   delivery_confirmed_at?: number | null
   driver_penalty_cents?: number
   platform_penalty_cents?: number
+  redpacket_cipher?: string | null
+  redpacket_iv?: string | null
+  redpacket_submitted_at?: number | null
+  redpacket_confirmed_at?: number | null
   joined_at: number
   updated_at: number
   username?: string
@@ -279,6 +292,9 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
       const base = serializeProduct(p, countMap.get(p.id) ?? 0)
       return {
         ...base,
+        min_driver_trust_level: Number(p.min_driver_trust_level ?? 2),
+        apply_deposit_cents: Number(p.apply_deposit_cents ?? 500),
+        can_drive: Boolean(u && (u.is_admin || u.trust_level >= Number(p.min_driver_trust_level ?? 2))),
         can_free_pick: Boolean(u && (u.is_admin || userTrustScore >= p.min_trust_pick)),
       }
     })
@@ -382,7 +398,7 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
         product_id: r.product_id,
         product_name: r.product_name,
         driver_id: r.driver_id,
-        driver_username: r.driver_username,
+        driver_username: isParticipant ? r.driver_username : null,
         driver_avatar: r.driver_avatar,
         driver_trust_level: r.driver_trust_level,
         title: r.title,
@@ -401,6 +417,9 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
         price_per_seat: r.price_per_seat,
         price_currency: r.price_currency,
         payment_method: r.payment_method,
+        require_approval: Boolean(r.require_approval),
+        payment_plan_type: r.payment_plan_type ?? 'full',
+        installment_count: Number(r.installment_count ?? 1),
         period_start: r.period_start,
         period_end: r.period_end,
         subscription_cycle: r.subscription_cycle,
@@ -425,14 +444,14 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
     const id = c.req.param('id')
     const row = await c.env.DB.prepare(
       `SELECT r.*, u.username AS driver_username, u.avatar_url AS driver_avatar, u.trust_level AS driver_trust_level,
-              p.name AS product_name, p.min_trust_pick, p.param_schema, p.platform_penalty_cents, p.low_credit_bond_cents
+              p.name AS product_name, p.min_trust_pick, p.param_schema, p.platform_penalty_cents, p.low_credit_bond_cents, p.apply_deposit_cents
        FROM carpool_rides r
        JOIN users u ON u.id = r.driver_id
        JOIN carpool_products p ON p.id = r.product_id
        WHERE r.id = ?`,
     )
       .bind(id)
-      .first<CarpoolRideRow & { min_trust_pick: number; param_schema: string; platform_penalty_cents?: number; low_credit_bond_cents?: number }>()
+      .first<CarpoolRideRow & { min_trust_pick: number; param_schema: string; platform_penalty_cents?: number; low_credit_bond_cents?: number; apply_deposit_cents?: number }>()
 
     if (!row) return c.json({ error: 'not_found', message: '这趟拼车不存在' }, 404)
 
@@ -441,8 +460,8 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
         `SELECT m.*, u.username, u.avatar_url, u.trust_level
          FROM carpool_members m
          JOIN users u ON u.id = m.user_id
-         WHERE m.ride_id = ? AND m.status NOT IN ('left', 'kicked')
-         ORDER BY m.seat_no ASC`,
+         WHERE m.ride_id = ? AND m.status NOT IN ('left', 'kicked', 'rejected')
+         ORDER BY m.seat_no ASC, m.joined_at ASC`,
       )
         .bind(id)
         .all<CarpoolMemberRow>(),
@@ -454,10 +473,14 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
       getDriverCredit(c.env.DB, row.driver_id),
     ])
 
-    const members = membersRes.results ?? []
+    const allMembers = membersRes.results ?? []
+    const activeMembers = allMembers.filter((m) => m.status !== 'pending_approval')
+    const pendingApplicants = allMembers.filter((m) => m.status === 'pending_approval')
     const isDriver = Boolean(u && u.id === row.driver_id)
-    const isMember = Boolean(u && members.some((m) => m.user_id === u.id))
+    const isMember = Boolean(u && activeMembers.some((m) => m.user_id === u.id))
+    const isPendingApplicant = Boolean(u && pendingApplicants.some((m) => m.user_id === u.id))
     const isParticipant = Boolean(isDriver || isMember || u?.is_admin)
+    const members = activeMembers
     const userTrustScore = u ? await getUserTrustScore(c.env.DB, u.id, u.trust_level) : 0
     const canFreePick = Boolean(u && (u.is_admin || userTrustScore >= (row.min_trust_pick ?? 60)))
 
@@ -490,17 +513,37 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
         agreement_diff: safeJsonParse<AgreementDiffLine[]>(row.agreement_diff, []),
         agreement_modified: Boolean(row.agreement_modified),
         remaining_seats: Math.max(0, row.total_seats - row.occupied_seats),
-        contact_info: isParticipant ? row.contact_info : null,
+        driver_username: isParticipant ? row.driver_username : null,
+        contact_info: isParticipant ? (row.driver_username ?? null) : null,
         payment_target: isParticipant ? row.payment_target : null,
         payment_link: isParticipant ? row.payment_link : null,
+        payment_plan_type: row.payment_plan_type ?? 'full',
+        installment_count: Number(row.installment_count ?? 1),
+        payment_schedule: isParticipant ? safeJsonParse<PaymentInstallment[]>(row.payment_schedule, []) : [],
+        require_approval: Boolean(row.require_approval),
+        apply_deposit_cents: Number(row.apply_deposit_cents ?? 500),
         platform_penalty_cents: Number(row.platform_penalty_cents ?? 500),
         low_credit_bond_cents: Number(row.low_credit_bond_cents ?? 2000),
       },
       driver_credit: credit,
-      members: members.map((m) => ({
-        ...m,
-        contact_note: isParticipant ? m.contact_note : '',
-      })),
+      // 隐私隔离：仅车主与管理员可见全部成员列表并解密口令红包；普通成员只返回自身记录且不泄露密文
+      members: await Promise.all(
+        (isDriver || u?.is_admin ? members : members.filter((m) => u && m.user_id === u.id)).map(async (m) => {
+          const { redpacket_cipher, redpacket_iv, ...safeM } = m
+          let redpacket_passcode: string | null = null
+          if ((isDriver || u?.is_admin) && redpacket_cipher && redpacket_iv) {
+            redpacket_passcode = await decryptSensitiveText(hmacSecretOf(c.env), redpacket_cipher, redpacket_iv)
+          }
+          return {
+            ...safeM,
+            contact_note: '',
+            redpacket_submitted: Boolean(m.redpacket_submitted_at),
+            redpacket_passcode,
+          }
+        }),
+      ),
+      pending_applicants: isDriver || u?.is_admin ? pendingApplicants : [],
+      is_pending_applicant: isPendingApplicant,
       reviews: reviewsRes.results ?? [],
       pending_reconsent_count: pendingReconsentCount,
       my_needs_reconsent: Boolean(myMember?.needs_reconsent),
@@ -531,7 +574,10 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
         price_currency?: string
         payment_method?: string
         payment_target?: string
+        payment_plan_type?: string
+        installment_count?: number
         contact_info?: string
+        require_approval?: boolean
         period_start?: string
         period_end?: string
         subscription_cycle?: string
@@ -549,14 +595,25 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
       .first<CarpoolProductRow>()
     if (!product) return c.json({ error: 'not_found', message: '该拼车产品不存在或已下线' }, 404)
 
+    const minDriverLv = Number(product.min_driver_trust_level ?? 2)
+    if (!u.is_admin && u.trust_level < minDriverLv) {
+      return c.json(
+        {
+          error: 'driver_trust_level_too_low',
+          message: `该产品要求社区信任等级达到 ${minDriverLv} 级及以上才可发起拼车（您当前为 ${u.trust_level} 级）`,
+        },
+        403,
+      )
+    }
+
     const totalSeats = Math.round(Number(body.total_seats ?? 0))
     if (!Number.isFinite(totalSeats) || totalSeats < 1 || totalSeats > 50) {
       return c.json({ error: 'invalid_seats', message: '车位数量需在 1 到 50 之间' }, 400)
     }
 
     const title = (body.title ?? '').trim() || `${product.name} ${totalSeats}人车`
-    const contactInfo = (body.contact_info ?? '').trim().slice(0, 200)
-    if (!contactInfo) return c.json({ error: 'contact_required', message: '请填写联系方式，方便上车成员与您取得联系' }, 400)
+    // 禁止站外联系方式：统一由系统自动填入车主的 LinuxDO 用户名
+    const contactInfo = u.username
 
     const schema = safeJsonParse<CarpoolParamField[]>(product.param_schema, DEFAULT_PARAM_SCHEMA)
     const customParams: Record<string, string> = {}
@@ -587,17 +644,45 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
       .trim()
       .toUpperCase()
       .slice(0, 12)
-    const paymentTarget = (body.payment_target ?? '').trim().slice(0, 300) || u.username
+    let paymentTarget = (body.payment_target ?? '').trim().slice(0, 300)
+    if ((priceCurrency === 'LDC' || paymentMethod === 'ldc') && !paymentTarget) {
+      const prefRow = await c.env.DB.prepare('SELECT ldc_receive_target, tip_url FROM user_prefs WHERE user_id = ?')
+        .bind(u.id)
+        .first<{ ldc_receive_target: string | null; tip_url: string | null }>()
+        .catch(() => null)
+      paymentTarget = (prefRow?.ldc_receive_target || prefRow?.tip_url || '').trim().slice(0, 300)
+    }
+    if ((priceCurrency === 'LDC' || paymentMethod === 'ldc') && !paymentTarget) {
+      return c.json(
+        { error: 'ldc_target_required', message: '选择 LDC 收款时，请先在「我的 → 统一 LDC 收款设置」填写，或在此输入您的 LINUX DO Credit 收款信息' },
+        400,
+      )
+    }
+    const finalPaymentTarget = paymentTarget || u.username
+    const finalRequireApproval = paymentMethod === 'alipay_redpacket' ? 1 : body.require_approval ? 1 : 0
 
     const rideId = crypto.randomUUID()
     const origin = new URL(c.req.url).origin
     const payInfo = buildCarpoolPaymentLink({
       origin,
       method: paymentMethod,
-      target: paymentTarget,
+      target: finalPaymentTarget,
       amount: pricePerSeat || '0',
       currency: priceCurrency,
       rideId,
+      ldcBase: c.env.LDC_BASE,
+    })
+    const plan = buildInstallmentPaymentSchedule({
+      origin,
+      method: paymentMethod,
+      target: finalPaymentTarget,
+      totalAmount: pricePerSeat || '0',
+      currency: priceCurrency,
+      rideId,
+      planType: body.payment_plan_type,
+      installmentCount: body.installment_count,
+      periodStart,
+      periodEnd,
       ldcBase: c.env.LDC_BASE,
     })
 
@@ -631,7 +716,7 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
         payInfo.amount,
         payInfo.currency,
         payInfo.method,
-        paymentTarget,
+        finalPaymentTarget,
         payInfo.url,
         contactInfo,
         periodStart,
@@ -644,6 +729,13 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
         ts,
       )
       .run()
+
+    await c.env.DB.prepare(
+      `UPDATE carpool_rides SET payment_plan_type = ?, installment_count = ?, payment_schedule = ?, require_approval = ? WHERE id = ?`,
+    )
+      .bind(plan.planType, plan.installmentCount, JSON.stringify(plan.schedule), finalRequireApproval, rideId)
+      .run()
+      .catch(() => {})
 
     const needBond = (credit.grade === 'C' || credit.grade === 'D') && Number(product.low_credit_bond_cents ?? 2000) > 0
     if (needBond) {
@@ -819,6 +911,7 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
       match_token: matchToken,
       matched: {
         ...chosen,
+        driver_username: null,
         custom_params: safeJsonParse<Record<string, string>>(chosen.custom_params, {}),
         agreement_diff: safeJsonParse<AgreementDiffLine[]>(chosen.agreement_diff, []),
         agreement_modified: Boolean(chosen.agreement_modified),
@@ -844,13 +937,13 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
     }
 
     const ride = await c.env.DB.prepare(
-      `SELECT r.*, p.min_trust_pick, p.name AS product_name
+      `SELECT r.*, p.min_trust_pick, p.apply_deposit_cents, p.name AS product_name
        FROM carpool_rides r
        JOIN carpool_products p ON p.id = r.product_id
        WHERE r.id = ?`,
     )
       .bind(id)
-      .first<CarpoolRideRow & { min_trust_pick: number }>()
+      .first<CarpoolRideRow & { min_trust_pick: number; apply_deposit_cents?: number }>()
 
     if (!ride) return c.json({ error: 'not_found', message: '拼车不存在' }, 404)
     if (ride.status !== 'open' || ride.occupied_seats >= ride.total_seats) {
@@ -891,12 +984,51 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
       }
     }
 
-    const dup = await c.env.DB.prepare('SELECT id FROM carpool_members WHERE ride_id = ? AND user_id = ?')
+    const dup = await c.env.DB.prepare(
+      `SELECT id, status FROM carpool_members WHERE ride_id = ? AND user_id = ? AND status NOT IN ('left', 'kicked', 'rejected')`,
+    )
       .bind(id, u.id)
-      .first()
-    if (dup) return c.json({ error: 'already_joined', message: '你已经在车上了' }, 409)
+      .first<{ id: string; status: string }>()
+    if (dup) {
+      return c.json(
+        { error: 'already_joined', message: dup.status === 'pending_approval' ? '你已提交上车审查申请，请等待车主审核' : '你已经在车上了' },
+        409,
+      )
+    }
 
     const ts = Date.now()
+
+    // 若车主开启了上车审查：先缴管理员设定的审查押金并提交给车主审核，审核通过后再提醒付全款
+    if (ride.require_approval) {
+      const depositCents = Math.max(0, Number(ride.apply_deposit_cents ?? 500))
+      const agreedHash = await sha256Hex(ride.agreement_text)
+      const memberId = crypto.randomUUID()
+      // 清除之前可能被拒绝/退车的旧记录，避免 UNIQUE(ride_id, user_id) 冲突
+      await c.env.DB.prepare('DELETE FROM carpool_members WHERE ride_id = ? AND user_id = ?').bind(id, u.id).run()
+      await c.env.DB.prepare(
+        `INSERT INTO carpool_members
+          (id, ride_id, user_id, seat_no, match_mode, status, agreed_at, agreed_agreement_hash, rider_fee_cents, payment_status, contact_note, joined_at, updated_at)
+         VALUES (?, ?, ?, 0, ?, 'pending_approval', ?, ?, ?, 'unpaid', '', ?, ?)`,
+      )
+        .bind(memberId, id, u.id, matchMode, ts, agreedHash, ride.rider_fee_cents, ts, ts)
+        .run()
+
+      const notice = `[拼车上车审查 · ${ride.title}] 用户 ${u.username} 申请加入您的拼车（已提交审查押金 ${(depositCents / 100).toFixed(2)} LDC），请前往拼车详情查看并通过或拒绝。`
+      await c.env.DB.prepare(
+        `INSERT INTO user_messages (id, sender_id, recipient_id, content, created_at, msg_type) VALUES (?, ?, ?, ?, ?, 'system_notice')`,
+      )
+        .bind(crypto.randomUUID(), u.id, ride.driver_id, notice, ts)
+        .run()
+        .catch(() => {})
+      dispatchUserNotify(c.env.DB, ride.driver_id, '收到新的拼车上车审查申请', notice)
+
+      return c.json({
+        ok: true,
+        pending_approval: true,
+        apply_deposit_cents: depositCents,
+        message: `已提交上车审查申请（审查押金 ${(depositCents / 100).toFixed(2)} LDC），等待车主审核通过后将通知您支付全款`,
+      })
+    }
     // 原子条件自增占位，避免并发抢最后一个车位导致超卖
     const reserve = await c.env.DB.prepare(
       `UPDATE carpool_rides
@@ -915,7 +1047,8 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
     const seatNo = latest?.occupied_seats ?? ride.occupied_seats + 1
     const agreedHash = await sha256Hex(ride.agreement_text)
     const memberId = crypto.randomUUID()
-    const contactNote = (body.contact_note ?? '').trim().slice(0, 200)
+    const contactNote = ''
+    await c.env.DB.prepare(`DELETE FROM carpool_members WHERE ride_id = ? AND user_id = ? AND status IN ('left', 'kicked', 'rejected')`).bind(id, u.id).run()
 
     try {
       await c.env.DB.prepare(
@@ -1265,6 +1398,8 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
         default_currency?: string
         platform_penalty_cents?: number
         low_credit_bond_cents?: number
+        min_driver_trust_level?: number
+        apply_deposit_cents?: number
       }>()
       .catch(() => null)
 
@@ -1285,8 +1420,8 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
 
     await c.env.DB.prepare(
       `INSERT INTO carpool_products
-        (id, key, name, description, category, driver_fee_cents, rider_fee_cents, standard_agreement, param_schema, min_trust_pick, default_currency, platform_penalty_cents, low_credit_bond_cents, active, created_by, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+        (id, key, name, description, category, driver_fee_cents, rider_fee_cents, standard_agreement, param_schema, min_trust_pick, default_currency, platform_penalty_cents, low_credit_bond_cents, min_driver_trust_level, apply_deposit_cents, active, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
     )
       .bind(
         id,
@@ -1302,6 +1437,8 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
         defaultCurrency,
         Math.max(0, Math.round(Number(body?.platform_penalty_cents ?? 500))),
         Math.max(0, Math.round(Number(body?.low_credit_bond_cents ?? 2000))),
+        Math.max(0, Math.min(4, Math.round(Number(body?.min_driver_trust_level ?? 2)))),
+        Math.max(0, Math.round(Number(body?.apply_deposit_cents ?? 500))),
         u.id,
         ts,
         ts,
@@ -1331,6 +1468,8 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
         default_currency?: string
         platform_penalty_cents?: number
         low_credit_bond_cents?: number
+        min_driver_trust_level?: number
+        apply_deposit_cents?: number
         active?: boolean
       }>()
       .catch(() => null)
@@ -1360,7 +1499,7 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
     await c.env.DB.prepare(
       `UPDATE carpool_products
        SET name = ?, key = ?, description = ?, category = ?, driver_fee_cents = ?, rider_fee_cents = ?,
-           standard_agreement = ?, param_schema = ?, min_trust_pick = ?, default_currency = ?, platform_penalty_cents = ?, low_credit_bond_cents = ?, active = ?, updated_at = ?
+           standard_agreement = ?, param_schema = ?, min_trust_pick = ?, default_currency = ?, platform_penalty_cents = ?, low_credit_bond_cents = ?, min_driver_trust_level = ?, apply_deposit_cents = ?, active = ?, updated_at = ?
        WHERE id = ?`,
     )
       .bind(
@@ -1376,6 +1515,8 @@ export function mountCarpool(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
         defaultCurrency,
         body?.platform_penalty_cents !== undefined ? Math.max(0, Math.round(Number(body.platform_penalty_cents))) : Number(existing.platform_penalty_cents ?? 500),
         body?.low_credit_bond_cents !== undefined ? Math.max(0, Math.round(Number(body.low_credit_bond_cents))) : Number(existing.low_credit_bond_cents ?? 2000),
+        body?.min_driver_trust_level !== undefined ? Math.max(0, Math.min(4, Math.round(Number(body.min_driver_trust_level)))) : Number(existing.min_driver_trust_level ?? 2),
+        body?.apply_deposit_cents !== undefined ? Math.max(0, Math.round(Number(body.apply_deposit_cents))) : Number(existing.apply_deposit_cents ?? 500),
         active,
         Date.now(),
         id,

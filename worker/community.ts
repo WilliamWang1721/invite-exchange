@@ -55,7 +55,7 @@ export function parseTipAmount(v: unknown): number | null {
 
 // ---------- 偏好（引导看过没、是否上排行榜） ----------
 
-type Prefs = { onboarded: boolean; show_on_leaderboard: boolean; accept_tips: boolean; tip_url: string | null }
+type Prefs = { onboarded: boolean; show_on_leaderboard: boolean; accept_tips: boolean; tip_url: string | null; ldc_receive_target: string | null }
 
 export function validTipUrl(value: unknown): string | null {
   if (typeof value !== 'string' || value.length > 500) return null
@@ -83,11 +83,11 @@ export async function contributorTipUrl(db: D1Database, userId: number, claimId:
 
 async function getPrefs(db: D1Database, userId: number): Promise<Prefs> {
   const row = await db
-    .prepare('SELECT onboarded_at, show_on_leaderboard, accept_tips, tip_url FROM user_prefs WHERE user_id = ?')
+    .prepare('SELECT onboarded_at, show_on_leaderboard, accept_tips, tip_url, ldc_receive_target FROM user_prefs WHERE user_id = ?')
     .bind(userId)
-    .first<{ onboarded_at: number | null; show_on_leaderboard: number; accept_tips: number; tip_url: string | null }>()
+    .first<{ onboarded_at: number | null; show_on_leaderboard: number; accept_tips: number; tip_url: string | null; ldc_receive_target: string | null }>()
   return { onboarded: Boolean(row?.onboarded_at), show_on_leaderboard: row?.show_on_leaderboard === 1,
-    accept_tips: row?.accept_tips === 1, tip_url: row?.tip_url ?? null }
+    accept_tips: row?.accept_tips === 1, tip_url: row?.tip_url ?? null, ldc_receive_target: row?.ldc_receive_target ?? row?.tip_url ?? null }
 }
 
 // ---------- 排行榜 ----------
@@ -304,7 +304,7 @@ export function mountCommunity(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
   app.post('/my/prefs', async (c) => {
     const user = c.get('user')
     if (!user) return fail(c, 401, 'login_required', '请先登录')
-    const b = await c.req.json<{ onboarded?: unknown; show_on_leaderboard?: unknown; accept_tips?: unknown; tip_url?: unknown }>().catch(() => null)
+    const b = await c.req.json<{ onboarded?: unknown; show_on_leaderboard?: unknown; accept_tips?: unknown; tip_url?: unknown; ldc_receive_target?: unknown }>().catch(() => null)
     if (!b) return fail(c, 400, 'bad_body', '请求格式不对')
     const onboarded = b.onboarded === true
     const show = typeof b.show_on_leaderboard === 'boolean' ? (b.show_on_leaderboard ? 1 : 0) : null
@@ -317,18 +317,34 @@ export function mountCommunity(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
       const prefs = await getPrefs(c.env.DB, user.id)
       if (accept === 1 && !(tipUrl ?? prefs.tip_url)) return fail(c, 400, 'tip_url_required', '开启接受打赏前，请先填写自己的 LDC 收款链接')
     }
+    const ldcReceiveTarget =
+      b.ldc_receive_target === undefined
+        ? null
+        : typeof b.ldc_receive_target === 'string'
+          ? b.ldc_receive_target.trim().slice(0, 300)
+          : ''
     const t = now()
     await c.env.DB.prepare(
-      `INSERT INTO user_prefs (user_id, onboarded_at, show_on_leaderboard, updated_at, accept_tips, tip_url)
-       VALUES (?1, CASE WHEN ?2 THEN ?4 END, COALESCE(?3, 0), ?4, COALESCE(?5, 0), ?6)
+      `INSERT INTO user_prefs (user_id, onboarded_at, show_on_leaderboard, updated_at, accept_tips, tip_url, ldc_receive_target)
+       VALUES (?1, CASE WHEN ?2 THEN ?4 END, COALESCE(?3, 0), ?4, COALESCE(?5, 0), ?6, ?7)
        ON CONFLICT(user_id) DO UPDATE SET
          onboarded_at = CASE WHEN ?2 THEN COALESCE(onboarded_at, ?4) ELSE onboarded_at END,
          show_on_leaderboard = COALESCE(?3, show_on_leaderboard),
          accept_tips = COALESCE(?5, accept_tips),
          tip_url = COALESCE(?6, tip_url),
+         ldc_receive_target = CASE WHEN ?8 = 1 THEN ?7 ELSE COALESCE(?7, ldc_receive_target) END,
          updated_at = ?4`,
     )
-      .bind(user.id, onboarded ? 1 : 0, show, t, accept, tipUrl ?? null)
+      .bind(
+        user.id,
+        onboarded ? 1 : 0,
+        show,
+        t,
+        accept,
+        tipUrl ?? null,
+        ldcReceiveTarget ?? tipUrl ?? null,
+        b.ldc_receive_target !== undefined ? 1 : 0,
+      )
       .run()
     // 不想展示了要马上生效
     if (show !== null) boardCache = {}

@@ -1,7 +1,7 @@
 // 新手引导、贡献排行榜、感谢打赏的接口（后端在 worker/community.ts）
 import { post, request, type Page, type Paged } from '@/lib/api'
 
-export type Prefs = { onboarded: boolean; show_on_leaderboard: boolean; accept_tips: boolean; tip_url: string | null }
+export type Prefs = { onboarded: boolean; show_on_leaderboard: boolean; accept_tips: boolean; tip_url: string | null; ldc_receive_target?: string | null }
 
 export type BoardRange = 'all' | '30d'
 
@@ -62,7 +62,7 @@ export const TIP_MAX = 10000
 
 export const communityApi = {
   prefs: () => request<Prefs>('/my/prefs'),
-  setPrefs: (body: { onboarded?: true; show_on_leaderboard?: boolean; accept_tips?: boolean; tip_url?: string }) => post<Prefs>('/my/prefs', body),
+  setPrefs: (body: { onboarded?: true; show_on_leaderboard?: boolean; accept_tips?: boolean; tip_url?: string; ldc_receive_target?: string }) => post<Prefs>('/my/prefs', body),
   leaderboard: (range: BoardRange) => request<Board>(`/leaderboard?range=${range}`),
   tip: (body: { target: TipTarget; claim_id?: string; amount?: string }) =>
     post<{ url: string; id: string; direct?: boolean; amount_cents?: number }>('/tips', body),

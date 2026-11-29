@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto'
 import type { Context, Hono } from 'hono'
 import type { AppEnv, Env } from './index'
 import { dispatchUserNotify } from './extras'
-import { appendAgreementBlock, sha256Hex } from './agreement-chain'
+import { appendAgreementBlock, encryptSensitiveText, GENESIS_PREV_HASH, sha256Hex, verifyAgreementChain, type ChainBlockRow } from './agreement-chain'
+import { ldcOrderPaid } from './ldc'
 
 function hmacSecretOf(env: Env): string {
   return env.LINUXDO_CLIENT_SECRET || env.LDC_CLIENT_SECRET || ''
@@ -840,5 +841,437 @@ export function mountCarpoolV2(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
       .bind(ts, id)
       .run()
     return c.json({ ok: true })
+  })
+
+  // ---------- 9. 车主审查上车申请（通过后提醒成员支付全款；拒绝则退回押金） ----------
+  app.post('/carpool/rides/:id/review-applicant', async (c) => {
+    const u = c.get('user')
+    if (!u) return c.json({ error: 'unauthorized', message: '请先登录' }, 401)
+    const id = c.req.param('id')
+    const body = await c.req.json<{ member_id?: string; action?: 'approve' | 'reject'; note?: string }>().catch(() => null)
+    if (!body?.member_id || (body.action !== 'approve' && body.action !== 'reject')) {
+      return c.json({ error: 'invalid_request', message: '参数无效' }, 400)
+    }
+
+    const [ride, applicant] = await Promise.all([
+      c.env.DB.prepare(
+        `SELECT r.id, r.product_id, r.driver_id, r.title, r.status, r.total_seats, r.occupied_seats,
+                r.price_per_seat, r.price_currency, r.payment_link, r.agreement_text, p.name AS product_name
+         FROM carpool_rides r JOIN carpool_products p ON p.id = r.product_id WHERE r.id = ?`,
+      )
+        .bind(id)
+        .first<{
+          id: string
+          product_id: string
+          driver_id: number
+          title: string
+          status: string
+          total_seats: number
+          occupied_seats: number
+          price_per_seat: string
+          price_currency: string
+          payment_link: string
+          agreement_text: string
+          product_name: string
+        }>(),
+      c.env.DB.prepare(
+        `SELECT m.id, m.user_id, m.status, u.username
+         FROM carpool_members m JOIN users u ON u.id = m.user_id
+         WHERE m.id = ? AND m.ride_id = ? AND m.status = 'pending_approval'`,
+      )
+        .bind(body.member_id, id)
+        .first<{ id: string; user_id: number; status: string; username: string }>(),
+    ])
+    if (!ride || !applicant) return c.json({ error: 'not_found', message: '申请记录不存在或已处理' }, 404)
+    if (ride.driver_id !== u.id && !u.is_admin) return c.json({ error: 'forbidden', message: '只有车主可以审查申请' }, 403)
+
+    const ts = Date.now()
+    if (body.action === 'reject') {
+      await c.env.DB.prepare(`UPDATE carpool_members SET status = 'rejected', updated_at = ? WHERE id = ?`)
+        .bind(ts, applicant.id)
+        .run()
+      await sendSiteNotice(
+        c.env.DB,
+        u.id,
+        applicant.user_id,
+        '拼车上车申请未通过',
+        `[拼车 · ${ride.title}] 车主未通过您的上车审查申请${body.note ? `（说明：${body.note}）` : ''}，审查押金将原路退回。`,
+      )
+      return c.json({ ok: true, status: 'rejected' })
+    }
+
+    // 通过审查：原子占位并通知用户支付全款
+    const reserve = await c.env.DB.prepare(
+      `UPDATE carpool_rides SET occupied_seats = occupied_seats + 1, updated_at = ?
+       WHERE id = ? AND status = 'open' AND occupied_seats < total_seats`,
+    )
+      .bind(ts, id)
+      .run()
+    if (!reserve.meta.changes) {
+      return c.json({ error: 'ride_full', message: '车位已满，无法继续通过' }, 409)
+    }
+
+    const latest = await c.env.DB.prepare('SELECT occupied_seats FROM carpool_rides WHERE id = ?')
+      .bind(id)
+      .first<{ occupied_seats: number }>()
+    const seatNo = latest?.occupied_seats ?? ride.occupied_seats + 1
+    const agreedHash = await sha256Hex(ride.agreement_text)
+
+    await c.env.DB.prepare(
+      `UPDATE carpool_members SET status = 'joined', seat_no = ?, agreed_agreement_hash = ?, updated_at = ? WHERE id = ?`,
+    )
+      .bind(seatNo, agreedHash, ts, applicant.id)
+      .run()
+
+    await appendAgreementBlock(
+      c.env.DB,
+      {
+        eventType: 'member_joined',
+        rideId: id,
+        productId: ride.product_id,
+        actorId: applicant.user_id,
+        timestamp: ts,
+        payload: {
+          member_id: applicant.id,
+          user_id: applicant.user_id,
+          username: applicant.username,
+          seat_no: seatNo,
+          approved_by_driver: u.id,
+          agreed_agreement_hash: agreedHash,
+        },
+      },
+      hmacSecretOf(c.env),
+    )
+
+    await sendSiteNotice(
+      c.env.DB,
+      u.id,
+      applicant.user_id,
+      '车主已通过您的拼车审查，请支付全款',
+      `[拼车 · ${ride.title}] 车主 ${u.username} 已通过您的上车审查（座位 #${seatNo}）！请前往「我的 → 我的拼车」查看车主 LinuxDO 账号并完成 ${ride.price_per_seat} ${ride.price_currency} 付款。`,
+    )
+
+    return c.json({ ok: true, status: 'joined', seat_no: seatNo })
+  })
+
+  // ---------- 10. 系统自动校验 LDC 付款状态（无需用户手动提交付款凭证） ----------
+  app.post('/carpool/rides/:id/verify-payment', async (c) => {
+    const u = c.get('user')
+    if (!u) return c.json({ error: 'unauthorized', message: '请先登录' }, 401)
+    const id = c.req.param('id')
+
+    const member = await c.env.DB.prepare(
+      `SELECT id, payment_status FROM carpool_members WHERE ride_id = ? AND user_id = ? AND status NOT IN ('left', 'kicked', 'rejected')`,
+    )
+      .bind(id, u.id)
+      .first<{ id: string; payment_status: string }>()
+    if (!member) return c.json({ error: 'not_member', message: '你不是本车正式成员' }, 403)
+    if (member.payment_status === 'confirmed') return c.json({ ok: true, status: 'confirmed', message: '系统已确认您的 LDC 付款' })
+
+    // 查找本人在本车的 LDC 订单并向 LINUX DO Credit 查单核验
+    const orders = (
+      await c.env.DB.prepare(
+        `SELECT id, status, amount_cents FROM carpool_ldc_orders WHERE ride_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 10`,
+      )
+        .bind(id, u.id)
+        .all<{ id: string; status: string; amount_cents: number }>()
+        .catch(() => ({ results: [] }))
+    ).results ?? []
+
+    const ts = Date.now()
+    for (const o of orders) {
+      if (o.status === 'paid') {
+        await c.env.DB.prepare(
+          `UPDATE carpool_members SET payment_status = 'confirmed', status = 'confirmed', updated_at = ? WHERE id = ?`,
+        )
+          .bind(ts, member.id)
+          .run()
+        return c.json({ ok: true, status: 'confirmed', message: '系统已自动核验 LDC 到账并确认付款' })
+      }
+      if (o.status === 'pending' && ldcConfigured(c.env)) {
+        const check = await ldcOrderPaid(c.env, o.id).catch(() => null)
+        if (check && check !== 'error' && check.cents === o.amount_cents) {
+          await c.env.DB.batch([
+            c.env.DB.prepare(
+              `UPDATE carpool_ldc_orders SET status = 'paid', trade_no = ?, paid_at = ?, updated_at = ? WHERE id = ?`,
+            ).bind(check.tradeNo, ts, ts, o.id),
+            c.env.DB.prepare(
+              `UPDATE carpool_members SET payment_status = 'confirmed', status = 'confirmed', payment_ref = ?, updated_at = ? WHERE id = ?`,
+            ).bind(check.tradeNo, ts, member.id),
+          ])
+          return c.json({ ok: true, status: 'confirmed', message: '系统已向 LINUX DO Credit 核验到账，自动确认收款' })
+        }
+      }
+    }
+
+    return c.json({
+      ok: true,
+      status: member.payment_status,
+      message: '暂未检测到新的 LDC 到账记录，如已完成支付请稍候几秒后再次点击校验',
+    })
+  })
+
+  // ---------- 11. 发现纠纷：立即上报管理员 + 返回含区块链校验的完整车辆证据包供自动生成 PDF ----------
+  async function buildEvidencePackage(db: D1Database, env: Env, rideId: string) {
+    const ride = await db
+      .prepare(
+        `SELECT r.*, u.username AS driver_username, p.name AS product_name
+         FROM carpool_rides r
+         JOIN users u ON u.id = r.driver_id
+         JOIN carpool_products p ON p.id = r.product_id
+         WHERE r.id = ?`,
+      )
+      .bind(rideId)
+      .first<Record<string, unknown>>()
+    if (!ride) return null
+
+    const [membersRes, blocksRes] = await Promise.all([
+      db
+        .prepare(
+          `SELECT m.seat_no, m.status, m.payment_status, m.joined_at, u.username
+           FROM carpool_members m JOIN users u ON u.id = m.user_id
+           WHERE m.ride_id = ? ORDER BY m.seat_no ASC, m.joined_at ASC`,
+        )
+        .bind(rideId)
+        .all<{ seat_no: number; status: string; payment_status: string; joined_at: number; username: string }>(),
+      db
+        .prepare('SELECT * FROM agreement_chain_blocks WHERE ride_id = ? ORDER BY block_index ASC')
+        .bind(rideId)
+        .all<ChainBlockRow>(),
+    ])
+
+    const blocks = blocksRes.results ?? []
+    const prevHashByIndex = new Map<number, string>()
+    for (const b of blocks) {
+      if (b.block_index <= 1) prevHashByIndex.set(b.block_index, GENESIS_PREV_HASH)
+      else {
+        const prev = await db
+          .prepare('SELECT block_hash FROM agreement_chain_blocks WHERE block_index < ? ORDER BY block_index DESC LIMIT 1')
+          .bind(b.block_index)
+          .first<{ block_hash: string }>()
+        prevHashByIndex.set(b.block_index, prev?.block_hash ?? GENESIS_PREV_HASH)
+      }
+    }
+    const chainVerified = await verifyAgreementChain(blocks, {
+      checkPrevLink: false,
+      prevHashByIndex,
+      hmacSecret: hmacSecretOf(env),
+    })
+
+    let diff: { type: 'equal' | 'add' | 'remove'; text: string }[] = []
+    let customParams: Record<string, string> = {}
+    try { diff = JSON.parse(String(ride.agreement_diff || '[]')) } catch {}
+    try { customParams = JSON.parse(String(ride.custom_params || '{}')) } catch {}
+
+    return {
+      generated_at: Date.now(),
+      ride: {
+        id: String(ride.id),
+        title: String(ride.title),
+        product_name: String(ride.product_name),
+        status: String(ride.status),
+        driver_username: String(ride.driver_username),
+        total_seats: Number(ride.total_seats),
+        occupied_seats: Number(ride.occupied_seats),
+        price_per_seat: String(ride.price_per_seat),
+        price_currency: String(ride.price_currency),
+        payment_method: String(ride.payment_method),
+        payment_plan_type: String(ride.payment_plan_type ?? 'full'),
+        period_start: String(ride.period_start ?? ''),
+        period_end: String(ride.period_end ?? ''),
+        subscription_cycle: String(ride.subscription_cycle ?? ''),
+        delivery_method: String(ride.delivery_method ?? ''),
+        departed_at: ride.departed_at ? Number(ride.departed_at) : null,
+        departure_block_hash: ride.departure_block_hash ? String(ride.departure_block_hash) : null,
+        agreement_modified: Boolean(ride.agreement_modified),
+        agreement_text: String(ride.agreement_text ?? ''),
+        agreement_diff: diff,
+        custom_params: customParams,
+      },
+      driver_credit: {
+        score: Number(ride.credit_score_snapshot ?? 0),
+        grade: String(ride.credit_grade_snapshot ?? 'B'),
+        recommendation: Number(ride.credit_score_snapshot ?? 0) >= 70 ? '推荐上车' : '正常/核实',
+      },
+      members: membersRes.results ?? [],
+      chain_verified: chainVerified,
+      chain_blocks: blocks,
+    }
+  }
+
+  app.get('/carpool/rides/:id/evidence', async (c) => {
+    const u = c.get('user')
+    if (!u) return c.json({ error: 'unauthorized', message: '请先登录' }, 401)
+    const id = c.req.param('id')
+    const ride = await c.env.DB.prepare('SELECT driver_id FROM carpool_rides WHERE id = ?').bind(id).first<{ driver_id: number }>()
+    if (!ride) return c.json({ error: 'not_found', message: '拼车不存在' }, 404)
+    const isMember = await c.env.DB.prepare('SELECT id FROM carpool_members WHERE ride_id = ? AND user_id = ?')
+      .bind(id, u.id)
+      .first()
+    if (ride.driver_id !== u.id && !isMember && !u.is_admin) {
+      return c.json({ error: 'forbidden', message: '仅本车车主、成员或管理员可导出存证报告' }, 403)
+    }
+    const evidence = await buildEvidencePackage(c.env.DB, c.env, id)
+    return c.json({ evidence })
+  })
+
+  app.post('/carpool/rides/:id/dispute', async (c) => {
+    const u = c.get('user')
+    if (!u) return c.json({ error: 'unauthorized', message: '请先登录' }, 401)
+    const id = c.req.param('id')
+    const body = await c.req.json<{ reason?: string; details?: string }>().catch(() => null)
+    const reason = (body?.reason ?? '拼车履约纠纷').trim().slice(0, 80)
+    const details = (body?.details ?? '').trim().slice(0, 500)
+
+    const ride = await c.env.DB.prepare('SELECT id, driver_id, title FROM carpool_rides WHERE id = ?')
+      .bind(id)
+      .first<{ id: string; driver_id: number; title: string }>()
+    if (!ride) return c.json({ error: 'not_found', message: '拼车不存在' }, 404)
+    const isMember = await c.env.DB.prepare('SELECT id FROM carpool_members WHERE ride_id = ? AND user_id = ?')
+      .bind(id, u.id)
+      .first()
+    if (ride.driver_id !== u.id && !isMember && !u.is_admin) {
+      return c.json({ error: 'forbidden', message: '仅本车车主或成员可以上报纠纷' }, 403)
+    }
+
+    const evidence = await buildEvidencePackage(c.env.DB, c.env, id)
+    if (!evidence) return c.json({ error: 'not_found', message: '拼车不存在' }, 404)
+
+    const ts = Date.now()
+    const ticketId = crypto.randomUUID()
+    const ticketContent = `[拼车纠纷上报 · ${ride.title} (${id.slice(0, 8)})] 申报人：@${u.username}｜类型：${reason}｜区块链校验：${evidence.chain_verified.valid ? `通过(${evidence.chain_verified.checked}区块)` : '异常'}｜说明：${details || '无'}`
+    await c.env.DB.prepare(
+      `INSERT INTO tickets (id, kind, category, user_id, content, payload, status, created_at)
+       VALUES (?, 'feedback', 'bug', ?, ?, ?, 'open', ?)`,
+    )
+      .bind(
+        ticketId,
+        u.id,
+        ticketContent,
+        JSON.stringify({ ride_id: id, reason, details, latest_block_hash: evidence.chain_verified.latest_hash }),
+        ts,
+      )
+      .run()
+
+    return c.json({
+      ok: true,
+      ticket_id: ticketId,
+      evidence: {
+        ...evidence,
+        dispute: {
+          reporter: u.username,
+          reason,
+          details,
+          reported_at: ts,
+        },
+      },
+    })
+  })
+
+  // ---------- 12. 支付宝口令红包（AES-256-GCM 加密提交 + 车主确认收款后销毁密文并写链） ----------
+  app.post('/carpool/rides/:id/redpacket', async (c) => {
+    const u = c.get('user')
+    if (!u) return c.json({ error: 'unauthorized', message: '请先登录' }, 401)
+    const id = c.req.param('id')
+    const body = await c.req.json<{ passcode?: string }>().catch(() => null)
+    const passcode = (body?.passcode ?? '').trim().slice(0, 120)
+    if (!passcode || passcode.length < 4) {
+      return c.json({ error: 'invalid_passcode', message: '请填写有效的支付宝口令红包口令（至少 4 个字符）' }, 400)
+    }
+
+    const [ride, member] = await Promise.all([
+      c.env.DB.prepare('SELECT id, driver_id, title, payment_method FROM carpool_rides WHERE id = ?')
+        .bind(id)
+        .first<{ id: string; driver_id: number; title: string; payment_method: string }>(),
+      c.env.DB.prepare(
+        `SELECT id, status FROM carpool_members WHERE ride_id = ? AND user_id = ? AND status NOT IN ('left', 'kicked', 'rejected', 'pending_approval')`,
+      )
+        .bind(id, u.id)
+        .first<{ id: string; status: string }>(),
+    ])
+    if (!ride || !member) return c.json({ error: 'not_found', message: '您尚未通过车主审查或不是本车正式成员' }, 403)
+    if (ride.payment_method !== 'alipay_redpacket') {
+      return c.json({ error: 'invalid_method', message: '本车未采用支付宝口令红包支付方式' }, 400)
+    }
+
+    const { cipher, iv } = await encryptSensitiveText(hmacSecretOf(c.env), passcode)
+    const ts = Date.now()
+    await c.env.DB.prepare(
+      `UPDATE carpool_members
+       SET redpacket_cipher = ?, redpacket_iv = ?, redpacket_submitted_at = ?, payment_status = 'submitted', updated_at = ?
+       WHERE id = ?`,
+    )
+      .bind(cipher, iv, ts, ts, member.id)
+      .run()
+
+    await sendSiteNotice(
+      c.env.DB,
+      u.id,
+      ride.driver_id,
+      '收到加密的支付宝口令红包',
+      `[拼车 · ${ride.title}] 成员 @${u.username} 已提交加密的支付宝口令红包，请前往拼车详情解密领取，领取后请及时点击「确认收到口令红包」。`,
+    )
+
+    return c.json({ ok: true })
+  })
+
+  app.post('/carpool/rides/:id/confirm-redpacket', async (c) => {
+    const u = c.get('user')
+    if (!u) return c.json({ error: 'unauthorized', message: '请先登录' }, 401)
+    const id = c.req.param('id')
+    const body = await c.req.json<{ member_id?: string }>().catch(() => null)
+    if (!body?.member_id) return c.json({ error: 'invalid_member', message: '缺少成员 ID' }, 400)
+
+    const [ride, member] = await Promise.all([
+      c.env.DB.prepare('SELECT id, product_id, driver_id, title FROM carpool_rides WHERE id = ?')
+        .bind(id)
+        .first<{ id: string; product_id: string; driver_id: number; title: string }>(),
+      c.env.DB.prepare(
+        `SELECT m.id, m.user_id, u.username FROM carpool_members m JOIN users u ON u.id = m.user_id WHERE m.id = ? AND m.ride_id = ?`,
+      )
+        .bind(body.member_id, id)
+        .first<{ id: string; user_id: number; username: string }>(),
+    ])
+    if (!ride || !member) return c.json({ error: 'not_found', message: '车次或成员不存在' }, 404)
+    if (ride.driver_id !== u.id && !u.is_admin) return c.json({ error: 'forbidden', message: '只有车主可以确认收到口令红包' }, 403)
+
+    const ts = Date.now()
+    // 确认收到后立刻销毁密文实现前向保密，并标记交易成功（保留纠纷申诉通道）
+    await c.env.DB.prepare(
+      `UPDATE carpool_members
+       SET payment_status = 'confirmed', status = 'confirmed', redpacket_confirmed_at = ?,
+           redpacket_cipher = NULL, redpacket_iv = NULL, updated_at = ?
+       WHERE id = ?`,
+    )
+      .bind(ts, ts, member.id)
+      .run()
+
+    const block = await appendAgreementBlock(
+      c.env.DB,
+      {
+        eventType: 'redpacket_confirmed',
+        rideId: id,
+        productId: ride.product_id,
+        actorId: u.id,
+        timestamp: ts,
+        payload: {
+          member_id: member.id,
+          member_username: member.username,
+          confirmed_by_driver: u.username,
+          note: '支付宝口令红包已由车主确认收款（口令密文已安全销毁，保留纠纷申诉通道）',
+        },
+      },
+      hmacSecretOf(c.env),
+    )
+
+    await sendSiteNotice(
+      c.env.DB,
+      u.id,
+      member.user_id,
+      '车主已确认收到支付宝口令红包',
+      `[拼车 · ${ride.title}] 车主 @${u.username} 已确认收到您的支付宝口令红包，付款已标记成功（口令密文已销毁，如后续发生履约问题仍可随时发起「发现纠纷」申诉）。`,
+    )
+
+    return c.json({ ok: true, chain_block: block })
   })
 }

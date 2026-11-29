@@ -23,6 +23,7 @@ export type ChainEventType =
   | 'ride_departed'
   | 'ride_delivered'
   | 'ride_completed'
+  | 'redpacket_confirmed'
 
 export type ChainBlockRow = {
   block_index: number
@@ -361,47 +362,49 @@ export function evaluateDriverCredit(input: {
   avgRating?: number | null
   reviewCount?: number
 }): DriverCreditEvaluation {
-  let score = Math.round(input.trustScore * 0.72 + Math.min(4, Math.max(0, input.trustLevel)) * 4)
-  score += Math.min(12, input.completedRides * 3)
-  score += Math.min(6, Math.floor(input.totalShares / 3))
+  // 对齐社区真实信用分布（TL2 正常用户约 45-50 分）：无违规记录默认给予良好基线，不误伤正常用户
+  const lvBonus = input.trustLevel >= 3 ? 12 : input.trustLevel >= 2 ? 8 : input.trustLevel >= 1 ? 4 : 0
+  const cleanBonus = input.cancelledRides === 0 && input.badReports === 0 ? 15 : 0
+  let score = Math.round(input.trustScore + lvBonus + cleanBonus)
+  score += Math.min(15, input.completedRides * 4)
+  score += Math.min(8, Math.floor(input.totalShares / 2))
   score -= input.cancelledRides * 12
-  score -= input.badReports * 10
+  score -= input.badReports * 14
   if (input.reviewCount && input.reviewCount > 0 && typeof input.avgRating === 'number') {
-    // 双向评价反哺信用分：高于 4 分加分，低于 3.5 分扣分
-    score += Math.round((input.avgRating - 3.8) * Math.min(6, input.reviewCount) * 1.5)
+    score += Math.round((input.avgRating - 3.8) * Math.min(6, input.reviewCount) * 2)
   }
   score = Math.max(0, Math.min(100, score))
 
   let grade: DriverCreditGrade = 'B'
-  let riskLevel: 'low' | 'medium' | 'high' = 'medium'
-  let recommendation = '可谨慎上车'
-  let summary = '车主信用处于常规区间，建议仔细核对协议改动条款与周期后再付款。'
+  let riskLevel: 'low' | 'medium' | 'high' = 'low'
+  let recommendation = '正常可上车'
+  let summary = '车主信用状态正常、无异常违约记录，核对协议与周期后即可放心上车。'
 
-  if (score >= 88) {
+  if (score >= 85) {
     grade = 'S'
     riskLevel = 'low'
     recommendation = '强烈推荐上车'
-    summary = '车主社区信用极高、履约记录稳定，属于高可信优质车主。'
-  } else if (score >= 75) {
+    summary = '车主社区信用极高、履约记录优秀，属于高可信优质车主。'
+  } else if (score >= 70) {
     grade = 'A'
     riskLevel = 'low'
     recommendation = '推荐上车'
-    summary = '车主信用良好且无明显异常记录，可放心按协议上车。'
-  } else if (score >= 60) {
+    summary = '车主信用良好且无违规记录，可放心按协议上车。'
+  } else if (score >= 50) {
     grade = 'B'
-    riskLevel = 'medium'
-    recommendation = '可谨慎上车'
-    summary = '车主信用中等，建议核对协议 diff 差异与联系方式，确认交付方式。'
-  } else if (score >= 45) {
+    riskLevel = 'low'
+    recommendation = '正常可上车'
+    summary = '车主信用处于正常区间，建议核对协议条款与周期后按计划付款。'
+  } else if (score >= 35) {
     grade = 'C'
-    riskLevel = 'high'
+    riskLevel = 'medium'
     recommendation = '建议核实后上车'
-    summary = '车主信用偏低或履约历史较少，请先与车主充分沟通并留存链上协议凭证。'
+    summary = '车主存在历史取消或异常记录，请先沟通确认交付方式并优先使用分批付款。'
   } else {
     grade = 'D'
     riskLevel = 'high'
     recommendation = '高风险，不建议上车'
-    summary = '车主当前信用分过低或存在较多异常记录，建议优先选择更高评级车次。'
+    summary = '车主存在较多违约或异常记录，建议优先选择更高等级车次。'
   }
 
   const driverReminders: string[] = [
@@ -423,10 +426,11 @@ export function evaluateDriverCredit(input: {
 
 // ---------- 拼车支付链接生成（LDC / 常规收款方式，不含加密货币） ----------
 
-export type CarpoolPaymentMethod = 'ldc' | 'alipay' | 'wechat' | 'custom_link'
+export type CarpoolPaymentMethod = 'ldc' | 'alipay_redpacket' | 'alipay' | 'wechat' | 'custom_link'
 
 const METHOD_LABEL: Record<CarpoolPaymentMethod, string> = {
   ldc: 'LINUX DO Credit (LDC)',
+  alipay_redpacket: '人民币 · 支付宝口令红包（脱离平台监管）',
   alipay: '支付宝',
   wechat: '微信支付',
   custom_link: '自定义收款链接',
@@ -498,5 +502,159 @@ export function buildCarpoolPaymentLink(input: {
     amount,
     target,
     orderMemo,
+  }
+}
+
+
+export type PaymentPlanType = 'full' | 'weekly' | 'biweekly' | 'monthly' | 'custom'
+
+export type PaymentInstallment = {
+  index: number
+  due_date: string
+  amount: string
+  currency: string
+  url: string
+  memo: string
+}
+
+function formatDateIso(ms: number): string {
+  const d = new Date(ms)
+  const y = d.getUTCFullYear()
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0')
+  const day = String(d.getUTCDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+/**
+ * 根据总车费、订阅起止时间与分期模式（一次性 / 按周 / 每两周 / 按月 / 自定义期数）
+ * 自动生成每期付款金额、付款日期与独立 LINUX DO Credit / 收款支付链接。
+ */
+export function buildInstallmentPaymentSchedule(input: {
+  origin?: string
+  method: string
+  target: string
+  totalAmount: string
+  currency?: string
+  rideId: string
+  planType?: string
+  installmentCount?: number
+  periodStart?: string
+  periodEnd?: string
+  ldcBase?: string
+  nowMs?: number
+}): { planType: PaymentPlanType; installmentCount: number; schedule: PaymentInstallment[] } {
+  const planType: PaymentPlanType =
+    input.planType === 'weekly' ||
+    input.planType === 'biweekly' ||
+    input.planType === 'monthly' ||
+    input.planType === 'custom'
+      ? input.planType
+      : 'full'
+
+  const DAY_MS = 24 * 60 * 60 * 1000
+  const startMs = input.periodStart && Number.isFinite(Date.parse(input.periodStart))
+    ? Date.parse(input.periodStart)
+    : (input.nowMs ?? Date.now())
+  const endMs = input.periodEnd && Number.isFinite(Date.parse(input.periodEnd))
+    ? Date.parse(input.periodEnd)
+    : startMs + 30 * DAY_MS
+  const spanDays = Math.max(1, Math.round((endMs - startMs) / DAY_MS))
+
+  let count = 1
+  let stepDays = 0
+  if (planType === 'weekly') {
+    stepDays = 7
+    count = Math.max(2, Math.min(12, Math.round(spanDays / 7) || 4))
+  } else if (planType === 'biweekly') {
+    stepDays = 14
+    count = Math.max(2, Math.min(12, Math.round(spanDays / 14) || 2))
+  } else if (planType === 'monthly') {
+    stepDays = 30
+    count = Math.max(2, Math.min(12, Math.round(spanDays / 30) || 3))
+  } else if (planType === 'custom') {
+    count = Math.max(2, Math.min(12, Math.round(Number(input.installmentCount ?? 2)) || 2))
+    stepDays = Math.max(1, Math.floor(spanDays / count))
+  }
+
+  const totalNum = Number.parseFloat(input.totalAmount)
+  const totalCents = Number.isFinite(totalNum) && totalNum > 0 ? Math.round(totalNum * 100) : 0
+  const baseCents = Math.floor(totalCents / count)
+  const remainder = totalCents - baseCents * count
+  const currency = (input.currency || (input.method === 'ldc' ? 'LDC' : 'CNY')).trim().toUpperCase().slice(0, 12)
+
+  const schedule: PaymentInstallment[] = []
+  for (let i = 0; i < count; i++) {
+    const cents = i === count - 1 ? baseCents + remainder : baseCents
+    const amtStr = String(Number((cents / 100).toFixed(2)))
+    const dueMs = startMs + i * stepDays * DAY_MS
+    const dueDate = formatDateIso(dueMs)
+    const perRideId = count > 1 ? `${input.rideId.slice(0, 8)}-P${i + 1}` : input.rideId
+    const link = buildCarpoolPaymentLink({
+      origin: input.origin,
+      method: input.method,
+      target: input.target,
+      amount: amtStr,
+      currency,
+      rideId: perRideId,
+      ldcBase: input.ldcBase,
+    })
+    schedule.push({
+      index: i + 1,
+      due_date: dueDate,
+      amount: amtStr,
+      currency,
+      url: link.url,
+      memo: count > 1 ? `DO-CAR-${input.rideId.slice(0, 8).toUpperCase()}-P${i + 1}` : link.orderMemo,
+    })
+  }
+
+  return { planType, installmentCount: count, schedule }
+}
+
+
+// ---------- 敏感数据 AES-256-GCM 加密（用于支付宝口令红包等高敏凭据） ----------
+
+async function deriveAesKey(secret: string): Promise<CryptoKey> {
+  const raw = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(secret || 'do-exchange-aes-fallback-key'))
+  return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt'])
+}
+
+function bytesToB64(bytes: Uint8Array): string {
+  let s = ''
+  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i])
+  return btoa(s)
+}
+
+function b64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64)
+  const out = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
+  return out
+}
+
+export async function encryptSensitiveText(secret: string, plaintext: string): Promise<{ cipher: string; iv: string }> {
+  const key = await deriveAesKey(secret)
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const enc = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    key,
+    new TextEncoder().encode(plaintext),
+  )
+  return { cipher: bytesToB64(new Uint8Array(enc)), iv: bytesToB64(iv) }
+}
+
+export async function decryptSensitiveText(secret: string, cipherB64: string, ivB64: string): Promise<string | null> {
+  try {
+    const key = await deriveAesKey(secret)
+    const iv = b64ToBytes(ivB64)
+    const cipher = b64ToBytes(cipherB64)
+    const plain = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: iv as unknown as BufferSource },
+      key,
+      cipher as unknown as BufferSource,
+    )
+    return new TextDecoder().decode(plain)
+  } catch {
+    return null
   }
 }

@@ -144,6 +144,7 @@ const EVENT_LABELS: Record<ChainBlock['event_type'], string> = {
   ride_departed: '车满发车 · 周期与协议封链存证',
   ride_delivered: '车主标记已发放拼车权益',
   ride_completed: '拼车周期履约完结',
+  redpacket_confirmed: '支付宝口令红包确认收款（密文已销毁）',
 }
 
 export function ChainProofCard({

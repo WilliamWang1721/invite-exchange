@@ -129,6 +129,7 @@ export function AdminCarpoolPanel({ version, onChanged }: { version: number; onC
                     <Badge variant={p.active ? 'default' : 'secondary'}>{p.active ? '已上架' : '已下架'}</Badge>
                     <Badge variant="outline">车主费 {ldc(p.driver_fee_cents)} LDC</Badge>
                     <Badge variant="outline">成员费 {ldc(p.rider_fee_cents)} LDC</Badge>
+                    <Badge variant="outline">开车 TL ≥ {p.min_driver_trust_level ?? 2}</Badge>
                     <Badge variant="outline">自选门槛 ≥ {p.min_trust_pick} 分</Badge>
                     <Badge variant="outline">{p.param_schema.length} 个参数</Badge>
                   </div>
@@ -243,6 +244,8 @@ function CarpoolProductEditorDialog({
   const [riderFee, setRiderFee] = useState('0')
   const [platformPenalty, setPlatformPenalty] = useState('5')
   const [lowCreditBond, setLowCreditBond] = useState('20')
+  const [minDriverTrustLevel, setMinDriverTrustLevel] = useState('2')
+  const [applyDeposit, setApplyDeposit] = useState('5')
   const [minTrustPick, setMinTrustPick] = useState('60')
   const [defaultCurrency, setDefaultCurrency] = useState('LDC')
   const [standardAgreement, setStandardAgreement] = useState(DEFAULT_AGREEMENT)
@@ -260,6 +263,8 @@ function CarpoolProductEditorDialog({
       setRiderFee('0')
       setPlatformPenalty('5')
       setLowCreditBond('20')
+      setMinDriverTrustLevel('2')
+      setApplyDeposit('5')
       setMinTrustPick('60')
       setDefaultCurrency('LDC')
       setStandardAgreement(DEFAULT_AGREEMENT)
@@ -273,6 +278,8 @@ function CarpoolProductEditorDialog({
       setRiderFee(ldc(target.rider_fee_cents))
       setPlatformPenalty(ldc(target.platform_penalty_cents ?? 500))
       setLowCreditBond(ldc(target.low_credit_bond_cents ?? 2000))
+      setMinDriverTrustLevel(String(target.min_driver_trust_level ?? 2))
+      setApplyDeposit(ldc(target.apply_deposit_cents ?? 500))
       setMinTrustPick(String(target.min_trust_pick ?? 60))
       setDefaultCurrency(target.default_currency || 'LDC')
       setStandardAgreement(target.standard_agreement || DEFAULT_AGREEMENT)
@@ -308,6 +315,8 @@ function CarpoolProductEditorDialog({
         rider_fee_cents: parseLdc(riderFee) ?? 0,
         platform_penalty_cents: parseLdc(platformPenalty) ?? 500,
         low_credit_bond_cents: parseLdc(lowCreditBond) ?? 2000,
+        min_driver_trust_level: Number(minDriverTrustLevel) || 0,
+        apply_deposit_cents: parseLdc(applyDeposit) ?? 500,
         min_trust_pick: Number(minTrustPick) || 60,
         default_currency: defaultCurrency,
         standard_agreement: standardAgreement.trim() || DEFAULT_AGREEMENT,
@@ -383,12 +392,30 @@ function CarpoolProductEditorDialog({
 
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
+              <Label>车主社区等级门槛</Label>
+              <select
+                className="h-9 rounded-md border bg-background px-2 text-sm"
+                value={minDriverTrustLevel}
+                onChange={(e) => setMinDriverTrustLevel(e.target.value)}
+              >
+                <option value="0">不限（TL ≥ 0）</option>
+                <option value="1">1 级及以上（TL ≥ 1）</option>
+                <option value="2">2 级及以上（TL ≥ 2 · 推荐）</option>
+                <option value="3">3 级及以上（TL ≥ 3）</option>
+                <option value="4">4 级（TL ≥ 4）</option>
+              </select>
+            </div>
+            <div className="flex flex-col gap-1.5">
               <Label>成员退车平台违约金（LDC）</Label>
               <Input value={platformPenalty} onChange={(e) => setPlatformPenalty(e.target.value)} placeholder="5" />
             </div>
             <div className="flex flex-col gap-1.5">
               <Label>C/D 级低信用车主保证金（LDC）</Label>
               <Input value={lowCreditBond} onChange={(e) => setLowCreditBond(e.target.value)} placeholder="20" />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label>车主审查模式上车押金（LDC）</Label>
+              <Input value={applyDeposit} onChange={(e) => setApplyDeposit(e.target.value)} placeholder="5" />
             </div>
           </div>
 

@@ -24,6 +24,15 @@ export type DriverCreditEvaluation = {
   driverReminders: string[]
 }
 
+export type PaymentInstallment = {
+  index: number
+  due_date: string
+  amount: string
+  currency: string
+  url: string
+  memo: string
+}
+
 export type CarpoolProduct = {
   id: string
   key: string
@@ -35,6 +44,9 @@ export type CarpoolProduct = {
   standard_agreement: string
   param_schema: CarpoolParamField[]
   min_trust_pick: number
+  min_driver_trust_level?: number
+  apply_deposit_cents?: number
+  can_drive?: boolean
   default_currency: string
   platform_penalty_cents?: number
   low_credit_bond_cents?: number
@@ -49,7 +61,7 @@ export type CarpoolRideSummary = {
   product_id: string
   product_name: string
   driver_id: number
-  driver_username: string
+  driver_username: string | null
   driver_avatar: string | null
   driver_trust_level: number
   title: string
@@ -70,6 +82,11 @@ export type CarpoolRideSummary = {
   payment_method: string
   payment_target?: string | null
   payment_link?: string | null
+  payment_plan_type?: string
+  installment_count?: number
+  payment_schedule?: PaymentInstallment[]
+  require_approval?: boolean
+  apply_deposit_cents?: number
   contact_info?: string | null
   period_start: string
   period_end: string
@@ -108,6 +125,8 @@ export type CarpoolMember = {
   contact_note: string
   needs_reconsent?: number
   delivery_confirmed_at?: number | null
+  redpacket_submitted?: boolean
+  redpacket_passcode?: string | null
   joined_at: number
   username: string
   avatar_url: string | null
@@ -119,7 +138,7 @@ export type ChainBlock = {
   block_hash: string
   prev_hash: string
   timestamp: number
-  event_type: 'ride_created' | 'agreement_amended' | 'member_joined' | 'member_reconsented' | 'member_left' | 'member_kicked' | 'ride_cancelled' | 'ride_departed' | 'ride_delivered' | 'ride_completed'
+  event_type: 'ride_created' | 'agreement_amended' | 'member_joined' | 'member_reconsented' | 'member_left' | 'member_kicked' | 'ride_cancelled' | 'ride_departed' | 'ride_delivered' | 'ride_completed' | 'redpacket_confirmed'
   ride_id: string
   product_id: string
   actor_id: number
@@ -214,6 +233,8 @@ export const carpoolApi = {
       }
       driver_credit: DriverCreditEvaluation
       members: CarpoolMember[]
+      pending_applicants: CarpoolMember[]
+      is_pending_applicant: boolean
       reviews: CarpoolReview[]
       pending_reconsent_count: number
       my_needs_reconsent: boolean
@@ -237,7 +258,10 @@ export const carpoolApi = {
     price_currency: string
     payment_method: string
     payment_target: string
-    contact_info: string
+    payment_plan_type?: string
+    installment_count?: number
+    contact_info?: string
+    require_approval?: boolean
     period_start?: string
     period_end?: string
     subscription_cycle?: string
@@ -269,7 +293,10 @@ export const carpoolApi = {
   ) =>
     request<{
       ok: boolean
-      seat_no: number
+      pending_approval?: boolean
+      apply_deposit_cents?: number
+      message?: string
+      seat_no?: number
       departed: boolean
       contact_info: string
       payment_link: string
@@ -382,6 +409,41 @@ export const carpoolApi = {
       { method: 'POST', body: JSON.stringify(body) },
     ),
 
+  reviewApplicant: (rideId: string, body: { member_id: string; action: 'approve' | 'reject'; note?: string }) =>
+    request<{ ok: boolean; status: string; seat_no?: number }>(
+      `/carpool/rides/${encodeURIComponent(rideId)}/review-applicant`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+
+  submitRedpacket: (rideId: string, passcode: string) =>
+    request<{ ok: boolean }>(`/carpool/rides/${encodeURIComponent(rideId)}/redpacket`, {
+      method: 'POST',
+      body: JSON.stringify({ passcode }),
+    }),
+
+  confirmRedpacket: (rideId: string, member_id: string) =>
+    request<{ ok: boolean; chain_block: ChainBlock }>(`/carpool/rides/${encodeURIComponent(rideId)}/confirm-redpacket`, {
+      method: 'POST',
+      body: JSON.stringify({ member_id }),
+    }),
+
+  verifyPayment: (rideId: string) =>
+    request<{ ok: boolean; status: string; message: string }>(
+      `/carpool/rides/${encodeURIComponent(rideId)}/verify-payment`,
+      { method: 'POST' },
+    ),
+
+  reportDispute: (rideId: string, body: { reason: string; details?: string }) =>
+    request<{ ok: boolean; ticket_id: string; evidence: import('./carpool-evidence-pdf').CarpoolEvidencePackage }>(
+      `/carpool/rides/${encodeURIComponent(rideId)}/dispute`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+
+  getEvidence: (rideId: string) =>
+    request<{ evidence: import('./carpool-evidence-pdf').CarpoolEvidencePackage }>(
+      `/carpool/rides/${encodeURIComponent(rideId)}/evidence`,
+    ),
+
   verifyChain: (rideId?: string) =>
     request<ChainVerifyResult>(`/carpool/chain/verify${rideId ? `?ride_id=${encodeURIComponent(rideId)}` : ''}`),
 
@@ -420,6 +482,8 @@ export const carpoolApi = {
       default_currency?: string
       platform_penalty_cents?: number
       low_credit_bond_cents?: number
+      min_driver_trust_level?: number
+      apply_deposit_cents?: number
     }) =>
       request<{ ok: boolean; id: string }>('/admin/carpool/products', {
         method: 'POST',
@@ -440,6 +504,8 @@ export const carpoolApi = {
         default_currency: string
         platform_penalty_cents: number
         low_credit_bond_cents: number
+        min_driver_trust_level: number
+        apply_deposit_cents: number
         active: boolean
       }>,
     ) =>

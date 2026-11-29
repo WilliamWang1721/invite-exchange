@@ -164,6 +164,16 @@ export default function App() {
     }
   }
 
+  // 首次访问整站时自动弹出通俗操作引导（未登录也能先看玩法）
+  useEffect(() => {
+    try {
+      if (!localStorage.getItem('do_exchange_site_guide_v1')) {
+        setGuideOpen(true)
+        localStorage.setItem('do_exchange_site_guide_v1', '1')
+      }
+    } catch {}
+  }, [])
+
   const closeGuide = () => {
     setGuideOpen(false)
     // 中途关掉也算看过，下次不再自动弹；右上角随时可以重看
