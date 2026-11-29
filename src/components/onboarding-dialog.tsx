@@ -18,7 +18,7 @@ type Step = { icon: ReactNode; title: string; intro: string; points: { icon: Rea
 const STEPS: Step[] = [
   {
     icon: <Ticket />,
-    title: '欢迎来到邀请码交换',
+    title: '欢迎来到 DO Exchange',
     intro: '这里把大家手里多余的产品邀请码集中起来，送给需要的人。用 LINUX DO 账号登录就能用。',
     points: [
       { icon: <Gift />, text: '有多余的码，放进来分享给别人。' },

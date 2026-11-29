@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Bot, CircleHelp, Coins, KeyRound, LogIn, LogOut, MessageSquarePlus, Search, Sparkles, Ticket } from 'lucide-react'
+import { Bot, CarFront, CircleHelp, Coins, KeyRound, LogIn, LogOut, MessageSquarePlus, Search, Sparkles, Ticket } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
@@ -18,6 +18,7 @@ import { Toaster } from '@/components/ui/sonner'
 
 import { api, type Limits, type User } from '@/lib/api'
 import { SquarePage } from '@/pages/square'
+import { CarpoolPage } from '@/pages/carpool'
 import { SharePage } from '@/pages/share'
 import { MinePage } from '@/pages/mine'
 import { AdminPage } from '@/pages/admin'
@@ -42,8 +43,8 @@ import { extrasApi } from '@/lib/extras-api'
 import { MAPP, sdk } from '@/lib/mapp'
 import { MappQueueNotice } from '@/components/mapp-queue-notice'
 
-type Tab = 'square' | 'share' | 'mine' | 'rank' | 'trust' | 'status' | 'admin' | 'search'
-const TABS: Tab[] = ['square', 'share', 'mine', 'rank', 'trust', 'status', 'admin', 'search']
+type Tab = 'square' | 'carpool' | 'share' | 'mine' | 'rank' | 'trust' | 'status' | 'admin' | 'search'
+const TABS: Tab[] = ['square', 'carpool', 'share', 'mine', 'rank', 'trust', 'status', 'admin', 'search']
 
 const LOGIN_ERRORS: Record<string, string> = {
   state: '登录超时或被打断，请再试一次',
@@ -253,10 +254,17 @@ export default function App() {
           <div className="mx-auto flex min-h-14 max-w-5xl flex-wrap items-center gap-x-2 gap-y-2 px-4 py-2 lg:flex-nowrap lg:gap-x-4">
             <a href="#square" onClick={() => go('square')} className="flex shrink-0 items-center gap-2 font-semibold">
               <Ticket className="size-5 shrink-0" />
-              <span>邀请码交换</span>
+              <span>DO Exchange</span>
             </a>
             <TabsList className="ml-2 hidden lg:inline-flex">
-              <TabsTrigger value="square">广场</TabsTrigger>
+              <TabsTrigger value="square" className="gap-1.5">
+                <Ticket className="size-3.5" />
+                邀请码
+              </TabsTrigger>
+              <TabsTrigger value="carpool" className="gap-1.5">
+                <CarFront className="size-3.5" />
+                拼车
+              </TabsTrigger>
               <TabsTrigger value="share">分享</TabsTrigger>
               <TabsTrigger value="rank">排行榜</TabsTrigger>
               <TabsTrigger value="trust">信用</TabsTrigger>
@@ -345,7 +353,8 @@ export default function App() {
           </div>
           <div className="mx-auto max-w-5xl px-4 pb-3 lg:hidden">
             <TabsList className="w-full">
-              <TabsTrigger value="square">广场</TabsTrigger>
+              <TabsTrigger value="square">邀请码</TabsTrigger>
+              <TabsTrigger value="carpool">拼车</TabsTrigger>
               <TabsTrigger value="share">分享</TabsTrigger>
 
               <TabsTrigger value="rank">排行</TabsTrigger>
@@ -366,6 +375,9 @@ export default function App() {
               onGoShare={goShare}
               initialQuery={squareQuery}
             />
+          </TabsContent>
+          <TabsContent value="carpool">
+            <CarpoolPage user={user} version={version} onChanged={refresh} />
           </TabsContent>
           <TabsContent value="share">
             <SharePage
@@ -416,7 +428,7 @@ export default function App() {
       </Tabs>
 
       <footer className="mx-auto flex max-w-5xl flex-col gap-3 px-4 pb-10 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
-        <span>码池里的邀请码对所有人隐藏，只有领取人和分享者能看到。码用不了可以在「我的 → 我领到的」里反馈。</span>
+        <span>DO Exchange · 邀请码交换与安全拼车平台：邀请码默认隐藏、拼车协议区块链存证，遇到问题可查看疑难解答或反馈。</span>
         <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
           <Button
             variant="outline"

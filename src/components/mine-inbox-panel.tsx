@@ -88,7 +88,7 @@ export function MineInboxPanel({ version }: { version: number }) {
     setBrowserPerm(perm)
     if (perm === 'granted') {
       setBrowserOn(true)
-      sendBrowserNotify('邀请码交换', '浏览器网页推送通知已开启！', 'ie-test')
+      sendBrowserNotify('DO Exchange', '浏览器网页推送通知已开启！', 'ie-test')
       toast('已开启浏览器网页推送通知')
     } else if (perm === 'unsupported') {
       toast.error('当前浏览器不支持网页推送通知')
@@ -175,7 +175,7 @@ export function MineInboxPanel({ version }: { version: number }) {
                   type="button"
                   size="sm"
                   variant="outline"
-                  onClick={() => sendBrowserNotify('邀请码交换 · 测试通知', '浏览器网页推送通知工作正常！')}
+                  onClick={() => sendBrowserNotify('DO Exchange · 测试通知', '浏览器网页推送通知工作正常！')}
                 >
                   测试推送
                 </Button>

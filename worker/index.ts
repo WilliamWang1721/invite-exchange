@@ -17,6 +17,9 @@ import { mountSearch } from './search'
 import { dispatchUserNotify, mountExtras, pruneColdData } from './extras'
 import { drainDeferredJobs } from './defer-queue'
 import { mountCluster, refreshClusterHealth } from './cluster'
+import { mountCarpool } from './carpool'
+import { mountFaq } from './faq'
+import { mountAdminStats, refreshAdminOverviewDaily } from './admin-stats'
 import { applyFormatPrefix, checkAgainstFormat, formatFromPattern, formatHint, looksLikeUrl, parseFormat, storedFormat } from './code-format'
 import {
   computeTrust, handleStakeNotify, restrictedMessage, settleStake, rewardPctFor, runTrustJobs, scaledLimit, trustAdmin, trustApp, trustDev,
@@ -495,7 +498,7 @@ const PASSKEY_COOKIE_PATH = '/api/auth/passkey'
 const PASSKEY_CHALLENGE_MS = 5 * 60 * 1000
 const PASSKEY_MAX_PER_USER = 10
 const PASSKEY_NAME_MAX = 40
-const PASSKEY_RP_NAME = '邀请码交换'
+const PASSKEY_RP_NAME = 'DO Exchange'
 
 type PasskeyRow = {
   id: string
@@ -1116,9 +1119,9 @@ async function loadPublicProducts(db: D1Database, anon = false): Promise<PublicP
                     AND o.expires_at > strftime('%s', 'now') * 1000)`)} AS queue_reserved,
                 ${stat(`(SELECT COUNT(*) FROM relay_deposits q
                   WHERE q.product_key = p.key AND q.queued = 1 AND q.status = 'paid')`)} AS queue_count,
-                ${stat(`(SELECT COUNT(*) FROM codes c WHERE c.product_key = p.key AND c.status = 'available')`)} AS available_codes,
+                ${stat(`(SELECT COUNT(*) FROM codes c WHERE c.product_key = p.key AND c.status = 'available' AND (c.expires_at IS NULL OR c.expires_at > strftime('%s', 'now') * 1000))`)} AS available_codes,
                 ${stat(`(SELECT COALESCE(SUM(${REMAINING}), 0) FROM codes c
-                  WHERE c.product_key = p.key AND c.status = 'available')`)} AS available,
+                  WHERE c.product_key = p.key AND c.status = 'available' AND (c.expires_at IS NULL OR c.expires_at > strftime('%s', 'now') * 1000))`)} AS available,
                 ${stat(`(SELECT COUNT(*) FROM claims x WHERE x.product_key = p.key)`)} AS claimed,
                 ${stat(`(SELECT MAX(c.created_at) FROM codes c
                   WHERE c.product_key = p.key AND c.status <> 'withdrawn')`, 'NULL')} AS last_shared_at
@@ -1132,7 +1135,7 @@ async function loadPublicProducts(db: D1Database, anon = false): Promise<PublicP
       .prepare(
         // 没登录时全站总数也不算「未登录不可查看」的产品
         `SELECT (SELECT COALESCE(SUM(${REMAINING}), 0) FROM codes c JOIN products p ON p.key = c.product_key
-                  WHERE c.status = 'available' AND p.active = 1${onlyOpen}) AS available,
+                  WHERE c.status = 'available' AND (c.expires_at IS NULL OR c.expires_at > strftime('%s', 'now') * 1000) AND p.active = 1${onlyOpen}) AS available,
                 ${
                   anon
                     ? `(SELECT COUNT(*) FROM claims x JOIN products p ON p.key = x.product_key WHERE p.login_required = 0)`
@@ -1182,13 +1185,12 @@ function dropProductsCache(c: Context<AppEnv>) {
   if (wait) wait(p)
 }
 
-/** 强制提供有效期模式：过了有效期的可用码自动销毁（清空码内容、取消排队留码、解绑未退接力记录） */
+/** 过了有效期的可用码自动下架销毁（清空码内容、取消排队留码、解绑未退接力记录，适用于所有填了有效期的码） */
 async function destroyExpiredCodes(env: Env, at = now(), waitUntil?: WaitUntil): Promise<number> {
   const { results } = await env.DB.prepare(
     `SELECT c.id
-       FROM codes c JOIN products p ON p.key = c.product_key
+       FROM codes c
       WHERE c.status = 'available' AND c.expires_at IS NOT NULL AND c.expires_at <= ?
-        AND p.expiry_mode = 'required'
       LIMIT 200`,
   )
     .bind(at)
@@ -2438,11 +2440,14 @@ async function grantCode(
         AND NOT EXISTS (SELECT 1 FROM claims y WHERE y.user_id = ?2 AND y.product_key = ?4 AND y.void_at IS NULL)
         AND NOT EXISTS (SELECT 1 FROM claims v WHERE v.user_id = ?2 AND v.code_id = c.id)
         AND (SELECT COUNT(*) FROM claims z WHERE z.user_id = ?2 AND z.claimed_at > ?5) < ?6
-      -- 复合发码算法（v2）：24 小时内临期码按 1 小时桶做 EDF 抢救，桶内按分享者有效被领次数（排除作废）公平轮转，避免单人批量临期码造成饥饿
-      ORDER BY CASE WHEN c.expires_at IS NOT NULL AND c.expires_at <= ?3 + 86400000 THEN 0 ELSE 1 END,
-               CASE WHEN c.expires_at IS NOT NULL AND c.expires_at <= ?3 + 86400000 THEN CAST((c.expires_at - ?3) / 3600000 AS INTEGER) ELSE 999999 END,
-               (SELECT COUNT(*) FROM claims s WHERE s.sharer_id = c.sharer_id AND s.product_key = c.product_key AND s.void_at IS NULL),
-               CASE WHEN c.expires_at IS NOT NULL THEN c.expires_at ELSE 9223372036854775807 END,
+      -- 有效期优先发码算法（v3）：
+      -- 1. 快到期严格优先（所有时间跨度按 1 小时桶归类“同样有效期”），无有效期延后派发；
+      -- 2. 同有效期内保持分享者有效被领次数最低（所有人均被随机过一遍后才会二次随机，适配 MUSE 等多分享者池）；
+      -- 3. 轮次交界处对 10 分钟内刚被随机过的分享者降权，避免连续重复命中，同条件内随机打散。
+      ORDER BY CASE WHEN c.expires_at IS NOT NULL THEN 0 ELSE 1 END ASC,
+               CASE WHEN c.expires_at IS NOT NULL THEN CAST(c.expires_at / 3600000 AS INTEGER) ELSE 9223372036854775807 END ASC,
+               (SELECT COUNT(*) FROM claims s WHERE s.sharer_id = c.sharer_id AND s.product_key = c.product_key AND s.void_at IS NULL) ASC,
+               CASE WHEN COALESCE((SELECT MAX(s.claimed_at) FROM claims s WHERE s.sharer_id = c.sharer_id AND s.product_key = c.product_key AND s.void_at IS NULL), 0) >= ?3 - 600000 THEN 1 ELSE 0 END ASC,
                random()
       LIMIT 1
      RETURNING id, code_id, code, claimed_at, redeem_by`,
@@ -2723,11 +2728,15 @@ async function serveQueueNow(env: Env, key: string, at: number) {
          SELECT ?1, c.product_key, ?2, ?3, c.id, 'offered', ?4, ?5, ?6, ?5
            FROM codes c JOIN products p ON p.key = c.product_key
           WHERE c.product_key = ?7 AND c.status = 'available' AND c.sharer_id <> ?3 AND p.active = 1
+            AND (c.expires_at IS NULL OR c.expires_at > ?5)
             AND ${REMAINING} - (SELECT COUNT(*) FROM relay_queue_offers o
                                  WHERE o.code_id = c.id AND o.status = 'offered' AND o.expires_at > ?5) > 0
             AND NOT EXISTS (SELECT 1 FROM claims v WHERE v.user_id = ?3 AND v.code_id = c.id)
             AND NOT EXISTS (SELECT 1 FROM relay_queue_offers w WHERE w.deposit_id = ?2 AND w.status = 'offered')
-          ORDER BY (SELECT COUNT(*) FROM claims s WHERE s.sharer_id = c.sharer_id AND s.product_key = c.product_key),
+          ORDER BY CASE WHEN c.expires_at IS NOT NULL THEN 0 ELSE 1 END ASC,
+                   CASE WHEN c.expires_at IS NOT NULL THEN CAST(c.expires_at / 3600000 AS INTEGER) ELSE 9223372036854775807 END ASC,
+                   (SELECT COUNT(*) FROM claims s WHERE s.sharer_id = c.sharer_id AND s.product_key = c.product_key AND s.void_at IS NULL) ASC,
+                   CASE WHEN COALESCE((SELECT MAX(s.claimed_at) FROM claims s WHERE s.sharer_id = c.sharer_id AND s.product_key = c.product_key AND s.void_at IS NULL), 0) >= ?5 - 600000 THEN 1 ELSE 0 END ASC,
                    random()
           LIMIT 1
          RETURNING id`,
@@ -4699,6 +4708,9 @@ mountCommunity(app, admin)
 mountSearch(app, admin)
 mountExtras(app, admin)
 mountCluster(app, admin)
+mountCarpool(app, admin)
+mountFaq(app, admin)
+mountAdminStats(admin)
 // 个人 API 令牌和 /api/v1 文档（worker/api-tokens.ts）
 mountApiTokens(app)
 mountMappRoutes(app)
@@ -4724,6 +4736,7 @@ export default {
       await env.DB.prepare('DELETE FROM passkey_challenges WHERE expires_at < ?').bind(now()).run()
       await pruneTokenLogs(env.DB)
       await pruneColdData(env.DB)
+      await refreshAdminOverviewDaily(env.DB)
     }
     await backfillCodeHashes(env, 500)
     await destroyExpiredCodes(env)

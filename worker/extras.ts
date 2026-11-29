@@ -828,7 +828,7 @@ export function mountExtras(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
           ? 'site'
           : 'both'
     const title =
-      typeof body?.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 120) : '邀请码交换 · 管理员私信'
+      typeof body?.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 120) : 'DO Exchange · 管理员私信'
     const t = now()
 
     let id: string | null = null
@@ -997,7 +997,7 @@ export function mountExtras(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
       if (body?.send_linuxdo_dm !== false) {
         const target = await c.env.DB.prepare('SELECT username FROM users WHERE id = ?').bind(orig.recipient_id).first<{ username: string }>()
         if (target) {
-          linuxdoDm = await sendLinuxdoForumDm(c.env, { userId: orig.recipient_id, username: target.username }, '邀请码交换 · 管理员回复', replyText, '私信回复')
+          linuxdoDm = await sendLinuxdoForumDm(c.env, { userId: orig.recipient_id, username: target.username }, 'DO Exchange · 管理员回复', replyText, '私信回复')
         }
       }
     }
@@ -1367,8 +1367,8 @@ export function mountExtras(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
     }
     const results = await sendToChannels(
       row,
-      '邀请码交换 · 测试通知',
-      `你好 ${user.username}，这是一条来自邀请码交换平台的测试推送。`,
+      'DO Exchange · 测试通知',
+      `你好 ${user.username}，这是一条来自 DO Exchange 平台的测试推送。`,
     )
     return c.json({ ok: results.some((r) => r.ok), results })
   })

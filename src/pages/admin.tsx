@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Activity, Coins, Inbox, Package, Plus, Search, Settings2, Users } from 'lucide-react'
+import { Activity, CarFront, Coins, Inbox, Mail, Package, Plus, Search, Settings2, Users } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -58,6 +58,10 @@ import { AdminChangelogPanel } from '@/components/admin-changelog-panel'
 import { AdminAuditPanel } from '@/components/admin-audit-panel'
 import { AdminAnalyticsPanel } from '@/components/admin-analytics-panel'
 import { AdminPresetsPanel } from '@/components/admin-presets-panel'
+import { AdminCarpoolPanel } from '@/components/admin-carpool-panel'
+import { AdminFaqPanel } from '@/components/admin-faq-panel'
+import { AdminOverviewPanel } from '@/components/admin-overview-panel'
+import { AdminMessageCenterPanel } from '@/components/admin-message-center-panel'
 import { ClusterStatusPanel } from '@/components/cluster-status-panel'
 import { UserLink } from '@/components/user-profile-dialog'
 import { LoadMore } from '@/components/load-more'
@@ -76,7 +80,7 @@ const sentToast = (r: { sent: number; failed: number; waiting: number }) => {
 }
 
 const TAB_KEY = 'admin_tab_v2'
-const TABS = ['analytics', 'issues', 'catalog', 'users', 'finance', 'system'] as const
+const TABS = ['analytics', 'issues', 'messages', 'catalog', 'carpool', 'users', 'finance', 'system'] as const
 type AdminTab = (typeof TABS)[number]
 
 const savedTab = (): AdminTab | null => {
@@ -113,7 +117,7 @@ export function AdminPage({ version }: { version: number }) {
   const [pendingRequests, setPendingRequests] = useState(0)
   // 精简侧边栏（6 大模块）+ 模块内二级切换，只挂载当前可见模块以节省请求
   const [tab, setTab] = useState<AdminTab | null>(savedTab)
-  const [catalogSub, setCatalogSub] = useState<'products' | 'codes'>('products')
+  const [catalogSub, setCatalogSub] = useState<'products' | 'codes' | 'faq'>('products')
   const [usersSub, setUsersSub] = useState<'users' | 'trust'>('users')
   const [financeSub, setFinanceSub] = useState<'ldc' | 'relay' | 'tips'>('ldc')
   const [systemSub, setSystemSub] = useState<'cluster' | 'changelog' | 'presets' | 'audit' | 'credentials'>('cluster')
@@ -153,7 +157,9 @@ export function AdminPage({ version }: { version: number }) {
   const navItems: { id: AdminTab; label: string; icon: typeof Activity; badge?: number; destructive?: boolean }[] = [
     { id: 'analytics', label: '数据看板', icon: Activity },
     { id: 'issues', label: '问题处理', icon: Inbox, badge: openReports, destructive: true },
+    { id: 'messages', label: '消息中心', icon: Mail },
     { id: 'catalog', label: '产品与号池', icon: Package, badge: pendingRequests },
+    { id: 'carpool', label: '拼车与协议', icon: CarFront },
     { id: 'users', label: '用户与信用', icon: Users },
     { id: 'finance', label: '资金与接力', icon: Coins },
     { id: 'system', label: '系统运维', icon: Settings2 },
@@ -202,8 +208,14 @@ export function AdminPage({ version }: { version: number }) {
         {/* 右侧主内容区 */}
         <div className="min-w-0 flex-1">
           {activeTab === null ? <Skeleton className="h-48 w-full" /> : null}
-          {activeTab === 'analytics' ? <AdminAnalyticsPanel version={v} /> : null}
+          {activeTab === 'analytics' ? (
+            <div className="flex flex-col gap-6">
+              <AdminOverviewPanel version={v} />
+              <AdminAnalyticsPanel version={v} />
+            </div>
+          ) : null}
           {activeTab === 'issues' ? <AdminIssuesPanel version={v} onChanged={changed} /> : null}
+          {activeTab === 'messages' ? <AdminMessageCenterPanel version={v} /> : null}
           {activeTab === 'catalog' ? (
             <div className="flex flex-col gap-4">
               <SubTabs
@@ -212,11 +224,19 @@ export function AdminPage({ version }: { version: number }) {
                 options={[
                   ['products', pendingRequests ? `产品与申请（${pendingRequests}）` : '产品与申请'],
                   ['codes', '邀请码号池'],
+                  ['faq', '疑难解答 QA'],
                 ]}
               />
-              {catalogSub === 'products' ? <ProductsPanel version={v} onChanged={changed} /> : <CodesPanel version={v} onChanged={changed} />}
+              {catalogSub === 'products' ? (
+                <ProductsPanel version={v} onChanged={changed} />
+              ) : catalogSub === 'codes' ? (
+                <CodesPanel version={v} onChanged={changed} />
+              ) : (
+                <AdminFaqPanel version={v} />
+              )}
             </div>
           ) : null}
+          {activeTab === 'carpool' ? <AdminCarpoolPanel version={v} onChanged={changed} /> : null}
           {activeTab === 'users' ? (
             <div className="flex flex-col gap-4">
               <SubTabs

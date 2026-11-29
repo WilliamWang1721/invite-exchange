@@ -17,6 +17,7 @@ import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
 import { openUserProfile, UserLink } from '@/components/user-profile-dialog'
+import { AdminLdcLedgerCard } from '@/components/admin-ldc-ledger-card'
 import { api, ApiError, ldc, timeAgo, type AdminUser, type Report, type RelayAlert } from '@/lib/api'
 import { extrasApi, type DirectMessage, type ReshareAppeal, type SiteFeedback } from '@/lib/extras-api'
 
@@ -350,7 +351,9 @@ export function AdminIssuesPanel({ version, onChanged }: { version: number; onCh
   const show = (k: Exclude<IssueFilter, 'all'>) => filter === 'all' || filter === k
 
   return (
-    <Card>
+    <div className="flex flex-col gap-4">
+      <AdminLdcLedgerCard version={version} />
+      <Card>
       <CardHeader>
         <CardTitle>问题处理</CardTitle>
         <CardDescription>
@@ -1249,5 +1252,6 @@ ${p}` : p))}
         </DialogContent>
       </Dialog>
     </Card>
+    </div>
   )
 }

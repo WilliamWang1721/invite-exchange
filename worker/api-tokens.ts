@@ -298,7 +298,7 @@ const opId = (o: ApiOp) =>
     .join('')
 
 export const API_INTRO = [
-  '邀请码交换站的标准 API。网页能做的事都能通过它做，权限和你登录网页时一样（管理员令牌才能用管理接口）。',
+  'DO Exchange 的标准 API。网页能做的事都能通过它做，权限和你登录网页时一样（管理员令牌才能用管理接口）。',
   '鉴权：在网站右上角菜单「API 令牌」里生成令牌，请求时带 Authorization: Bearer <令牌>。令牌只在生成时显示一次，可以随时撤销。',
   '只读令牌只能 GET。每个令牌每分钟最多 ' + RATE_PER_MINUTE + ' 次请求，超了返回 429。',
   '登录、Passkey、令牌管理、站点凭证这些接口只能在网页上用，令牌调用返回 403 token_not_allowed。',
@@ -367,7 +367,7 @@ export function openApiSpec(origin: string) {
   }
   return {
     openapi: '3.1.0',
-    info: { title: '邀请码交换 API', version: 'v1', description: API_INTRO },
+    info: { title: 'DO Exchange API', version: 'v1', description: API_INTRO },
     servers: [{ url: `${origin}/api/v1` }],
     components: {
       securitySchemes: { bearer: { type: 'http', scheme: 'bearer', description: '在网站右上角菜单「API 令牌」里生成，形如 iex_xxx' } },
@@ -387,7 +387,7 @@ export function openApiSpec(origin: string) {
 
 export function llmsTxt(origin: string) {
   const lines = [
-    '# 邀请码交换 API (v1)',
+    '# DO Exchange API (v1)',
     '',
     `> 基础地址 ${origin}/api/v1 ；完整 OpenAPI：${origin}/api/v1/openapi.json ；文档页：${origin}/api/v1/docs`,
     '',
@@ -423,14 +423,14 @@ ${o.description ? `<p>${esc(o.description)}</p>` : ''}<ul class="notes">${opNote
 ${params.length ? `<ul>${params.join('')}</ul>` : ''}<p class="ret">返回：${esc(o.returns)}</p></details>`
   }
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>邀请码交换 API 文档</title><style>
+<title>DO Exchange API 文档</title><style>
 body{font:15px/1.6 system-ui,-apple-system,"PingFang SC",sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem;color:#222;background:#fff}
 @media(prefers-color-scheme:dark){body{color:#ddd;background:#111}code{background:#222!important}details{border-color:#333!important}}
 h1{font-size:1.6rem}h2{margin-top:2rem;font-size:1.2rem}code{background:#f2f2f2;padding:0 .3em;border-radius:4px}
 details{border:1px solid #e5e5e5;border-radius:8px;padding:.5rem .8rem;margin:.4rem 0}summary{cursor:pointer}
 .m{display:inline-block;min-width:4.2em;font-weight:600;font-size:.8em}.m-get{color:#16a34a}.m-post{color:#2563eb}.m-put,.m-patch{color:#d97706}.m-delete{color:#dc2626}
 .notes{color:#888;font-size:.9em}.ret{font-size:.9em}.intro p{margin:.5rem 0}</style></head><body>
-<h1>邀请码交换 API（v1）</h1>
+<h1>DO Exchange API（v1）</h1>
 <p>基础地址 <code>${esc(origin)}/api/v1</code> · <a href="${esc(origin)}/api/v1/openapi.json">openapi.json</a> · <a href="${esc(origin)}/api/v1/llms.txt">llms.txt</a></p>
 <div class="intro">${API_INTRO.split('\n\n').map((p) => `<p>${esc(p)}</p>`).join('')}</div>
 <p>示例：</p><pre><code>curl -H "Authorization: Bearer iex_你的令牌" ${esc(origin)}/api/v1/me</code></pre>

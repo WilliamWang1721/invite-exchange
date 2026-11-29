@@ -36,7 +36,7 @@ export function DirectMessageDialog({ user, onRead }: { user: User | null; versi
           setQueue(r.messages)
           if (r.messages.length > 0) {
             const first = r.messages[0]
-            sendBrowserNotify('邀请码交换 · 新站内消息', first.content.slice(0, 100), `ie-dm-${first.id}`)
+            sendBrowserNotify('DO Exchange · 新站内消息', first.content.slice(0, 100), `ie-dm-${first.id}`)
           }
         }
       })

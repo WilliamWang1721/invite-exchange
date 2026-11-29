@@ -82,54 +82,82 @@ test('熔断器将故障源站降级到末尾并在冷却过期或恢复后复�
   assert.deepEqual(rankTargetsWithCircuitBreaker(list, t0 + 1000), list)
 })
 
-console.log('算法 2：EDF 临期优先 + 1 小时桶内分享者公平轮转（SQL 排序等价仿真）')
+console.log('算法 2：有效期优先 + 同有效期最低次数 + MUSE 全员轮询防重复随机（SQL 排序等价仿真）')
 
 function rankCodesSqlModel(codes, nowMs) {
-  const DAY = 86_400_000
   return [...codes]
     .filter((c) => c.expiresAt === null || c.expiresAt > nowMs)
     .sort((a, b) => {
-      const aUrgent = a.expiresAt !== null && a.expiresAt <= nowMs + DAY ? 0 : 1
-      const bUrgent = b.expiresAt !== null && b.expiresAt <= nowMs + DAY ? 0 : 1
-      if (aUrgent !== bUrgent) return aUrgent - bUrgent
-      const aBucket = aUrgent === 0 ? Math.floor((a.expiresAt - nowMs) / 3_600_000) : 999999
-      const bBucket = bUrgent === 0 ? Math.floor((b.expiresAt - nowMs) / 3_600_000) : 999999
+      const aHasExp = a.expiresAt !== null ? 0 : 1
+      const bHasExp = b.expiresAt !== null ? 0 : 1
+      if (aHasExp !== bHasExp) return aHasExp - bHasExp
+      const aBucket = a.expiresAt !== null ? Math.floor(a.expiresAt / 3_600_000) : Number.MAX_SAFE_INTEGER
+      const bBucket = b.expiresAt !== null ? Math.floor(b.expiresAt / 3_600_000) : Number.MAX_SAFE_INTEGER
       if (aBucket !== bBucket) return aBucket - bBucket
       if (a.sharerValidClaims !== b.sharerValidClaims) return a.sharerValidClaims - b.sharerValidClaims
-      const aExp = a.expiresAt ?? Number.MAX_SAFE_INTEGER
-      const bExp = b.expiresAt ?? Number.MAX_SAFE_INTEGER
-      return aExp - bExp
+      const aRecent = (a.lastClaimedAt ?? 0) >= nowMs - 600_000 ? 1 : 0
+      const bRecent = (b.lastClaimedAt ?? 0) >= nowMs - 600_000 ? 1 : 0
+      return aRecent - bRecent
     })
 }
 
-test('24 小时内临期码优先于非临期码，已过期码被过滤', () => {
+test('全周期按有效期优先派发（2小时 < 2天 < 30天 < 无有效期），已过期码被过滤', () => {
   const now = 1_700_000_000_000
+  const DAY = 86_400_000
   const ranked = rankCodesSqlModel(
     [
       { id: 'expired', expiresAt: now - 1000, sharerValidClaims: 0 },
       { id: 'permanent', expiresAt: null, sharerValidClaims: 0 },
+      { id: 'exp-30d', expiresAt: now + 30 * DAY, sharerValidClaims: 0 },
+      { id: 'exp-2d', expiresAt: now + 2 * DAY, sharerValidClaims: 5 },
       { id: 'soon-2h', expiresAt: now + 2 * 3_600_000, sharerValidClaims: 10 },
-      { id: 'soon-5h', expiresAt: now + 5 * 3_600_000, sharerValidClaims: 0 },
     ],
     now,
   )
   assert.deepEqual(
     ranked.map((c) => c.id),
-    ['soon-2h', 'soon-5h', 'permanent'],
+    ['soon-2h', 'exp-2d', 'exp-30d', 'permanent'],
   )
 })
 
-test('同一小时临期桶内按分享者有效被领次数轮转，防止单人批量临期码造成饥饿', () => {
+test('同一有效期桶内保持被领次数最低，MUSE 等池子全员轮过一遍前不二次随机', () => {
   const now = 1_700_000_000_000
-  const ranked = rankCodesSqlModel(
-    [
-      { id: 'heavy-sharer-1', expiresAt: now + 3 * 3_600_000 + 10_000, sharerValidClaims: 20 },
-      { id: 'light-sharer-1', expiresAt: now + 3 * 3_600_000 + 50_000, sharerValidClaims: 1 },
-      { id: 'heavy-sharer-2', expiresAt: now + 3 * 3_600_000 + 20_000, sharerValidClaims: 20 },
-    ],
-    now,
+  const sharers = ['alice', 'bob', 'carol', 'dave']
+  const state = sharers.map((s) => ({ sharer: s, claims: 0, lastClaimedAt: 0 }))
+  const round1 = []
+  for (let step = 0; step < 4; step++) {
+    const t = now + step * 10_000
+    const pool = state.map((s) => ({
+      id: s.sharer,
+      expiresAt: null,
+      sharerValidClaims: s.claims,
+      lastClaimedAt: s.lastClaimedAt,
+    }))
+    const picked = rankCodesSqlModel(pool, t)[0]
+    round1.push(picked.id)
+    const entry = state.find((s) => s.sharer === picked.id)
+    entry.claims++
+    entry.lastClaimedAt = t
+  }
+  // 第一轮 4 次派发必须覆盖全部 4 个分享者，绝不提前二次随机同一人
+  assert.equal(new Set(round1).size, 4)
+
+  // 第二轮开始时（距离前一位 15 分钟、距离最后一位 1 分钟），刚被领过的最后一位会被降权
+  const tNext = now + 15 * 60_000
+  state[0].lastClaimedAt = tNext - 20 * 60_000
+  state[1].lastClaimedAt = tNext - 20 * 60_000
+  state[2].lastClaimedAt = tNext - 20 * 60_000
+  state[3].lastClaimedAt = tNext - 60_000 // 刚在 1 分钟前被随机过
+  const nextRanked = rankCodesSqlModel(
+    state.map((s) => ({
+      id: s.sharer,
+      expiresAt: null,
+      sharerValidClaims: s.claims,
+      lastClaimedAt: s.lastClaimedAt,
+    })),
+    tNext,
   )
-  assert.equal(ranked[0].id, 'light-sharer-1')
+  assert.equal(nextRanked[nextRanked.length - 1].id, state[3].sharer)
 })
 
 console.log('算法 3：后时分载指数退避与有界抖动')

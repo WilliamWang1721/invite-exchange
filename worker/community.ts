@@ -406,7 +406,7 @@ export function mountCommunity(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
     const params: Record<string, string> = {
       pid: c.env.LDC_CLIENT_ID!,
       type: 'epay',
-      name: '感谢打赏：邀请码交换',
+      name: '感谢打赏：DO Exchange',
       money: cents(amount),
       out_trade_no: id,
       notify_url: `${origin}/api/ldc/notify`,

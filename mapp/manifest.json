@@ -1,7 +1,7 @@
 {
   "format": 1,
   "id": "00000000-0000-7000-8000-000000000000",
-  "name": "邀请码交换",
+  "name": "DO Exchange",
   "tags": ["工具", "邀请码"],
   "version": "1.0.0",
   "entry": "index.html",
