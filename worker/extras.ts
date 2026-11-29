@@ -1136,12 +1136,12 @@ export function mountExtras(app: Hono<AppEnv>, admin: Hono<AppEnv>) {
         .all<{ idx: number; shares: number; claims: number; active_users: number }>(),
       c.env.DB.prepare(
         `SELECT COUNT(DISTINCT uid) AS n FROM (
-           SELECT sharer_id AS uid FROM codes WHERE created_at >= ?1 AND created_at < ?2${prodFilter}
+           SELECT sharer_id AS uid FROM codes WHERE created_at >= ?1 AND created_at < ?2${productKey ? ' AND product_key = ?3' : ''}
            UNION
-           SELECT user_id AS uid FROM claims WHERE void_at IS NULL AND claimed_at >= ?1 AND claimed_at < ?2${prodFilter}
+           SELECT user_id AS uid FROM claims WHERE void_at IS NULL AND claimed_at >= ?1 AND claimed_at < ?2${productKey ? ' AND product_key = ?3' : ''}
          )`,
       )
-        .bind(...bindArgs)
+        .bind(...(productKey ? [startUtcMs, endUtcMs, productKey] : [startUtcMs, endUtcMs]))
         .first<{ n: number }>(),
       productKey
         ? c.env.DB.prepare('SELECT MAX(created_at) AS ts FROM codes WHERE product_key = ?1').bind(productKey).first<{ ts: number | null }>()
