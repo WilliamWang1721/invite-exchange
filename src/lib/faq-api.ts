@@ -16,12 +16,12 @@ export type FaqItem = {
 export const faqApi = {
   list: (product?: string) => {
     const qs = product ? `?product=${encodeURIComponent(product)}` : ''
-    return request<{ product_key: string | null; product_faqs: FaqItem[]; site_faqs: FaqItem[] }>(`/api/faqs${qs}`)
+    return request<{ product_key: string | null; product_faqs: FaqItem[]; site_faqs: FaqItem[] }>(`/faqs${qs}`)
   },
 
   admin: {
     list: () =>
-      request<{ faqs: FaqItem[]; products: { key: string; name: string }[] }>('/api/admin/faqs'),
+      request<{ faqs: FaqItem[]; products: { key: string; name: string }[] }>('/admin/faqs'),
 
     create: (body: {
       product_key?: string | null
@@ -31,7 +31,7 @@ export const faqApi = {
       sort_order?: number
       active?: boolean
     }) =>
-      request<{ faq: FaqItem }>('/api/admin/faqs', {
+      request<{ faq: FaqItem }>('/admin/faqs', {
         method: 'POST',
         body: JSON.stringify(body),
       }),
@@ -47,13 +47,13 @@ export const faqApi = {
         active: boolean
       }>,
     ) =>
-      request<{ ok: boolean }>(`/api/admin/faqs/${encodeURIComponent(id)}`, {
+      request<{ ok: boolean }>(`/admin/faqs/${encodeURIComponent(id)}`, {
         method: 'PATCH',
         body: JSON.stringify(body),
       }),
 
     remove: (id: string) =>
-      request<{ ok: boolean }>(`/api/admin/faqs/${encodeURIComponent(id)}`, {
+      request<{ ok: boolean }>(`/admin/faqs/${encodeURIComponent(id)}`, {
         method: 'DELETE',
       }),
   },

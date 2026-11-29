@@ -77,7 +77,7 @@ export function AdminMessageCenterPanel({ version }: { version: number }) {
         limit: '80',
       })
       if (keyword.trim()) qs.set('q', keyword.trim())
-      const r = await request<MessageCenterResponse>(`/api/admin/messages/center?${qs.toString()}`)
+      const r = await request<MessageCenterResponse>(`/admin/messages/center?${qs.toString()}`)
       setData(r)
     } catch (e) {
       toast.error(e instanceof ApiError ? e.message : '加载管理员消息中心失败')
@@ -94,9 +94,9 @@ export function AdminMessageCenterPanel({ version }: { version: number }) {
     if (!replyText.trim()) return toast.error('请输入回复内容')
     setBusy(true)
     try {
-      await request(`/api/admin/messages/${encodeURIComponent(msgId)}/reply`, {
+      await request(`/admin/messages/${encodeURIComponent(msgId)}/handle`, {
         method: 'POST',
-        body: JSON.stringify({ content: replyText.trim() }),
+        body: JSON.stringify({ reply_content: replyText.trim() }),
       })
       toast.success('已向用户发送回复')
       setReplyingId(null)

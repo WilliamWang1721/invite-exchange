@@ -58,7 +58,7 @@ export function AdminLdcLedgerCard({ version }: { version: number }) {
     try {
       const qs = new URLSearchParams({ scope, category, limit: '60' })
       if (q.trim()) qs.set('q', q.trim())
-      const r = await request<LdcLedgerResponse>(`/api/admin/ldc/ledger?${qs.toString()}`)
+      const r = await request<LdcLedgerResponse>(`/admin/ldc/ledger?${qs.toString()}`)
       setData(r)
     } catch (e) {
       toast.error(e instanceof ApiError ? e.message : '加载 LDC 流水失败')

@@ -147,10 +147,10 @@ export const carpoolApi = {
       products: CarpoolProduct[]
       user_trust_score: number
       my_driver_credit: DriverCreditEvaluation | null
-    }>('/api/carpool/products'),
+    }>('/carpool/products'),
 
   requestProduct: (body: { name: string; description?: string; suggested_params?: string }) =>
-    request<{ ok: boolean; id: string }>('/api/carpool/product-requests', {
+    request<{ ok: boolean; id: string }>('/carpool/product-requests', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
@@ -161,7 +161,7 @@ export const carpoolApi = {
     if (params?.status) qs.set('status', params.status)
     const q = qs.toString()
     return request<{ rides: CarpoolRideSummary[]; user_trust_score: number }>(
-      `/api/carpool/rides${q ? `?${q}` : ''}`,
+      `/carpool/rides${q ? `?${q}` : ''}`,
     )
   },
 
@@ -181,7 +181,7 @@ export const carpoolApi = {
       is_member: boolean
       can_free_pick: boolean
       user_trust_score: number
-    }>(`/api/carpool/rides/${encodeURIComponent(id)}`),
+    }>(`/carpool/rides/${encodeURIComponent(id)}`),
 
   createRide: (body: {
     product_id: string
@@ -206,16 +206,16 @@ export const carpoolApi = {
       payment_link: { url: string; methodLabel: string; currency: string; amount: string; target: string; orderMemo: string }
       driver_credit: DriverCreditEvaluation
       chain_block: ChainBlock
-    }>('/api/carpool/rides', { method: 'POST', body: JSON.stringify(body) }),
+    }>('/carpool/rides', { method: 'POST', body: JSON.stringify(body) }),
 
   amendAgreement: (rideId: string, agreement_text: string) =>
-    request<{ ok: boolean; chain_block: ChainBlock }>(`/api/carpool/rides/${encodeURIComponent(rideId)}/agreement`, {
+    request<{ ok: boolean; chain_block: ChainBlock }>(`/carpool/rides/${encodeURIComponent(rideId)}/agreement`, {
       method: 'PATCH',
       body: JSON.stringify({ agreement_text }),
     }),
 
   matchRide: (product_id: string) =>
-    request<{ match_token: string; matched: CarpoolRideSummary }>('/api/carpool/match', {
+    request<{ match_token: string; matched: CarpoolRideSummary }>('/carpool/match', {
       method: 'POST',
       body: JSON.stringify({ product_id }),
     }),
@@ -236,24 +236,24 @@ export const carpoolApi = {
       payment_method: string
       join_block: ChainBlock
       departure_block: ChainBlock | null
-    }>(`/api/carpool/rides/${encodeURIComponent(rideId)}/join`, {
+    }>(`/carpool/rides/${encodeURIComponent(rideId)}/join`, {
       method: 'POST',
       body: JSON.stringify(body),
     }),
 
   departRide: (rideId: string) =>
-    request<{ ok: boolean; departure_block: ChainBlock }>(`/api/carpool/rides/${encodeURIComponent(rideId)}/depart`, {
+    request<{ ok: boolean; departure_block: ChainBlock }>(`/carpool/rides/${encodeURIComponent(rideId)}/depart`, {
       method: 'POST',
     }),
 
   submitPayment: (rideId: string, body: { payment_ref: string; amount?: string }) =>
-    request<{ ok: boolean }>(`/api/carpool/rides/${encodeURIComponent(rideId)}/pay`, {
+    request<{ ok: boolean }>(`/carpool/rides/${encodeURIComponent(rideId)}/pay`, {
       method: 'POST',
       body: JSON.stringify(body),
     }),
 
   confirmPayment: (rideId: string, member_id: string) =>
-    request<{ ok: boolean }>(`/api/carpool/rides/${encodeURIComponent(rideId)}/confirm-payment`, {
+    request<{ ok: boolean }>(`/carpool/rides/${encodeURIComponent(rideId)}/confirm-payment`, {
       method: 'POST',
       body: JSON.stringify({ member_id }),
     }),
@@ -263,10 +263,10 @@ export const carpoolApi = {
       driven: CarpoolRideSummary[]
       joined: (CarpoolRideSummary & { seat_no: number; payment_status: string; payment_ref: string | null })[]
       requests: CarpoolProductRequest[]
-    }>('/api/carpool/my'),
+    }>('/carpool/my'),
 
   verifyChain: (rideId?: string) =>
-    request<ChainVerifyResult>(`/api/carpool/chain/verify${rideId ? `?ride_id=${encodeURIComponent(rideId)}` : ''}`),
+    request<ChainVerifyResult>(`/carpool/chain/verify${rideId ? `?ride_id=${encodeURIComponent(rideId)}` : ''}`),
 
   admin: {
     list: () =>
@@ -289,7 +289,7 @@ export const carpoolApi = {
           product_name: string
           driver_username: string
         }[]
-      }>('/api/admin/carpool/products'),
+      }>('/admin/carpool/products'),
 
     createProduct: (body: {
       name: string
@@ -302,7 +302,7 @@ export const carpoolApi = {
       min_trust_pick: number
       default_currency?: string
     }) =>
-      request<{ ok: boolean; id: string }>('/api/admin/carpool/products', {
+      request<{ ok: boolean; id: string }>('/admin/carpool/products', {
         method: 'POST',
         body: JSON.stringify(body),
       }),
@@ -322,7 +322,7 @@ export const carpoolApi = {
         active: boolean
       }>,
     ) =>
-      request<{ ok: boolean }>(`/api/admin/carpool/products/${encodeURIComponent(id)}`, {
+      request<{ ok: boolean }>(`/admin/carpool/products/${encodeURIComponent(id)}`, {
         method: 'PATCH',
         body: JSON.stringify(body),
       }),
@@ -338,7 +338,7 @@ export const carpoolApi = {
         param_schema?: CarpoolParamField[]
       },
     ) =>
-      request<{ ok: boolean }>(`/api/admin/carpool/requests/${encodeURIComponent(id)}/review`, {
+      request<{ ok: boolean }>(`/admin/carpool/requests/${encodeURIComponent(id)}/review`, {
         method: 'POST',
         body: JSON.stringify(body),
       }),

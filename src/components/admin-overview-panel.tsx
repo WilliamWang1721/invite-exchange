@@ -117,7 +117,7 @@ export function AdminOverviewPanel({ version }: { version: number }) {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const r = await request<OverviewResponse>('/api/admin/stats/overview')
+      const r = await request<OverviewResponse>('/admin/stats/overview')
       setRes(r)
     } catch (e) {
       toast.error(e instanceof ApiError ? e.message : '加载全站数据总览失败')
@@ -133,7 +133,7 @@ export function AdminOverviewPanel({ version }: { version: number }) {
   const manualRefresh = async () => {
     setRefreshing(true)
     try {
-      const r = await request<OverviewResponse>('/api/admin/stats/overview/refresh', { method: 'POST' })
+      const r = await request<OverviewResponse>('/admin/stats/overview/refresh', { method: 'POST' })
       setRes(r)
       if (r.cooldown_remaining_ms) {
         toast(`刚刚刷新过，请 ${Math.ceil(r.cooldown_remaining_ms / 1000)} 秒后再手动刷新`)
