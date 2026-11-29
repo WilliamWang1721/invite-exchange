@@ -27,6 +27,11 @@
       "title": "%app_name%：排到你了",
       "body": "你排队的 %product% 轮到你了，%minutes% 分钟内回来领取。",
       "examples": { "product": "Some AI", "minutes": "30" }
+    },
+    "adminReply": {
+      "title": "%app_name%：管理员回复",
+      "body": "【%topic%】%summary%",
+      "examples": { "topic": "网站反馈", "summary": "你的问题已处理，请回站内查看详情。" }
     }
   }
 }

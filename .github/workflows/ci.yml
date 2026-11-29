@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies (Linux native optional bindings)
+        run: npm install --no-audit --no-fund
+
+      - name: Typecheck frontend
+        run: npx tsc -b --noEmit
+
+      - name: Typecheck worker
+        run: npm run typecheck:worker
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Unit tests (format, api-catalog, relay-lanes, passkey)
+        run: |
+          npm run test:format
+          npm run test:catalog
+          npm run test:lanes
+          npm run test:passkey
+          npm run test:cluster
+          npm run test:algo
+          npm run build:server
+
+      - name: Build frontend
+        run: npm run build

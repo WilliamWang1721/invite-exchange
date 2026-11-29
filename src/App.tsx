@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Bot, CircleHelp, Coins, KeyRound, LogIn, LogOut, Search, Ticket } from 'lucide-react'
+import { Bot, CircleHelp, Coins, KeyRound, LogIn, LogOut, MessageSquarePlus, Search, Sparkles, Ticket } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
@@ -31,12 +31,19 @@ import { LeaderboardPage } from '@/pages/leaderboard'
 import { SearchPage } from '@/pages/search'
 import { OnboardingDialog } from '@/components/onboarding-dialog'
 import { TipDialog } from '@/components/tip-dialog'
+import { ChangelogDialog } from '@/components/changelog-dialog'
+import { DirectMessageDialog } from '@/components/direct-message-dialog'
+import { NotificationCenter } from '@/components/notification-center'
+import { SiteFeedbackDialog } from '@/components/site-feedback-dialog'
+import { openUserProfile, UserProfileDialog } from '@/components/user-profile-dialog'
+import { ClusterStatusPanel } from '@/components/cluster-status-panel'
 import { communityApi, type Prefs } from '@/lib/community-api'
+import { extrasApi } from '@/lib/extras-api'
 import { MAPP, sdk } from '@/lib/mapp'
 import { MappQueueNotice } from '@/components/mapp-queue-notice'
 
-type Tab = 'square' | 'share' | 'mine' | 'rank' | 'trust' | 'admin' | 'search'
-const TABS: Tab[] = ['square', 'share', 'mine', 'rank', 'trust', 'admin', 'search']
+type Tab = 'square' | 'share' | 'mine' | 'rank' | 'trust' | 'status' | 'admin' | 'search'
+const TABS: Tab[] = ['square', 'share', 'mine', 'rank', 'trust', 'status', 'admin', 'search']
 
 const LOGIN_ERRORS: Record<string, string> = {
   state: '登录超时或被打断，请再试一次',
@@ -86,6 +93,9 @@ export default function App() {
   const [prefs, setPrefs] = useState<Prefs | null>(null)
   const [guideOpen, setGuideOpen] = useState(false)
   const [tipOpen, setTipOpen] = useState(false)
+  const [changelogOpen, setChangelogOpen] = useState(false)
+  const [feedbackOpen, setFeedbackOpen] = useState(false)
+  const [unreadCount, setUnreadCount] = useState(0)
   // 从搜索结果点开产品：回广场并把产品名填进广场的筛选框
   const [squareQuery, setSquareQuery] = useState<{ text: string } | null>(null)
   // 从领码弹窗或「我的 → 我领到的」进入分享页时预选产品（支持自愿接力）
@@ -122,6 +132,18 @@ export default function App() {
       })
       .catch(() => {})
   }, [uid])
+
+  // 全局未读站内消息红点计数（登录、版本刷新或切换标签时轻量化更新）
+  useEffect(() => {
+    if (!uid) {
+      setUnreadCount(0)
+      return
+    }
+    extrasApi
+      .unreadCount()
+      .then((r) => setUnreadCount(r.unread_messages ?? 0))
+      .catch(() => {})
+  }, [uid, version])
 
   const savePrefs = (body: { onboarded?: true; show_on_leaderboard?: boolean }) =>
     communityApi
@@ -217,6 +239,7 @@ export default function App() {
 
   const logout = async () => {
     await api.logout().catch(() => {})
+    try { localStorage.removeItem('ie_last_payment_info') } catch {}
     setUser(null)
     refresh()
     toast('已退出登录')
@@ -233,28 +256,45 @@ export default function App() {
             </a>
             <TabsList className="ml-2 hidden lg:inline-flex">
               <TabsTrigger value="square">广场</TabsTrigger>
-              <TabsTrigger value="share">分享邀请码</TabsTrigger>
-              <TabsTrigger value="mine">我的</TabsTrigger>
+              <TabsTrigger value="share">分享</TabsTrigger>
               <TabsTrigger value="rank">排行榜</TabsTrigger>
               <TabsTrigger value="trust">信用</TabsTrigger>
+              <TabsTrigger value="status">运行状态</TabsTrigger>
               {user?.is_admin ? <TabsTrigger value="admin">管理</TabsTrigger> : null}
             </TabsList>
             <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
-              <Button variant="ghost" size="icon" title="站内搜索" aria-label="站内搜索" onClick={() => go('search')}>
-                <Search />
+              {user?.is_admin ? (
+                <Button variant="ghost" size="icon" title="站内搜索" aria-label="站内搜索" onClick={() => go('search')}>
+                  <Search />
+                </Button>
+              ) : null}
+              <Button variant="ghost" size="icon" title="更新日志与公告" aria-label="更新日志与公告" onClick={() => setChangelogOpen(true)}>
+                <Sparkles />
               </Button>
               <Button variant="ghost" size="icon" title="使用指南" aria-label="使用指南" onClick={() => setGuideOpen(true)}>
                 <CircleHelp />
               </Button>
+              <NotificationCenter
+                user={user}
+                unreadCount={unreadCount}
+                version={version}
+                onRead={(clearAll?: boolean) => setUnreadCount((n) => (clearAll ? 0 : Math.max(0, n - 1)))}
+                onOpenInbox={() => go('mine')}
+              />
               {!ready ? null : user ? (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <Button variant="ghost" aria-label="用户菜单" className="gap-2 px-2">
+                    <Button variant={tab === 'mine' ? 'secondary' : 'ghost'} aria-label="我的与用户菜单" className="relative gap-2 px-2">
                       <Avatar className="size-7">
                         {user.avatar_url ? <AvatarImage src={user.avatar_url} alt={user.username} /> : null}
                         <AvatarFallback>{user.username.slice(0, 1).toUpperCase()}</AvatarFallback>
                       </Avatar>
                       <span className="hidden max-w-32 truncate text-sm lg:inline">{user.username}</span>
+                      {unreadCount > 0 ? (
+                        <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-semibold text-white">
+                          {unreadCount > 99 ? '99+' : unreadCount}
+                        </span>
+                      ) : null}
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" className="w-52">
@@ -263,7 +303,15 @@ export default function App() {
                       <Badge variant="outline">信任等级 {user.trust_level}</Badge>
                     </DropdownMenuLabel>
                     <DropdownMenuSeparator />
-                    <DropdownMenuItem onSelect={() => go('mine')}>我的邀请码</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => go('mine')} className="justify-between font-medium">
+                      <span>我的（分享 / 领取 / 消息）</span>
+                      {unreadCount > 0 ? (
+                        <Badge variant="destructive" className="h-4 px-1.5 text-[10px]">
+                          {unreadCount > 99 ? '99+' : unreadCount}
+                        </Badge>
+                      ) : null}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => openUserProfile(user.username)}>个人公开主页</DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => go('trust')}>我的信用</DropdownMenuItem>
                     {user.is_admin ? <DropdownMenuItem onSelect={() => go('admin')}>管理员</DropdownMenuItem> : null}
                     {MAPP ? null : (
@@ -298,9 +346,10 @@ export default function App() {
             <TabsList className="w-full">
               <TabsTrigger value="square">广场</TabsTrigger>
               <TabsTrigger value="share">分享</TabsTrigger>
-              <TabsTrigger value="mine">我的</TabsTrigger>
+
               <TabsTrigger value="rank">排行</TabsTrigger>
               <TabsTrigger value="trust">信用</TabsTrigger>
+              <TabsTrigger value="status">运行状态</TabsTrigger>
               {user?.is_admin ? <TabsTrigger value="admin">管理</TabsTrigger> : null}
             </TabsList>
           </div>
@@ -332,7 +381,7 @@ export default function App() {
           </TabsContent>
           <TabsContent value="mine">
             {MAPP && user ? <MappQueueNotice /> : null}
-            <MinePage user={user} version={version} onChanged={refresh} onGoShare={goShare} />
+            <MinePage user={user} version={version} unreadCount={unreadCount} onChanged={refresh} onGoShare={goShare} />
           </TabsContent>
           <TabsContent value="rank">
             <LeaderboardPage
@@ -343,6 +392,9 @@ export default function App() {
           </TabsContent>
           <TabsContent value="trust">
             <TrustPage user={user} version={version} />
+          </TabsContent>
+          <TabsContent value="status">
+            <ClusterStatusPanel mode="public" version={version} />
           </TabsContent>
           <TabsContent value="search">
             <SearchPage
@@ -364,15 +416,24 @@ export default function App() {
 
       <footer className="mx-auto flex max-w-5xl flex-col gap-3 px-4 pb-10 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
         <span>码池里的邀请码对所有人隐藏，只有领取人和分享者能看到。码用不了可以在「我的 → 我领到的」里反馈。</span>
-        <Button
-          variant="outline"
-          size="sm"
-          className="self-start sm:self-auto"
-          onClick={() => (user ? setTipOpen(true) : toast('登录后才能打赏'))}
-        >
-          <Coins />
-          打赏服务商
-        </Button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => (user ? setFeedbackOpen(true) : toast('登录后才能提交网站反馈'))}
+          >
+            <MessageSquarePlus />
+            网站反馈
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => (user ? setTipOpen(true) : toast('登录后才能打赏'))}
+          >
+            <Coins />
+            打赏服务商
+          </Button>
+        </div>
       </footer>
       <TipDialog open={tipOpen} loggedIn={Boolean(user)} onClose={() => setTipOpen(false)} />
       <OnboardingDialog
@@ -391,6 +452,10 @@ export default function App() {
       <PasskeyDialog open={passkeyOpen} onOpenChange={setPasskeyOpen} />
       <ApiTokensDialog open={tokensOpen} onOpenChange={setTokensOpen} />
       <QueueWatcher user={user} version={version} onServed={refresh} onGoShare={() => go('share')} />
+      <UserProfileDialog isAdmin={Boolean(user?.is_admin)} />
+      <DirectMessageDialog user={user} version={version} onRead={() => setUnreadCount((n) => Math.max(0, n - 1))} />
+      <ChangelogDialog manualOpen={changelogOpen} suppressed={guideOpen} loggedIn={Boolean(user)} onManualClose={() => setChangelogOpen(false)} />
+      <SiteFeedbackDialog open={feedbackOpen} onClose={() => setFeedbackOpen(false)} />
       <Toaster position="top-center" />
     </div>
   )

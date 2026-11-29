@@ -1,6 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { AlertTriangle } from 'lucide-react'
 import { toast } from 'sonner'
 
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -13,9 +15,17 @@ import {
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 
-import { api, ApiError } from '@/lib/api'
+import { api, ApiError, type ReportCategory } from '@/lib/api'
 
-// 领取人反馈「这个码用不了」。领到 24 小时内可以直接退还，不用等管理员。
+const CATEGORIES: { v: ReportCategory; label: string; hint: string }[] = [
+  { v: 'code_invalid', label: '1. 码不可用', hint: '反馈给管理员，由管理员核实并决定此码最终去向。' },
+  { v: 'wrong_product', label: '2. 想购买其他的码，但点错了', hint: '提交给管理员记录并核查处理。' },
+  { v: 'unwanted', label: '3. 不想要这个码了', hint: '将扣除你的信用分（-5 分）、进入该产品 12 小时冷静期（其他产品不受影响），把码重新放回号池并匿名通知分享者。' },
+  { v: 'personal_reason', label: '4. 因个人原因无法兑换', hint: '提交给管理员说明情况，由管理员决策处理。' },
+  { v: 'other', label: '5. 其他', hint: '在下方补充具体情况，提交给管理员查看。' },
+]
+
+// 领取人报告邀请码问题（5 个分类）
 export function ReportDialog({
   claimId,
   product,
@@ -26,15 +36,25 @@ export function ReportDialog({
 }: {
   claimId: string | null
   product?: string
-  /** 还能自己退还（领到 24 小时内） */
+  /** 还能自己退还（领到 24 小时内，仅在码不可用时可用） */
   returnable?: boolean
-  /** 已经反馈过了，只剩退还可选 */
+  /** 已经报告过了，只剩退还可选 */
   onlyReturn?: boolean
   onClose: () => void
   onDone: () => void
 }) {
+  const [category, setCategory] = useState<ReportCategory>('code_invalid')
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    if (claimId) {
+      setCategory('code_invalid')
+      setReason('')
+    }
+  }, [claimId])
+
+  const selected = CATEGORIES.find((c) => c.v === category) ?? CATEGORIES[0]
 
   const doReturn = async () => {
     if (!claimId) return
@@ -56,8 +76,12 @@ export function ReportDialog({
     if (!claimId) return
     setBusy(true)
     try {
-      await api.report(claimId, reason)
-      toast('已反馈，管理员确认后你可以再领一个')
+      const r = await api.report(claimId, reason, category)
+      if (r.returned_to_pool) {
+        toast(`已将码放回号池并匿名通知分享者，扣除 ${r.credit_deducted ?? 5} 信用分，该产品进入 12 小时冷静期`)
+      } else {
+        toast('已提交问题报告，管理员会在问题处理中核实并决定后续处理')
+      }
       setReason('')
       onDone()
       onClose()
@@ -69,43 +93,86 @@ export function ReportDialog({
   }
 
   return (
-    <Dialog open={!!claimId} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent>
+    <Dialog open={!!claimId} onOpenChange={(o) => !o && !busy && onClose()}>
+      <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>{product ? `${product} 的` : ''}邀请码用不了？</DialogTitle>
+          <DialogTitle>报告问题{product ? `：${product}` : ''}</DialogTitle>
           <DialogDescription>
-            {returnable
-              ? '可以直接退还：这次领取作废，码不会再发给别人，分享者拿不到这个码的奖励；付过押金的话押金回到「已付」，可以再领一个或退回。30 天内最多自己退还 3 次，请只在码确实用不了时退还。'
-              : '管理员会核实。确认无效后，这个码会被撤下，分享者拿不到奖励，你也可以再领一个。'}
+            {onlyReturn
+              ? '你已经提交过问题报告；若码确实无法使用，可在 24 小时内直接退还。'
+              : '请选择具体问题分类，系统会按分类交由管理员决策或立即处理。'}
           </DialogDescription>
         </DialogHeader>
+
+        {!onlyReturn ? (
+          <div className="flex flex-col gap-2">
+            <Label>问题分类</Label>
+            <div className="flex flex-col gap-1.5">
+              {CATEGORIES.map((c) => (
+                <Button
+                  key={c.v}
+                  type="button"
+                  size="sm"
+                  variant={category === c.v ? 'default' : 'outline'}
+                  className="h-auto justify-start px-3 py-2 text-left whitespace-normal"
+                  onClick={() => setCategory(c.v)}
+                >
+                  {c.label}
+                </Button>
+              ))}
+            </div>
+            <p className="text-xs text-muted-foreground">{selected.hint}</p>
+          </div>
+        ) : null}
+
+        {!onlyReturn && category === 'unwanted' ? (
+          <Alert variant="destructive">
+            <AlertTriangle className="size-4" />
+            <AlertTitle>注意：将扣除信用分并把码重新放回号池</AlertTitle>
+            <AlertDescription>
+              选择「不想要这个码了」会扣除你 5 点信用分，进入该产品 12 小时冷静期（12 小时内无法再领此产品，其他产品不受限制），并将该邀请码重新放回号池、匿名通知分享者。
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
         <div className="flex flex-col gap-2">
-          <Label htmlFor="report-reason">哪里不对（可选）</Label>
+          <Label htmlFor="report-reason">补充说明（可选）</Label>
           <Textarea
             id="report-reason"
             value={reason}
             onChange={(e) => setReason(e.target.value)}
-            placeholder="比如：注册时提示邀请码不存在 / 已被用完"
+            placeholder={
+              category === 'code_invalid'
+                ? '比如：注册时提示邀请码不存在 / 已被用完'
+                : '可补充具体原因，方便管理员了解情况'
+            }
             maxLength={200}
           />
         </div>
+
         <DialogFooter>
-          <Button variant="outline" onClick={onClose}>
+          <Button variant="outline" onClick={onClose} disabled={busy}>
             取消
           </Button>
-          {returnable && !onlyReturn ? (
-            <Button variant="outline" onClick={submit} disabled={busy}>
-              只反馈给管理员
-            </Button>
-          ) : null}
-          {returnable ? (
+          {onlyReturn ? (
             <Button onClick={doReturn} disabled={busy}>
               {busy ? '退还中…' : '退还这个码'}
             </Button>
-          ) : (
-            <Button onClick={submit} disabled={busy}>
-              {busy ? '提交中…' : '提交反馈'}
+          ) : category === 'unwanted' ? (
+            <Button variant="destructive" onClick={submit} disabled={busy}>
+              {busy ? '处理中…' : '确认放回号池并扣 5 信用分'}
             </Button>
+          ) : (
+            <>
+              {returnable && category === 'code_invalid' ? (
+                <Button variant="outline" onClick={doReturn} disabled={busy}>
+                  {busy ? '退还中…' : '直接退还'}
+                </Button>
+              ) : null}
+              <Button onClick={submit} disabled={busy}>
+                {busy ? '提交中…' : '提交问题报告'}
+              </Button>
+            </>
           )}
         </DialogFooter>
       </DialogContent>

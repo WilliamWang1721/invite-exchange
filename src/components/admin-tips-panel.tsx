@@ -3,7 +3,7 @@ import { RotateCw } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { UserAvatar } from '@/components/user-avatar'
+import { UserLink } from '@/components/user-profile-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -23,12 +23,7 @@ const STATUS: Record<TipStatus, { label: string; variant: 'default' | 'secondary
 }
 
 function Who({ name, avatar }: { name: string; avatar: string | null }) {
-  return (
-    <div className="flex items-center gap-2">
-      <UserAvatar username={name} avatarUrl={avatar} isAdmin />
-      <span className="text-sm">{name}</span>
-    </div>
-  )
+  return <UserLink username={name} avatar={avatar} size="sm" />
 }
 
 // 管理员：服务商打赏和历史中转打赏；贡献者的新直付打赏不经过本站。

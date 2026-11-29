@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Coins, Heart, Repeat } from 'lucide-react'
 import { toast } from 'sonner'
 
-import { UserAvatar } from '@/components/user-avatar'
+import { UserLink } from '@/components/user-profile-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
@@ -17,6 +17,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Separator } from '@/components/ui/separator'
+import { Textarea } from '@/components/ui/textarea'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -25,6 +26,9 @@ import { CopyButton } from '@/components/copy-button'
 import { RedeemCountdown } from '@/components/redeem-countdown'
 import { ReportDialog } from '@/components/report-dialog'
 import { TipDialog, type TipClaim } from '@/components/tip-dialog'
+import { MineInboxPanel } from '@/components/mine-inbox-panel'
+import { PaidOrdersPanel } from '@/components/paid-orders-panel'
+import { extrasApi } from '@/lib/extras-api'
 import { TipSettings } from '@/components/tip-settings'
 import { RequestProductDialog } from '@/components/request-product-dialog'
 import {
@@ -47,9 +51,9 @@ import {
   type User,
 } from '@/lib/api'
 
-type Props = { user: User | null; version: number; onChanged: () => void; onGoShare: (productKey?: string, voluntary?: boolean) => void }
+type Props = { user: User | null; version: number; unreadCount?: number; onChanged: () => void; onGoShare: (productKey?: string, voluntary?: boolean) => void }
 
-export function MinePage({ user, version, onChanged, onGoShare }: Props) {
+export function MinePage({ user, version, unreadCount = 0, onChanged, onGoShare }: Props) {
   const [shared, setShared] = useState<SharedCode[] | null>(null)
   const [claimers, setClaimers] = useState<Claimer[]>([])
   const [summary, setSummary] = useState<SharedSummary | null>(null)
@@ -64,6 +68,9 @@ export function MinePage({ user, version, onChanged, onGoShare }: Props) {
   const [reqVersion, setReqVersion] = useState(0)
   const [deposits, setDeposits] = useState<Deposit[]>([])
   const [refunding, setRefunding] = useState<string | null>(null)
+  const [breakDeposit, setBreakDeposit] = useState<Deposit | null>(null)
+  const [breakReason, setBreakReason] = useState('')
+  const [breakBusy, setBreakBusy] = useState(false)
 
   useEffect(() => {
     if (!user) return
@@ -157,6 +164,22 @@ export function MinePage({ user, version, onChanged, onGoShare }: Props) {
     }
   }
 
+  const submitBreakAppeal = async () => {
+    if (!breakDeposit || breakReason.trim().length < 4) return
+    setBreakBusy(true)
+    try {
+      await extrasApi.submitRelayBreakAppeal({ deposit_id: breakDeposit.id, reason: breakReason.trim() })
+      toast('已提交断链退款申诉，管理员审核通过后将退回押金并终止该链条（不扣信用分）')
+      setBreakDeposit(null)
+      setBreakReason('')
+      onChanged()
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : '申诉提交失败')
+    } finally {
+      setBreakBusy(false)
+    }
+  }
+
   const refund = async (id: string) => {
     setRefunding(id)
     try {
@@ -183,6 +206,11 @@ export function MinePage({ user, version, onChanged, onGoShare }: Props) {
       <TabsList className="h-auto! max-w-full flex-wrap">
         <TabsTrigger value="shared">我分享的</TabsTrigger>
         <TabsTrigger value="claimed">我领到的</TabsTrigger>
+        <TabsTrigger value="paid-orders">付费直付</TabsTrigger>
+        <TabsTrigger value="inbox" className="gap-1.5">
+          消息与通知
+          {unreadCount > 0 ? <Badge variant="destructive">{unreadCount > 99 ? '99+' : unreadCount}</Badge> : null}
+        </TabsTrigger>
         <TabsTrigger value="requests">
           我的申请
           {pendingRequests ? <Badge variant="secondary">{pendingRequests}</Badge> : null}
@@ -236,6 +264,21 @@ export function MinePage({ user, version, onChanged, onGoShare }: Props) {
                         <TableCell className="font-medium">
                           <div className="flex flex-col gap-1">
                             {c.product}
+                            {c.expires_at ? (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {c.expires_at <= Date.now() ? (
+                                  <Badge variant="destructive">已过期</Badge>
+                                ) : c.expires_at - Date.now() <= 24 * 60 * 60 * 1000 ? (
+                                  <Badge variant="destructive">即将过期</Badge>
+                                ) : null}
+                                <span className="text-xs font-normal text-muted-foreground">
+                                  有效期至 {new Date(c.expires_at).toLocaleString('zh-CN', { hour12: false })}
+                                </span>
+                              </div>
+                            ) : null}
+                            {c.unwanted_returns ? (
+                              <Badge variant="outline">曾被匿名退回 {c.unwanted_returns} 次</Badge>
+                            ) : null}
                             {c.reports_open ? <Badge variant="destructive">有人反馈无效</Badge> : null}
                           </div>
                         </TableCell>
@@ -314,6 +357,14 @@ export function MinePage({ user, version, onChanged, onGoShare }: Props) {
         ) : null}
       </TabsContent>
 
+      <TabsContent value="paid-orders">
+        <PaidOrdersPanel version={version} onChanged={onChanged} />
+      </TabsContent>
+
+      <TabsContent value="inbox">
+        <MineInboxPanel version={version} />
+      </TabsContent>
+
       <TabsContent value="claimed">
         <Card>
           <CardHeader>
@@ -334,7 +385,9 @@ export function MinePage({ user, version, onChanged, onGoShare }: Props) {
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-medium">{c.product}</span>
                         <span className="text-xs text-muted-foreground">
-                          来自 {c.sharer_username} · {timeAgo(c.claimed_at)}
+                          <span className="inline-flex items-center gap-1">
+                            来自 <UserLink username={c.sharer_username} avatar={c.sharer_avatar} size="xs" /> · {timeAgo(c.claimed_at)}
+                          </span>
                         </span>
                         <ReportBadge claim={c} />
                         {c.redeem_by && !c.void_at ? (
@@ -386,7 +439,7 @@ export function MinePage({ user, version, onChanged, onGoShare }: Props) {
                       ) : null}
                       {!c.void_at && (!c.report_status || (c.report_status === 'open' && returnable(c))) ? (
                         <Button variant="ghost" size="sm" onClick={() => setReporting(c)}>
-                          {c.report_status ? '退还' : '用不了'}
+                          {c.report_status ? '退还' : '报告问题'}
                         </Button>
                       ) : null}
                     </div>
@@ -527,6 +580,17 @@ export function MinePage({ user, version, onChanged, onGoShare }: Props) {
                           >
                             {refunding === d.id ? '退回中…' : d.queued ? '取消排队并退回' : '退回押金'}
                           </Button>
+                        ) : d.status === 'used' || d.status === 'refund_failed' ? (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => {
+                              setBreakDeposit(d)
+                              setBreakReason('')
+                            }}
+                          >
+                            无法分享？申诉断链退押金
+                          </Button>
                         ) : null}
                       </TableCell>
                     </TableRow>
@@ -537,6 +601,38 @@ export function MinePage({ user, version, onChanged, onGoShare }: Props) {
           </Card>
         </TabsContent>
       ) : null}
+
+      <Dialog open={!!breakDeposit} onOpenChange={(o) => !o && !breakBusy && setBreakDeposit(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>申诉手动断链并退回押金</DialogTitle>
+            <DialogDescription>
+              {breakDeposit
+                ? `产品「${breakDeposit.product}」 · 押金 ${ldc(breakDeposit.amount_cents)} LDC。如果因为产品方限制导致你失去了分享邀请码的功能、无法继续接力，可在此申诉；管理员审核通过后将原路退回押金并终止该链条，不扣除信用分。`
+                : ''}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-2">
+            <Label htmlFor="relay-break-reason">无法继续分享的原因说明</Label>
+            <Textarea
+              id="relay-break-reason"
+              rows={3}
+              maxLength={500}
+              placeholder="例如：该产品后台未给我的账号开放邀请名额，无法生成新的邀请码放回号池…"
+              value={breakReason}
+              onChange={(e) => setBreakReason(e.target.value)}
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setBreakDeposit(null)} disabled={breakBusy}>
+              取消
+            </Button>
+            <Button onClick={submitBreakAppeal} disabled={breakBusy || breakReason.trim().length < 4}>
+              {breakBusy ? '提交中…' : '提交断链退款申诉'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <RequestProductDialog
         open={requesting}
@@ -615,15 +711,14 @@ function ReportBadge({ claim }: { claim: Claim }) {
   return null
 }
 
-function People({ list, isAdmin }: { list: Claimer[]; isAdmin: boolean }) {
+function People({ list }: { list: Claimer[]; isAdmin?: boolean }) {
   if (list.length === 0) return <span className="text-sm text-muted-foreground">—</span>
   const shown = list.slice(0, 4)
   return (
     <div className="flex flex-wrap items-center gap-2">
       {shown.map((x) => (
         <div key={x.id} className="flex items-center gap-1" title={`${x.username} · ${timeAgo(x.claimed_at)}`}>
-          <UserAvatar username={x.username} avatarUrl={x.avatar_url} isAdmin={isAdmin} />
-          <span className="text-sm">{x.username}</span>
+          <UserLink username={x.username} avatar={x.avatar_url} size="sm" />
           {x.thanked_at ? <Heart className="size-3.5 fill-foreground" aria-label="已感谢" /> : null}
         </div>
       ))}

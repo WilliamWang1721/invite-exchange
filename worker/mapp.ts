@@ -30,6 +30,10 @@ export type MappVars = {
   MAPP_JWKS?: string
   /** 设成 1 时也接受沙箱构建的令牌（调试用；沙箱和正式共用同一份数据） */
   MAPP_ALLOW_SANDBOX?: string
+  /** 绑定的 LinuxDO 论坛私信密钥（Discourse User API Key 或 API Key），用于管理员回复时同步发论坛私信 */
+  LINUXDO_DM_API_KEY?: string
+  /** 绑定的 LinuxDO 发送账号用户名（配合普通 API Key 使用；User API Key 可留空） */
+  LINUXDO_DM_USERNAME?: string
 }
 
 type MEnv = Env & MappVars
@@ -415,6 +419,128 @@ export async function deliverQueueTurnNotices(env: Env, at = Date.now()) {
     }
   }
   return sent
+}
+
+
+export type LinuxdoDmResult = {
+  sent: boolean
+  channel?: 'api_key' | 'mapp_permit'
+  reason?: string
+}
+
+/**
+ * 通过绑定的 LinuxDO 论坛私信密钥（优先）或微应用一次性私信许可（回退），向目标用户发送论坛私信。
+ * 用于管理员处理问题反馈、申诉或发送私信时，实现「站内消息 + LinuxDO 论坛私信」双重发放。
+ */
+export async function sendLinuxdoForumDm(
+  env: Env,
+  target: { userId: number; username: string },
+  title: string,
+  content: string,
+  topic = '管理员通知',
+): Promise<LinuxdoDmResult> {
+  const me = env as MEnv
+  const forum = (me.MAPP_FORUM_BASE || 'https://linux.do').replace(/\/+$/, '')
+  const apiKey = me.LINUXDO_DM_API_KEY?.trim()
+  const apiUser = me.LINUXDO_DM_USERNAME?.trim()
+
+  // 1. 优先使用绑定的 LinuxDO 论坛账号私信密钥直接发送（Discourse private_message 接口）
+  if (apiKey && target.username) {
+    try {
+      const headers: Record<string, string> = { 'content-type': 'application/json' }
+      if (apiUser) {
+        headers['Api-Key'] = apiKey
+        headers['Api-Username'] = apiUser
+      } else {
+        headers['User-Api-Key'] = apiKey
+      }
+      const res = await fetch(`${forum}/posts.json`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          title: title.slice(0, 120),
+          raw: content.slice(0, 4000),
+          target_recipients: target.username,
+          archetype: 'private_message',
+        }),
+        redirect: 'manual',
+        signal: AbortSignal.timeout(8000),
+      })
+      if (res.ok) return { sent: true, channel: 'api_key' }
+      // 密钥请求失败时继续尝试微应用私信许可作为兜底
+      const errStatus = `HTTP ${res.status}`
+      const fallback = await deliverViaMappPermit(env.DB, target.userId, topic, content)
+      if (fallback.sent) return fallback
+      return { sent: false, reason: `论坛私信密钥发送失败（${errStatus}）` }
+    } catch (e) {
+      const fallback = await deliverViaMappPermit(env.DB, target.userId, topic, content)
+      if (fallback.sent) return fallback
+      return { sent: false, reason: e instanceof Error ? e.message : '网络请求失败' }
+    }
+  }
+
+  // 2. 未配置论坛私信密钥时，尝试使用用户在微应用里授权的 mapp_notify_permits 一次性私信许可
+  const permitRes = await deliverViaMappPermit(env.DB, target.userId, topic, content)
+  if (permitRes.sent) return permitRes
+  return { sent: false, reason: '未配置 LinuxDO 私信密钥，且目标用户暂无微应用私信许可' }
+}
+
+async function deliverViaMappPermit(
+  db: D1Database,
+  userId: number,
+  topic: string,
+  content: string,
+): Promise<LinuxdoDmResult> {
+  const at = Date.now()
+  let permit: { id: string; token: string; delivery_url: string } | null = null
+  try {
+    permit = await db
+      .prepare(
+        `SELECT id, token, delivery_url FROM mapp_notify_permits
+          WHERE user_id = ? AND used_at IS NULL AND token IS NOT NULL AND expires_at > ?
+          ORDER BY expires_at LIMIT 1`,
+      )
+      .bind(userId, at)
+      .first<{ id: string; token: string; delivery_url: string }>()
+  } catch {
+    return { sent: false, reason: '微应用私信许可表未初始化' }
+  }
+  if (!permit) return { sent: false, reason: '用户暂无微应用私信许可' }
+
+  const lock = await db
+    .prepare('UPDATE mapp_notify_permits SET used_at = ? WHERE id = ? AND used_at IS NULL')
+    .bind(at, permit.id)
+    .run()
+  if (!lock.meta.changes) return { sent: false, reason: '微应用私信许可已被占用' }
+
+  const summary = content.replace(/\s+/g, ' ').trim().slice(0, 140)
+  let status = 0
+  try {
+    const res = await fetch(permit.delivery_url, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${permit.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        template: 'adminReply',
+        params: { topic: topic.slice(0, 40), summary },
+        query: { view: 'mine' },
+      }),
+      redirect: 'manual',
+      signal: AbortSignal.timeout(8000),
+    })
+    status = res.status
+  } catch {
+    status = 0
+  }
+  if (status >= 200 && status < 300) {
+    await db.prepare('UPDATE mapp_notify_permits SET token = NULL, last_status = ? WHERE id = ?').bind(status, permit.id).run()
+    return { sent: true, channel: 'mapp_permit' }
+  }
+  if (status >= 400 && status < 500 && status !== 429) {
+    await db.prepare('UPDATE mapp_notify_permits SET token = NULL, last_status = ? WHERE id = ?').bind(status, permit.id).run()
+  } else {
+    await db.prepare('UPDATE mapp_notify_permits SET used_at = NULL, last_status = ? WHERE id = ?').bind(status, permit.id).run()
+  }
+  return { sent: false, reason: `微应用私信投递失败（HTTP ${status}）` }
 }
 
 // ---------- 挂到 app 上 ----------

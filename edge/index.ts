@@ -15,6 +15,16 @@ export interface EdgeEnv {
    * 设了（比如 http://127.0.0.1:8787 或 https://origin.fshark.cloud）：把 /api 请求改发到这个地址，用于本地测试或源站单独用一个域名。
    */
   ORIGIN_URL?: string
+  /** 分布式多源站地址（逗号分隔，按优先级依次故障切换，例如 https://oracle.example.com,https://linux2.example.com） */
+  ORIGIN_URLS?: string
+  /** 可选：动态拓扑拉取地址（如 https://oracle.example.com），每 60 秒拉取 /api/cluster/topology 按权重分流读请求、主节点承接写请求 */
+  CLUSTER_TOPOLOGY_URL?: string
+  /** 可选：与源站 /api/cluster/topology 约定的密钥 */
+  CLUSTER_TOPOLOGY_SECRET?: string
+  /** 允许动态路由转发的源站主机白名单（逗号分隔） */
+  ALLOWED_ORIGIN_HOSTS?: string
+  /** 与 Node 源站约定的双向信任密钥，随 X-Edge-Secret 头发送 */
+  EDGE_SECRET?: string
 }
 
 type Ctx = { waitUntil(p: Promise<unknown>): void; passThroughOnException?(): void }
@@ -31,6 +41,8 @@ export const LAST_GOOD_TTL = 7 * 86_400
 export const LDC_NOTIFY_PATH = '/api/ldc/notify'
 /** 读接口等源站最多 10 秒；写接口不设上限，免得操作做了一半被掐断 */
 export const GET_TIMEOUT_MS = 10_000
+/** 写接口超时上限（25 秒），防止主节点黑洞丢包导致请求无限挂起 */
+export const WRITE_TIMEOUT_MS = 25_000
 
 const SESSION_COOKIE = 'sid'
 // Cloudflare 连不上源站时给的状态码（502/503/504、52x，Tunnel 断开是 530）
@@ -78,16 +90,181 @@ export function withClientIp(req: Request): Request {
   return new Request(req, { headers, ...(hasBody ? { duplex: 'half' } : {}) } as RequestInit)
 }
 
-function toOrigin(req: Request, env: EdgeEnv) {
-  if (!env.ORIGIN_URL) return req
+export type TopologyNode = {
+  endpoint_url: string
+  role: 'primary' | 'standby' | string
+  weight: number
+}
+
+const TOPOLOGY_TTL_MS = 60_000
+const TOPOLOGY_FAIL_BACKOFF_MS = 20_000
+export const BAD_ORIGIN_TTL_MS = 30_000
+let topoCache: { at: number; source: string; nodes: TopologyNode[] } | null = null
+let topoFailUntil = 0
+const badOrigins = new Map<string, number>()
+
+const normOrigin = (u: string) => u.trim().replace(/\/+$/, '')
+
+/** 标记异常源站进入短时熔断冷却，避免后续请求连续 10 秒超时 */
+export function markOriginFailed(url: string | null, nowMs = Date.now()) {
+  if (url) badOrigins.set(normOrigin(url), nowMs + BAD_ORIGIN_TTL_MS)
+}
+
+/** 源站恢复响应时立即解除熔断 */
+export function clearOriginFailed(url: string | null) {
+  if (url) badOrigins.delete(normOrigin(url))
+}
+
+/** 结合熔断状态对候选列表重排：健康节点严格优先，冷却中节点移至末尾作最后兜底 */
+export function rankTargetsWithCircuitBreaker(targets: (string | null)[], nowMs = Date.now()): (string | null)[] {
+  const healthy: (string | null)[] = []
+  const cooling: (string | null)[] = []
+  for (const t of targets) {
+    if (!t) {
+      healthy.push(t)
+      continue
+    }
+    const key = normOrigin(t)
+    const until = badOrigins.get(key)
+    if (until !== undefined && until > nowMs) {
+      cooling.push(t)
+    } else {
+      if (until !== undefined) badOrigins.delete(key)
+      healthy.push(t)
+    }
+  }
+  return [...healthy, ...cooling]
+}
+
+/**
+ * 边缘动态加权路由与读写分离排序算法（v2 对数空间版）：
+ * - 写请求（!isRead）：严格优先主节点（primary），避免多台 SQLite 节点同时写入导致数据分叉；主节点不可用时按权重降级。
+ * - 读请求（isRead）：采用对数空间 Efraimidis-Spirakis 无放回加权抽样（key_i = ln(u_i) / w_i），
+ *   与 u_i^(1/w_i) 严格单调等价，但彻底消除高权重下浮点聚集到 1.0 的精度退化，单次 O(n log n) 得到完整无重复故障切换序。
+ */
+export function pickWeightedOrder(
+  nodes: TopologyNode[],
+  isRead: boolean,
+  rand: () => number = Math.random,
+): string[] {
+  const seen = new Set<string>()
+  const valid: TopologyNode[] = []
+  for (const n of nodes) {
+    const url = normOrigin(n.endpoint_url ?? '')
+    if (!url || n.weight <= 0 || seen.has(url)) continue
+    seen.add(url)
+    valid.push({ ...n, endpoint_url: url })
+  }
+  if (valid.length === 0) return []
+  if (!isRead) {
+    return [...valid]
+      .sort((a, b) => {
+        const pa = a.role === 'primary' ? 0 : 1
+        const pb = b.role === 'primary' ? 0 : 1
+        return pa - pb || b.weight - a.weight
+      })
+      .map((n) => n.endpoint_url)
+  }
+  return valid
+    .map((n) => {
+      const u = Math.max(1e-12, Math.min(1 - 1e-12, rand()))
+      const key = Math.log(u) / Math.max(1, n.weight)
+      return { url: n.endpoint_url, key }
+    })
+    .sort((a, b) => b.key - a.key)
+    .map((x) => x.url)
+}
+
+function staticOriginList(env: EdgeEnv): (string | null)[] {
+  const list = (env.ORIGIN_URLS ?? '')
+    .split(/[,\s]+/)
+    .map(normOrigin)
+    .filter(Boolean)
+  if (list.length > 0) return list
+  return [env.ORIGIN_URL ? normOrigin(env.ORIGIN_URL) : null]
+}
+
+async function resolveTargets(env: EdgeEnv, isRead: boolean): Promise<(string | null)[]> {
+  const staticList = staticOriginList(env)
+  const topoSource = env.CLUSTER_TOPOLOGY_URL ? normOrigin(env.CLUSTER_TOPOLOGY_URL) : ''
+  const nowMs = Date.now()
+  if (!topoSource) return rankTargetsWithCircuitBreaker(staticList, nowMs)
+
+  if (nowMs >= topoFailUntil && (!topoCache || topoCache.source !== topoSource || nowMs - topoCache.at > TOPOLOGY_TTL_MS)) {
+    try {
+      const headers: Record<string, string> = {}
+      if (env.CLUSTER_TOPOLOGY_SECRET) headers['x-topology-secret'] = env.CLUSTER_TOPOLOGY_SECRET
+      const r = await fetch(`${topoSource}/api/cluster/topology`, {
+        method: 'GET',
+        headers,
+        signal: AbortSignal.timeout(2500),
+      })
+      if (r.ok) {
+        const d = (await r.json().catch(() => null)) as { nodes?: TopologyNode[] } | null
+        if (Array.isArray(d?.nodes) && d.nodes.length > 0) {
+          const allowedHosts = new Set(
+            [
+              ...(env.ALLOWED_ORIGIN_HOSTS ?? '').split(/[,\s]+/).map((h) => h.trim().toLowerCase()),
+              ...staticList.map((u) => {
+                try {
+                  return u ? new URL(u).hostname.toLowerCase() : ''
+                } catch {
+                  return ''
+                }
+              }),
+              (() => {
+                try {
+                  return new URL(topoSource).hostname.toLowerCase()
+                } catch {
+                  return ''
+                }
+              })(),
+            ].filter(Boolean),
+          )
+          const safeNodes = d.nodes.filter((n) => {
+            try {
+              const u = new URL(n.endpoint_url)
+              return (u.protocol === 'https:' || u.protocol === 'http:') && allowedHosts.has(u.hostname.toLowerCase())
+            } catch {
+              return false
+            }
+          })
+          if (safeNodes.length > 0) {
+            topoCache = { at: nowMs, source: topoSource, nodes: safeNodes }
+          }
+        }
+      } else {
+        topoFailUntil = nowMs + TOPOLOGY_FAIL_BACKOFF_MS
+      }
+    } catch {
+      // 负缓存退避 20 秒，避免拓扑地址不可达时每个请求都同步阻塞 2.5 秒
+      topoFailUntil = nowMs + TOPOLOGY_FAIL_BACKOFF_MS
+    }
+  }
+  if (topoCache && topoCache.source === topoSource && topoCache.nodes.length > 0) {
+    const dynamic = pickWeightedOrder(topoCache.nodes, isRead)
+    if (dynamic.length > 0) {
+      const merged: (string | null)[] = [...dynamic]
+      for (const s of staticList) if (s && !merged.includes(s)) merged.push(s)
+      return rankTargetsWithCircuitBreaker(merged, nowMs)
+    }
+  }
+  return rankTargetsWithCircuitBreaker(staticList, nowMs)
+}
+
+function toOrigin(req: Request, env: EdgeEnv, target?: string | null) {
+  const origin = target !== undefined ? target : env.ORIGIN_URL
+  if (!origin) return req
   const u = new URL(req.url)
-  const o = new URL(env.ORIGIN_URL)
+  const o = new URL(origin)
   u.protocol = o.protocol
   u.host = o.host
   const hasBody = req.method !== 'GET' && req.method !== 'HEAD'
+  const fwdHeaders = new Headers(req.headers)
+  if (env.EDGE_SECRET) fwdHeaders.set('x-edge-secret', env.EDGE_SECRET)
   return new Request(u.toString(), {
     method: req.method,
-    headers: req.headers,
+    headers: fwdHeaders,
     body: hasBody ? req.body : undefined,
     redirect: 'manual',
     // Node 的 fetch 转发流式请求体要求写 duplex；Workers 会忽略它
@@ -95,21 +272,33 @@ function toOrigin(req: Request, env: EdgeEnv) {
   } as RequestInit)
 }
 
-/** 问源站。连不上（网络错误、超时、Cloudflare 回的 52x/530 错误页）返回 null；源站自己回的错误照常返回。 */
+/** 问源站（支持动态加权读分流、写主分离与多节点自动故障切换）。所有源站都连不上返回 null；源站自己回的错误照常返回。 */
 async function callOrigin(req: Request, env: EdgeEnv): Promise<Response | null> {
-  // LDC 付款回调虽然是 GET，但会改库（记为已付、可能马上发码），和写操作一样不设超时，免得做了一半被掐断
   const isRead = (req.method === 'GET' || req.method === 'HEAD') && new URL(req.url).pathname !== LDC_NOTIFY_PATH
-  try {
-    const res = await fetch(toOrigin(withClientIp(req), env), {
-      redirect: 'manual',
-      ...(isRead ? { signal: AbortSignal.timeout(GET_TIMEOUT_MS) } : {}),
-    })
-    const json = (res.headers.get('content-type') ?? '').includes('application/json')
-    if (DOWN_STATUS.has(res.status) && !json) return null
-    return res
-  } catch {
-    return null
+  const allTargets = await resolveTargets(env, isRead)
+  // 写请求严格只发往主节点（避免本地 SQLite 多节点双写分叉与非幂等重放）；读请求可跨多节点故障切换
+  const targets = isRead ? allTargets : allTargets.slice(0, 1)
+  const ipReq = withClientIp(req)
+
+  for (const target of targets) {
+    try {
+      const res = await fetch(toOrigin(ipReq, env, target), {
+        redirect: 'manual',
+        signal: AbortSignal.timeout(isRead ? GET_TIMEOUT_MS : WRITE_TIMEOUT_MS),
+      })
+      const json = (res.headers.get('content-type') ?? '').includes('application/json')
+      if (DOWN_STATUS.has(res.status) && !json) {
+        markOriginFailed(target)
+        continue
+      }
+      clearOriginFailed(target)
+      return res
+    } catch {
+      markOriginFailed(target)
+      continue
+    }
   }
+  return null
 }
 
 function jsonError(status: number, error: string, message: string) {

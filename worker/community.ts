@@ -4,6 +4,8 @@ import type { Context, Hono } from 'hono'
 import { createHash } from 'node:crypto'
 import type { AppEnv, Env } from './index'
 import { ldcDistribute } from './ldc'
+import { dispatchUserNotify } from './extras'
+import { sendLinuxdoForumDm } from './mapp'
 import { pageOf, paged } from './paging'
 
 const now = () => Date.now()
@@ -174,12 +176,14 @@ export async function runTipForwards(env: Env, limit = 25, only?: string[]) {
     .bind(t, t - 10 * 60 * 1000)
     .run()
   const { results } = await env.DB.prepare(
-    `SELECT y.id, y.amount_cents, y.status, u.linuxdo_id, u.username, f.username AS from_username, p.name AS product
+    `SELECT y.id, y.amount_cents, y.status, y.attempts, y.trade_no, y.from_user_id, y.refunded_at,
+            u.linuxdo_id, u.username, f.username AS from_username, p.name AS product
        FROM tips y
        JOIN users u ON u.id = y.to_user_id
        JOIN users f ON f.id = y.from_user_id
        LEFT JOIN products p ON p.key = y.product_key
       WHERE y.target = 'sharer'
+        AND y.refunded_at IS NULL
         AND (y.status = 'paid'
              OR (y.status = 'forward_failed' AND y.attempts <= ?1 AND y.updated_at < ?2 - y.attempts * 1800000))
         AND (?4 IS NULL OR y.id IN (SELECT value FROM json_each(?4)))
@@ -187,7 +191,18 @@ export async function runTipForwards(env: Env, limit = 25, only?: string[]) {
       LIMIT ?3`,
   )
     .bind(only ? 1_000_000 : TIP_FORWARD_RETRIES, only ? t + 1e12 : t, limit, only ? JSON.stringify(only) : null)
-    .all<{ id: string; amount_cents: number; linuxdo_id: number; username: string; from_username: string; product: string | null }>()
+    .all<{
+      id: string
+      amount_cents: number
+      attempts: number
+      trade_no: string | null
+      from_user_id: number
+      refunded_at: number | null
+      linuxdo_id: number
+      username: string
+      from_username: string
+      product: string | null
+    }>()
 
   for (const job of results) {
     const lock = await env.DB.prepare(
@@ -216,9 +231,60 @@ export async function runTipForwards(env: Env, limit = 25, only?: string[]) {
         .run()
     } else {
       out.failed++
+      const totalAttempts = job.attempts + 1
       await env.DB.prepare("UPDATE tips SET status = 'forward_failed', error = ?, updated_at = ? WHERE id = ?")
         .bind(error, done, job.id)
         .run()
+      // 重试满 5 次（首次 + 5 次重试 = 6 次）仍转交失败：自动原路退回给打赏者，并发送站内消息 + LinuxDO 论坛私信
+      if (!only && totalAttempts > TIP_FORWARD_RETRIES && job.trade_no) {
+        let refundErr: string | null = null
+        try {
+          const rRes = await fetch(`${epayBase(env)}/api.php`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+            signal: AbortSignal.timeout(10_000),
+            body: new URLSearchParams({
+              act: 'refund',
+              pid: env.LDC_CLIENT_ID!,
+              key: env.LDC_CLIENT_SECRET!,
+              trade_no: job.trade_no,
+              money: cents(job.amount_cents),
+            }),
+          })
+          const rData = (await rRes.json().catch(() => null)) as { code?: number | string; msg?: string } | null
+          if (Number(rData?.code) !== 1) refundErr = (rData?.msg || `LDC 退款返回 ${rRes.status}`).slice(0, 300)
+        } catch (e) {
+          refundErr = `连不上 LDC 退款接口：${String(e).slice(0, 200)}`
+        }
+        if (!refundErr) {
+          const notice = `【打赏转交失败已自动退款】\n你打赏给 ${job.username}（${job.product ?? '邀请码分享'}）的 ${cents(job.amount_cents)} LDC，经系统自动重试 ${TIP_FORWARD_RETRIES} 次后仍未能转交成功（原因：${error ?? '对方账户无法收款'}），系统已将该笔款项原路退回至你的 LINUX DO Credit 账户，请注意查收。`
+          const firstAdmin = (env.ADMIN_USERNAMES ?? '').split(/[,\s]+/).map((x) => x.trim().toLowerCase()).find(Boolean)
+          const sysAdmin = firstAdmin
+            ? await env.DB.prepare('SELECT id FROM users WHERE lower(username) = ? LIMIT 1').bind(firstAdmin).first<{ id: number }>()
+            : null
+          const senderId = sysAdmin?.id ?? job.from_user_id
+          await env.DB.batch([
+            env.DB.prepare(
+              "UPDATE tips SET refunded_at = ?, refund_error = NULL, error = ?, updated_at = ? WHERE id = ?",
+            ).bind(done, `重试 ${TIP_FORWARD_RETRIES} 次均转交失败，已自动原路退款`, done, job.id),
+            env.DB.prepare(
+              'INSERT INTO user_messages (id, sender_id, recipient_id, content, created_at) VALUES (?, ?, ?, ?, ?)',
+            ).bind(crypto.randomUUID(), senderId, job.from_user_id, notice.slice(0, 1000), done),
+          ])
+          dispatchUserNotify(env.DB, job.from_user_id, '打赏转交失败已自动退款', notice)
+          await sendLinuxdoForumDm(
+            env,
+            { userId: job.from_user_id, username: job.from_username },
+            '打赏转交失败已自动退款',
+            notice,
+            '打赏退款',
+          ).catch(() => {})
+        } else {
+          await env.DB.prepare('UPDATE tips SET refund_error = ?, updated_at = ? WHERE id = ?')
+            .bind(refundErr, done, job.id)
+            .run()
+        }
+      }
     }
   }
   return out

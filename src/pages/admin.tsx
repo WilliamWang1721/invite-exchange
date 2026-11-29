@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Plus, Search } from 'lucide-react'
+import { Activity, Coins, Inbox, Package, Plus, Search, Settings2, Users } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { UserAvatar } from '@/components/user-avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -19,7 +18,6 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { trustApi } from '@/lib/trust-api'
 import { TrustAdminPanel } from '@/pages/trust-admin'
 import { Textarea } from '@/components/ui/textarea'
@@ -49,12 +47,19 @@ import {
   type AdminProduct,
   type AdminProductRequest,
   type AdminUser,
+  type ExpiryMode,
   type Mode,
   type PayoutStats,
-  type Report,
   type Settings,
 } from '@/lib/api'
 import { AdminTipsPanel } from '@/components/admin-tips-panel'
+import { AdminIssuesPanel } from '@/components/admin-issues-panel'
+import { AdminChangelogPanel } from '@/components/admin-changelog-panel'
+import { AdminAuditPanel } from '@/components/admin-audit-panel'
+import { AdminAnalyticsPanel } from '@/components/admin-analytics-panel'
+import { AdminPresetsPanel } from '@/components/admin-presets-panel'
+import { ClusterStatusPanel } from '@/components/cluster-status-panel'
+import { UserLink } from '@/components/user-profile-dialog'
 import { LoadMore } from '@/components/load-more'
 import { usePaged } from '@/lib/use-paged'
 
@@ -70,8 +75,8 @@ const sentToast = (r: { sent: number; failed: number; waiting: number }) => {
     )
 }
 
-const TAB_KEY = 'admin_tab'
-const TABS = ['reports', 'products', 'codes', 'users', 'ldc', 'relay', 'tips', 'trust', 'credentials'] as const
+const TAB_KEY = 'admin_tab_v2'
+const TABS = ['analytics', 'issues', 'catalog', 'users', 'finance', 'system'] as const
 type AdminTab = (typeof TABS)[number]
 
 const savedTab = (): AdminTab | null => {
@@ -83,13 +88,35 @@ const savedTab = (): AdminTab | null => {
   }
 }
 
+function SubTabs<T extends string>({
+  value,
+  options,
+  onChange,
+}: {
+  value: T
+  options: [T, string][]
+  onChange: (v: T) => void
+}) {
+  return (
+    <div className="flex flex-wrap gap-1.5 border-b pb-3">
+      {options.map(([k, label]) => (
+        <Button key={k} size="sm" variant={value === k ? 'default' : 'outline'} onClick={() => onChange(k)}>
+          {label}
+        </Button>
+      ))}
+    </div>
+  )
+}
+
 export function AdminPage({ version }: { version: number }) {
   const [openReports, setOpenReports] = useState(0)
   const [pendingRequests, setPendingRequests] = useState(0)
-  // 打开后台只加载正在看的那一栏：其他栏切过去才请求（标签内容不在页面上时不渲染）。
-  // 默认停在上次看的栏；第一次打开时有待处理反馈就停在「无效反馈」，否则「产品」。
+  // 精简侧边栏（6 大模块）+ 模块内二级切换，只挂载当前可见模块以节省请求
   const [tab, setTab] = useState<AdminTab | null>(savedTab)
-  // 后台里的操作只刷新当前这一栏和标签上的数字，不再让整个网站重新拉数据
+  const [catalogSub, setCatalogSub] = useState<'products' | 'codes'>('products')
+  const [usersSub, setUsersSub] = useState<'users' | 'trust'>('users')
+  const [financeSub, setFinanceSub] = useState<'ldc' | 'relay' | 'tips'>('ldc')
+  const [systemSub, setSystemSub] = useState<'cluster' | 'changelog' | 'presets' | 'audit' | 'credentials'>('cluster')
   const [local, setLocal] = useState(0)
   const changed = useCallback(() => setLocal((n) => n + 1), [])
 
@@ -97,15 +124,16 @@ export function AdminPage({ version }: { version: number }) {
     api.admin
       .summary()
       .then((r) => {
-        setOpenReports(r.open_reports)
+        const total = r.total_issues ?? r.open_reports
+        setOpenReports(total)
         setPendingRequests(r.pending_requests)
-        setTab((t) => t ?? (r.open_reports ? 'reports' : 'products'))
+        setTab((t) => t ?? (total ? 'issues' : 'analytics'))
       })
-      .catch(() => setTab((t) => t ?? 'products'))
+      .catch(() => setTab((t) => t ?? 'analytics'))
   }, [version, local])
 
-  const pick = (v: string) => {
-    setTab(v as AdminTab)
+  const pick = (v: AdminTab) => {
+    setTab(v)
     try {
       sessionStorage.setItem(TAB_KEY, v)
     } catch {
@@ -114,71 +142,145 @@ export function AdminPage({ version }: { version: number }) {
   }
 
   const v = version + local
+  const activeTab = tab
+
+  const navItems: { id: AdminTab; label: string; icon: typeof Activity; badge?: number; destructive?: boolean }[] = [
+    { id: 'analytics', label: '数据看板', icon: Activity },
+    { id: 'issues', label: '问题处理', icon: Inbox, badge: openReports, destructive: true },
+    { id: 'catalog', label: '产品与号池', icon: Package, badge: pendingRequests },
+    { id: 'users', label: '用户与信用', icon: Users },
+    { id: 'finance', label: '资金与接力', icon: Coins },
+    { id: 'system', label: '系统运维', icon: Settings2 },
+  ]
 
   return (
-    <Tabs value={tab ?? ''} onValueChange={pick} className="gap-6">
+    <div className="flex flex-col gap-5">
       <div className="flex flex-col gap-1">
-        <h1 className="text-2xl font-semibold tracking-tight">管理员</h1>
-        <p className="text-sm text-muted-foreground">管理产品和产品申请、查看所有人分享的码、处理无效反馈、设置 LDC 奖励。</p>
+        <h1 className="text-2xl font-semibold tracking-tight">管理后台</h1>
+        <p className="text-sm text-muted-foreground">集中查看广场交换态势、统一处理工单与反馈、管理产品号池、用户信用与系统运维。</p>
       </div>
-      <TabsList className="h-auto! max-w-full flex-wrap">
-        <TabsTrigger value="reports">
-          无效反馈
-          {openReports ? <Badge variant="destructive">{openReports}</Badge> : null}
-        </TabsTrigger>
-        <TabsTrigger value="products">
-          产品
-          {pendingRequests ? <Badge variant="secondary">{pendingRequests}</Badge> : null}
-        </TabsTrigger>
-        <TabsTrigger value="codes">邀请码</TabsTrigger>
-        <TabsTrigger value="users">用户</TabsTrigger>
-        <TabsTrigger value="ldc">LDC 奖励</TabsTrigger>
-        <TabsTrigger value="relay">接力押金</TabsTrigger>
-        <TabsTrigger value="tips">打赏</TabsTrigger>
-        <TabsTrigger value="trust">信用</TabsTrigger>
-        <TabsTrigger value="credentials">凭证</TabsTrigger>
-      </TabsList>
-      <TabsContent value="reports">
-        <ReportsPanel version={v} onChanged={changed} />
-      </TabsContent>
-      <TabsContent value="products">
-        <ProductsPanel version={v} onChanged={changed} />
-      </TabsContent>
-      <TabsContent value="codes">
-        <CodesPanel version={v} onChanged={changed} />
-      </TabsContent>
-      <TabsContent value="users">
-        <UsersPanel version={v} onChanged={changed} />
-      </TabsContent>
-      <TabsContent value="ldc">
-        <LdcPanel version={v} onChanged={changed} />
-      </TabsContent>
-      <TabsContent value="relay">
-        <div className="flex flex-col gap-6">
-          <RelayPanel version={v} onChanged={changed} />
-          <RelayQueuePanel version={v} />
+
+      <div className="flex flex-col gap-5 md:flex-row md:items-start">
+        {/* 左侧精简导航栏（移动端自动折叠为紧凑横向导航） */}
+        <aside className="shrink-0 md:sticky md:top-20 md:w-48">
+          <nav aria-label="管理员侧边导航" className="flex flex-wrap gap-1.5 md:flex-col">
+            {navItems.map((item) => {
+              const Icon = item.icon
+              const active = activeTab === item.id
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => pick(item.id)}
+                  className={`flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors md:w-full ${
+                    active
+                      ? 'bg-primary text-primary-foreground shadow-xs'
+                      : 'bg-muted/40 text-muted-foreground hover:bg-muted hover:text-foreground'
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <Icon className="size-4 shrink-0" />
+                    <span>{item.label}</span>
+                  </span>
+                  {item.badge ? (
+                    <Badge variant={active ? 'secondary' : item.destructive ? 'destructive' : 'outline'} className="h-5 px-1.5 text-[11px]">
+                      {item.badge}
+                    </Badge>
+                  ) : null}
+                </button>
+              )
+            })}
+          </nav>
+        </aside>
+
+        {/* 右侧主内容区 */}
+        <div className="min-w-0 flex-1">
+          {activeTab === null ? <Skeleton className="h-48 w-full" /> : null}
+          {activeTab === 'analytics' ? <AdminAnalyticsPanel version={v} /> : null}
+          {activeTab === 'issues' ? <AdminIssuesPanel version={v} onChanged={changed} /> : null}
+          {activeTab === 'catalog' ? (
+            <div className="flex flex-col gap-4">
+              <SubTabs
+                value={catalogSub}
+                onChange={setCatalogSub}
+                options={[
+                  ['products', pendingRequests ? `产品与申请（${pendingRequests}）` : '产品与申请'],
+                  ['codes', '邀请码号池'],
+                ]}
+              />
+              {catalogSub === 'products' ? <ProductsPanel version={v} onChanged={changed} /> : <CodesPanel version={v} onChanged={changed} />}
+            </div>
+          ) : null}
+          {activeTab === 'users' ? (
+            <div className="flex flex-col gap-4">
+              <SubTabs
+                value={usersSub}
+                onChange={setUsersSub}
+                options={[
+                  ['users', '用户列表'],
+                  ['trust', '信用分与风控'],
+                ]}
+              />
+              {usersSub === 'users' ? <UsersPanel version={v} onChanged={changed} /> : <TrustAdminPanel version={v} onChanged={changed} />}
+            </div>
+          ) : null}
+          {activeTab === 'finance' ? (
+            <div className="flex flex-col gap-4">
+              <SubTabs
+                value={financeSub}
+                onChange={setFinanceSub}
+                options={[
+                  ['ldc', 'LDC 奖励'],
+                  ['relay', '接力押金与排队'],
+                  ['tips', '打赏管理'],
+                ]}
+              />
+              {financeSub === 'ldc' ? (
+                <LdcPanel version={v} onChanged={changed} />
+              ) : financeSub === 'relay' ? (
+                <div className="flex flex-col gap-6">
+                  <RelayPanel version={v} onChanged={changed} />
+                  <RelayQueuePanel version={v} />
+                </div>
+              ) : (
+                <AdminTipsPanel version={v} />
+              )}
+            </div>
+          ) : null}
+          {activeTab === 'system' ? (
+            <div className="flex flex-col gap-4">
+              <SubTabs
+                value={systemSub}
+                onChange={setSystemSub}
+                options={[
+                  ['cluster', '运行状态'],
+                  ['changelog', '更新日志 / 公告'],
+                  ['presets', '快捷回复套话'],
+                  ['audit', '操作日志'],
+                  ['credentials', '密钥与凭证'],
+                ]}
+              />
+              {systemSub === 'cluster' ? (
+                <ClusterStatusPanel mode="admin" version={v} />
+              ) : systemSub === 'changelog' ? (
+                <AdminChangelogPanel version={v} />
+              ) : systemSub === 'presets' ? (
+                <AdminPresetsPanel version={v} />
+              ) : systemSub === 'audit' ? (
+                <AdminAuditPanel version={v} />
+              ) : (
+                <CredentialsPanel />
+              )}
+            </div>
+          ) : null}
         </div>
-      </TabsContent>
-      <TabsContent value="tips">
-        <AdminTipsPanel version={v} />
-      </TabsContent>
-      <TabsContent value="trust">
-        <TrustAdminPanel version={v} onChanged={changed} />
-      </TabsContent>
-      <TabsContent value="credentials">
-        <CredentialsPanel />
-      </TabsContent>
-    </Tabs>
+      </div>
+    </div>
   )
 }
 
 function UserCell({ name, avatar }: { name: string; avatar: string | null }) {
-  return (
-    <div className="flex items-center gap-2">
-      <UserAvatar username={name} avatarUrl={avatar} isAdmin />
-      <span className="text-sm">{name}</span>
-    </div>
-  )
+  return <UserLink username={name} avatar={avatar} size="sm" />
 }
 
 function Empty({ text }: { text: string }) {
@@ -205,109 +307,6 @@ function Filter<T extends string>({
   )
 }
 
-// ---------- 无效反馈 ----------
-
-function ReportsPanel({ version, onChanged }: { version: number; onChanged: () => void }) {
-  const [status, setStatus] = useState<'open' | 'all'>('open')
-  const list = usePaged<Report>(
-    (page) => api.admin.reports(status, page).then((r) => ({ items: r.reports, has_more: r.has_more })),
-    status,
-    version,
-  )
-  const reports = list.items
-
-  const resolve = async (r: Report, action: 'confirm' | 'dismiss') => {
-    try {
-      await api.admin.resolveReport(r.id, action)
-      toast(action === 'confirm' ? '已确认无效：码已撤下，奖励已取消' : '已驳回，扣下的奖励恢复发放')
-      onChanged()
-    } catch (e) {
-      toast.error(errMsg(e, '处理失败'))
-    }
-  }
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>无效反馈</CardTitle>
-        <CardDescription>
-          领取人说码用不了时会出现在这里，这个码还没发的 LDC 会先扣下。确认无效会撤下这个码、取消它的奖励，反馈人可以再领一个；码没问题就驳回，奖励照常发。
-        </CardDescription>
-        <CardAction>
-          <Filter value={status} onChange={setStatus} options={[['open', '待处理'], ['all', '全部']]} />
-        </CardAction>
-      </CardHeader>
-      <CardContent>
-        {reports === null ? (
-          <Skeleton className="h-32" />
-        ) : reports.length === 0 ? (
-          <Empty text={status === 'open' ? '没有待处理的反馈。' : '还没有人反馈过。'} />
-        ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>产品 / 码</TableHead>
-                <TableHead>反馈人</TableHead>
-                <TableHead>分享者</TableHead>
-                <TableHead>原因</TableHead>
-                <TableHead>情况</TableHead>
-                <TableHead className="text-right">处理</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {reports.map((r) => (
-                <TableRow key={r.id}>
-                  <TableCell>
-                    <div className="flex flex-col gap-1">
-                      <span className="font-medium">{r.product}</span>
-                      <code className="max-w-40 truncate font-mono text-xs">{r.code}</code>
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    <UserCell name={r.reporter_username} avatar={r.reporter_avatar} />
-                    <span className="text-xs text-muted-foreground">
-                      {r.self_return ? '自己退还 · ' : ''}
-                      {timeAgo(r.created_at)}
-                    </span>
-                  </TableCell>
-                  <TableCell>
-                    <UserCell name={r.sharer_username} avatar={r.sharer_avatar} />
-                  </TableCell>
-                  <TableCell className="max-w-48 text-sm whitespace-normal">{r.reason || '—'}</TableCell>
-                  <TableCell className="text-xs text-muted-foreground">
-                    <div>已被用 {r.used} 次</div>
-                    <div>共 {r.reports_on_code} 条反馈</div>
-                    {r.held_cents ? <div>暂扣 {ldc(r.held_cents)} LDC</div> : null}
-                  </TableCell>
-                  <TableCell className="text-right whitespace-nowrap">
-                    {r.status === 'open' ? (
-                      <div className="flex justify-end gap-2">
-                        <Button size="sm" variant="outline" onClick={() => resolve(r, 'dismiss')}>
-                          码没问题
-                        </Button>
-                        <Button size="sm" variant="destructive" onClick={() => resolve(r, 'confirm')}>
-                          确认无效
-                        </Button>
-                      </div>
-                    ) : (
-                      <Badge variant={r.status === 'confirmed' ? 'destructive' : 'secondary'}>
-                        {r.status === 'confirmed' ? '已确认无效' : '已驳回'}
-                      </Badge>
-                    )}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        )}
-        {reports ? (
-          <LoadMore shown={reports.length} hasMore={list.hasMore} loading={list.loadingMore} onMore={list.loadMore} />
-        ) : null}
-      </CardContent>
-    </Card>
-  )
-}
-
 // ---------- 产品 ----------
 
 type ProductForm = {
@@ -316,14 +315,22 @@ type ProductForm = {
   mode: Mode
   max_uses: string
   max_codes_per_user: string
-  /** 一次性码：分享者最多能设每个码用几次（1 或 2） */
-  single_uses: string
   /** 旧正则（没设格式选项时还生效） */
   code_pattern: string
   /** 提交格式选项；null = 不限制或沿用旧正则 */
   format: CodeFormat | null
   /** 旧正则能自动看懂时对应的选项 */
   format_from_pattern: CodeFormat | null
+  /** 邀请码有效期模式：none 不设，optional 可提供，required 强制提供（过期自动销毁） */
+  expiry_mode: ExpiryMode
+  /** 付费注册基准价（LDC），留空或 0 表示免费交换 */
+  paid_price: string
+  /** 是否允许分享者在此价格基础上微调 */
+  price_adjust_allowed: boolean
+  /** 微调最低价（LDC） */
+  price_adjust_min: string
+  /** 微调最高价（LDC） */
+  price_adjust_max: string
   /** 兑换时限（分钟），留空 = 跟随全站 */
   redeem_window: string
   description: string
@@ -350,10 +357,14 @@ const EMPTY_FORM: ProductForm = {
   mode: 'single',
   max_uses: '30',
   max_codes_per_user: '',
-  single_uses: '1',
   code_pattern: '',
   format: null,
   format_from_pattern: null,
+  expiry_mode: 'none',
+  paid_price: '',
+  price_adjust_allowed: false,
+  price_adjust_min: '',
+  price_adjust_max: '',
   redeem_window: '',
   description: '',
   share_reward: '',
@@ -372,6 +383,8 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
   const [busy, setBusy] = useState(false)
   const [reqStatus, setReqStatus] = useState<'pending' | 'all'>('pending')
   const [rejecting, setRejecting] = useState<AdminProductRequest | null>(null)
+  const [deletingProduct, setDeletingProduct] = useState<AdminProduct | null>(null)
+  const [deletingBusy, setDeletingBusy] = useState(false)
   const [rejectNote, setRejectNote] = useState('')
 
   useEffect(() => {
@@ -419,10 +432,14 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
       mode: p.mode,
       max_uses: String(p.max_uses),
       max_codes_per_user: p.max_codes_per_user === null ? '' : String(p.max_codes_per_user),
-      single_uses: p.mode === 'single' ? String(p.max_uses) : '1',
       code_pattern: p.code_pattern ?? '',
       format: p.code_format,
       format_from_pattern: p.format_from_pattern,
+      expiry_mode: p.expiry_mode ?? 'none',
+      paid_price: p.paid_price_cents ? ldc(p.paid_price_cents) : '',
+      price_adjust_allowed: !!p.price_adjust_allowed,
+      price_adjust_min: p.price_adjust_min_cents ? ldc(p.price_adjust_min_cents) : '',
+      price_adjust_max: p.price_adjust_max_cents ? ldc(p.price_adjust_max_cents) : '',
       redeem_window: p.redeem_window_minutes === null ? '' : String(p.redeem_window_minutes),
       description: p.description ?? '',
       share_reward: p.share_reward_cents === null ? '' : ldc(p.share_reward_cents),
@@ -459,14 +476,34 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
     if (redeemWindow !== null && (!Number.isInteger(redeemWindow) || redeemWindow < 0 || redeemWindow > 10080)) {
       return toast.error('兑换时限要是 0 到 10080 分钟，0 表示不提醒')
     }
+    const paidPriceCents = form.paid_price.trim() === '' ? 0 : parseLdc(form.paid_price)
+    if (paidPriceCents === null || paidPriceCents < 0) {
+      return toast.error('付费注册价格格式不对，留空或填 0 表示免费交换')
+    }
+    let priceMinCents = paidPriceCents
+    let priceMaxCents = paidPriceCents
+    if (paidPriceCents > 0 && form.price_adjust_allowed) {
+      const mn = form.price_adjust_min.trim() === '' ? paidPriceCents : parseLdc(form.price_adjust_min)
+      const mx = form.price_adjust_max.trim() === '' ? paidPriceCents : parseLdc(form.price_adjust_max)
+      if (mn === null || mx === null || mn <= 0 || mn > paidPriceCents || mx < paidPriceCents) {
+        return toast.error('价格微调范围必须满足：0 < 最低价 ≤ 基准价 ≤ 最高价')
+      }
+      priceMinCents = mn
+      priceMaxCents = mx
+    }
     const body = {
       name: form.name,
       mode: form.mode,
-      max_uses: form.mode === 'multi' ? Number(form.max_uses) : Number(form.single_uses),
+      max_uses: form.mode === 'multi' ? Number(form.max_uses) : 1,
       max_codes_per_user: form.mode === 'single' && form.max_codes_per_user.trim() ? Number(form.max_codes_per_user) : null,
       // 设了格式选项就不用旧正则了；没设就保留旧正则
       code_pattern: form.format ? null : form.code_pattern.trim() || null,
       code_format: form.format,
+      expiry_mode: form.expiry_mode,
+      paid_price_cents: paidPriceCents,
+      price_adjust_allowed: paidPriceCents > 0 && form.price_adjust_allowed,
+      price_adjust_min_cents: priceMinCents,
+      price_adjust_max_cents: priceMaxCents,
       redeem_window_minutes: redeemWindow,
       description: form.description.trim() || null,
       share_reward_cents: share,
@@ -664,12 +701,20 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
                     </TableCell>
                     <TableCell className="text-sm">
                       {p.mode === 'multi'
-                        ? `多人可用 · 每码 ${p.max_uses} 次`
-                        : `一次性${p.max_uses > 1 ? ` · 每码可设 1–${p.max_uses} 次` : ''} · ${p.max_codes_per_user === null ? '每人不限' : `每人 ${p.max_codes_per_user} 个`}`}
+                        ? `一码多用 · 每码最多 ${p.max_uses} 次`
+                        : `一次性码 · ${p.max_codes_per_user === null ? '每人不限' : `每人 ${p.max_codes_per_user} 个`}`}
+                      {p.expiry_mode && p.expiry_mode !== 'none' ? (
+                        <span className="block text-xs text-muted-foreground">
+                          有效期：{p.expiry_mode === 'required' ? '强制提供（过期自动销毁）' : '可提供'}
+                        </span>
+                      ) : null}
                       {p.format_hint ? (
                         <span className="block text-xs text-muted-foreground">{p.format_hint}</span>
                       ) : p.code_pattern ? (
                         <span className="block text-xs text-muted-foreground">旧正则：{p.code_pattern}</span>
+                      ) : null}
+                      {p.code_format?.hint ? (
+                        <span className="block text-xs text-muted-foreground">格式提示：{p.code_format.hint}</span>
                       ) : null}
                     </TableCell>
                     <TableCell className="tabular-nums">
@@ -685,6 +730,16 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
                       <Button size="sm" variant="ghost" onClick={() => toggle(p)}>
                         {p.active ? '下架' : '上架'}
                       </Button>
+                      {!p.active ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="text-destructive hover:text-destructive"
+                          onClick={() => setDeletingProduct(p)}
+                        >
+                          删除
+                        </Button>
+                      ) : null}
                     </TableCell>
                   </TableRow>
                 ))}
@@ -692,6 +747,42 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
             </Table>
           )}
         </CardContent>
+
+        <Dialog open={!!deletingProduct} onOpenChange={(o) => !o && !deletingBusy && setDeletingProduct(null)}>
+          <DialogContent className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>删除已下架产品「{deletingProduct?.name}」？</DialogTitle>
+              <DialogDescription>
+                删除后不可恢复，该产品的历史码和领取记录也会一并清理（若存在未结清押金或待发奖励将被拦截）。
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setDeletingProduct(null)} disabled={deletingBusy}>
+                取消
+              </Button>
+              <Button
+                variant="destructive"
+                disabled={deletingBusy}
+                onClick={async () => {
+                  if (!deletingProduct) return
+                  setDeletingBusy(true)
+                  try {
+                    await api.admin.deleteProduct(deletingProduct.key)
+                    toast(`已删除产品「${deletingProduct.name}」`)
+                    setDeletingProduct(null)
+                    onChanged()
+                  } catch (e) {
+                    toast.error(errMsg(e, '删除失败'))
+                  } finally {
+                    setDeletingBusy(false)
+                  }
+                }}
+              >
+                {deletingBusy ? '删除中…' : '确认删除'}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
 
         <Dialog open={!!form} onOpenChange={(o) => !o && setForm(null)}>
           <DialogContent className="max-h-[90svh] overflow-y-auto">
@@ -726,19 +817,19 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
                       disabled={form.locked}
                       onClick={() => set({ mode: 'multi' })}
                     >
-                      多人可用码
+                      一码多用式
                     </Button>
                   </div>
                   <p className="text-xs text-muted-foreground">
                     {form.mode === 'single'
-                      ? '每个码只发给一个人，一个人可以分享好几个（比如 ChatterFly 每人 3 个）。'
-                      : '每人只有一个码，可以给很多人用，系统显示剩余次数并轮流发（比如 Muse 一个码 30 人）。'}
+                      ? '一次性码：每个码只用一次，允许用户在提交时一次填入多个码。'
+                      : '一码多用式：一个码可给多人使用，这里设定可用次数上限，分享者提交时需选择该码的可用次数。'}
                     {form.locked ? ' 已经有人分享了码，模式不能再改。' : ''}
                   </p>
                 </div>
                 {form.mode === 'multi' ? (
                   <div className="flex flex-col gap-2">
-                    <Label htmlFor="p-uses">每个码最多几人用</Label>
+                    <Label htmlFor="p-uses">每个码固定 / 最高可用次数</Label>
                     <Input
                       id="p-uses"
                       type="number"
@@ -747,46 +838,117 @@ function ProductsPanel({ version, onChanged }: { version: number; onChanged: () 
                       value={form.max_uses}
                       onChange={(e) => set({ max_uses: e.target.value })}
                     />
+                    <p className="text-xs text-muted-foreground">
+                      分享者提交时必须选择该码的可用次数（1 到此上限之间），之后也可以在「我的」里调整剩余次数。
+                    </p>
                   </div>
                 ) : (
-                  <>
-                    <div className="flex flex-col gap-2">
-                      <Label htmlFor="p-per">每人最多分享几个码</Label>
-                      <Input
-                        id="p-per"
-                        type="number"
-                        min={1}
-                        placeholder="留空表示不限"
-                        value={form.max_codes_per_user}
-                        onChange={(e) => set({ max_codes_per_user: e.target.value })}
-                      />
-                    </div>
-                    <div className="flex flex-col gap-2">
-                      <Label>每个码能用几次</Label>
-                      <div className="grid grid-cols-2 gap-2">
-                        <Button
-                          type="button"
-                          variant={form.single_uses === '2' ? 'outline' : 'default'}
-                          onClick={() => set({ single_uses: '1' })}
-                        >
-                          只能 1 次
-                        </Button>
-                        <Button
-                          type="button"
-                          variant={form.single_uses === '2' ? 'default' : 'outline'}
-                          onClick={() => set({ single_uses: '2' })}
-                        >
-                          分享者可选 1 或 2 次
-                        </Button>
-                      </div>
-                      <p className="text-xs text-muted-foreground">
-                        {form.single_uses === '2'
-                          ? '有的码一个能用两次（比如小豆）。分享时让分享者自己选这个码给 1 个人还是 2 个人用，默认 1 次。'
-                          : '每个码只发给一个人。'}
-                      </p>
-                    </div>
-                  </>
+                  <div className="flex flex-col gap-2">
+                    <Label htmlFor="p-per">每人最多分享几个码</Label>
+                    <Input
+                      id="p-per"
+                      type="number"
+                      min={1}
+                      placeholder="留空表示不限"
+                      value={form.max_codes_per_user}
+                      onChange={(e) => set({ max_codes_per_user: e.target.value })}
+                    />
+                  </div>
                 )}
+                <div className="flex flex-col gap-2">
+                  <Label>邀请码有效期</Label>
+                  <div className="grid grid-cols-3 gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={form.expiry_mode === 'none' ? 'default' : 'outline'}
+                      onClick={() => set({ expiry_mode: 'none' })}
+                    >
+                      不设有效期
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={form.expiry_mode === 'optional' ? 'default' : 'outline'}
+                      onClick={() => set({ expiry_mode: 'optional' })}
+                    >
+                      可提供
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={form.expiry_mode === 'required' ? 'default' : 'outline'}
+                      onClick={() => set({ expiry_mode: 'required' })}
+                    >
+                      强制提供
+                    </Button>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    {form.expiry_mode === 'required'
+                      ? '强制提供：分享者提交邀请码时必须填写有效期；过了有效期后，未用完的码会自动销毁。'
+                      : form.expiry_mode === 'optional'
+                        ? '可提供：分享者提交邀请码时可以选填有效期，供领取人参考（过期不会自动销毁）。'
+                        : '不开启邀请码有效期设置。'}
+                  </p>
+                </div>
+                <div className="flex flex-col gap-2.5 rounded-lg border p-3">
+                  <div className="flex flex-col gap-1">
+                    <Label htmlFor="prod-paid-price">付费邀请码直付价格（LDC，留空或 0 为免费交换）</Label>
+                    <Input
+                      id="prod-paid-price"
+                      inputMode="decimal"
+                      placeholder="例如 10（表示基准价 10 LDC，买家直接向分享者付款，平台不中转）"
+                      value={form.paid_price}
+                      onChange={(e) => set({ paid_price: e.target.value })}
+                    />
+                  </div>
+                  {Number(form.paid_price) > 0 ? (
+                    <>
+                      <label className="flex items-center gap-2 text-sm">
+                        <input
+                          type="checkbox"
+                          className="size-4 accent-primary"
+                          checked={form.price_adjust_allowed}
+                          onChange={(e) =>
+                            set({
+                              price_adjust_allowed: e.target.checked,
+                              price_adjust_min: form.price_adjust_min || form.paid_price,
+                              price_adjust_max: form.price_adjust_max || form.paid_price,
+                            })
+                          }
+                        />
+                        <span>允许分享者在此价格基础上进行微调</span>
+                      </label>
+                      {form.price_adjust_allowed ? (
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="flex flex-col gap-1">
+                            <Label htmlFor="prod-price-min" className="text-xs">允许最低价（LDC）</Label>
+                            <Input
+                              id="prod-price-min"
+                              inputMode="decimal"
+                              placeholder={form.paid_price}
+                              value={form.price_adjust_min}
+                              onChange={(e) => set({ price_adjust_min: e.target.value })}
+                            />
+                          </div>
+                          <div className="flex flex-col gap-1">
+                            <Label htmlFor="prod-price-max" className="text-xs">允许最高价（LDC）</Label>
+                            <Input
+                              id="prod-price-max"
+                              inputMode="decimal"
+                              placeholder={form.paid_price}
+                              value={form.price_adjust_max}
+                              onChange={(e) => set({ price_adjust_max: e.target.value })}
+                            />
+                          </div>
+                        </div>
+                      ) : null}
+                      <p className="text-xs text-muted-foreground">
+                        开启后，用户在分享此产品邀请码时必须填写自己的收款信息，买家将直接向分享者付款，资金不经过平台中转。
+                      </p>
+                    </>
+                  ) : null}
+                </div>
                 <CodeFormatEditor
                   key={form.key ?? form.request_id ?? 'new'}
                   value={form.format}
@@ -1223,7 +1385,7 @@ function UsersPanel({ version, onChanged }: { version: number; onChanged: () => 
 
 // ---------- LDC ----------
 
-type SettingsForm = { enabled: boolean; share: string; claim: string; cap: string; hold: string }
+type SettingsForm = { enabled: boolean; share: string; claim: string; cap: string; hold: string; maxRetries: string }
 
 function LdcPanel({ version, onChanged }: { version: number; onChanged: () => void }) {
   const [configured, setConfigured] = useState<boolean | null>(null)
@@ -1238,6 +1400,7 @@ function LdcPanel({ version, onChanged }: { version: number; onChanged: () => vo
     claim: ldc(s.claim_reward_cents),
     cap: ldc(s.daily_cap_cents),
     hold: String(s.hold_hours),
+    maxRetries: String(s.payout_max_retries ?? 5),
   })
 
   // 设置不带统计；统计跟着发放记录的第一页一起来，不重复算
@@ -1270,8 +1433,12 @@ function LdcPanel({ version, onChanged }: { version: number; onChanged: () => vo
     const claim = parseLdc(f.claim)
     const cap = parseLdc(f.cap)
     const hold = Number(f.hold)
+    const maxRetries = Number(f.maxRetries)
     if (share === null || claim === null || cap === null) return toast.error('金额要是不小于 0 的数字，最多两位小数')
     if (!Number.isInteger(hold) || hold < 0 || hold > 720) return toast.error('观察期要是 0 到 720 的整数小时')
+    if (!Number.isInteger(maxRetries) || maxRetries < 0 || maxRetries > 50) {
+      return toast.error('发放重试次数上限要是 0 到 50 的整数（0 = 不限制）')
+    }
     setBusy(true)
     try {
       const r = await api.admin.saveSettings({
@@ -1280,6 +1447,7 @@ function LdcPanel({ version, onChanged }: { version: number; onChanged: () => vo
         claim_reward_cents: claim,
         daily_cap_cents: cap,
         hold_hours: hold,
+        payout_max_retries: maxRetries,
       })
       setForm(fromSettings(r.settings))
       toast(patch?.enabled === undefined ? '设置已保存' : f.enabled ? 'LDC 奖励已开启' : 'LDC 奖励已关闭')
@@ -1401,6 +1569,13 @@ function LdcPanel({ version, onChanged }: { version: number; onChanged: () => vo
                   hint="领取后等多久再发，给领取人反馈无效的时间"
                   value={form.hold}
                   onChange={(v) => setForm({ ...form, hold: v })}
+                />
+                <Field
+                  id="s-max-retries"
+                  label="单条发放重试上限（次）"
+                  hint="达到上限后停止自动与手动重试（0 = 不限制，默认 5；另内置连续失败 3 笔自动熔断保护 LDC 池）"
+                  value={form.maxRetries}
+                  onChange={(v) => setForm({ ...form, maxRetries: v })}
                 />
               </div>
               <p className="text-xs text-muted-foreground">单个产品可以在「产品 → 编辑」里设自己的金额。</p>
@@ -2075,6 +2250,16 @@ const CREDENTIAL_INFO: Record<CredentialKey, { title: string; hint: string; secr
   LDC_CLIENT_ID: { title: 'LDC 商户 Client ID', hint: 'LINUX DO Credit 商户应用里看，发奖励和收押金用', secret: false },
   LDC_CLIENT_SECRET: { title: 'LDC 商户 Client Secret', hint: '和上面是同一个商户应用', secret: true },
   TEST_LOGIN_SECRET: { title: '测试账号密码', hint: '可以不填；不填就没有测试账号入口', secret: true },
+  LINUXDO_DM_API_KEY: {
+    title: 'LinuxDO 论坛私信密钥',
+    hint: '绑定的 LinuxDO 论坛账号 User API Key 或 API Key；填好后，管理员在站内回复问题/发私信时可同步向对方 LinuxDO 账号发论坛私信',
+    secret: true,
+  },
+  LINUXDO_DM_USERNAME: {
+    title: 'LinuxDO 私信发送账号用户名（可选）',
+    hint: '使用普通 API Key 时填发送私信的 LinuxDO 用户名；使用 Discourse User API Key 时留空即可',
+    secret: false,
+  },
 }
 
 function CredentialsPanel() {

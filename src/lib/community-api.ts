@@ -33,6 +33,8 @@ export type AdminTip = {
   status: TipStatus
   error: string | null
   attempts: number
+  refunded_at?: number | null
+  refund_error?: string | null
   created_at: number
   paid_at: number | null
   forwarded_at: number | null

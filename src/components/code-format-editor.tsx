@@ -4,8 +4,9 @@ import { Check, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Textarea } from '@/components/ui/textarea'
 
-import { checkAgainstFormat, DEFAULT_FORMAT, formatHint, type CodeFormat } from '../../worker/code-format'
+import { applyFormatPrefix, checkAgainstFormat, DEFAULT_FORMAT, formatHint, type CodeFormat } from '../../worker/code-format'
 
 type Props = {
   value: CodeFormat | null
@@ -207,18 +208,63 @@ export function CodeFormatEditor({ value, onChange, legacyPattern, fromPattern }
           ) : null}
 
           <div className="flex flex-col gap-2">
-            <span className="text-sm text-muted-foreground">分享的人会看到：{formatHint(f)}</span>
+            <span className="text-sm">补充式填写：固定前缀（可选）</span>
             <Input
               className="font-mono"
-              placeholder="试一个码或链接，看看能不能通过"
-              value={sample}
-              onChange={(e) => setSample(e.target.value)}
+              maxLength={200}
+              placeholder="比如 CF- 或 https://example.com/invite/；留空不启用"
+              value={f.prefix ?? ''}
+              onChange={(e) => set({ prefix: e.target.value || null })}
             />
+            <p className="text-xs text-muted-foreground">
+              设了固定前缀后，页面会把前半部分固定展示给分享者，他们只需补充后半部分（直接粘贴完整码也会自动识别）。
+              {f.accept !== 'url' ? ' 上方的位数和字符限制会按补充的后半部分检查。' : ''}
+            </p>
+          </div>
+
+          <div className="flex flex-col gap-2">
+            <span className="text-sm">格式限制提示（可选）</span>
+            <Textarea
+              maxLength={200}
+              placeholder="给分享者看的输入提示，比如：从个人中心复制 8 位大写码，不要带前后空格或说明文字"
+              value={f.hint ?? ''}
+              onChange={(e) => set({ hint: e.target.value || null })}
+            />
+            <p className="text-xs text-muted-foreground">
+              分享者在提交邀请码、输入内容时会看到这段提示，帮助他们按正确格式填写。
+            </p>
+          </div>
+
+          <div className="flex flex-col gap-2">
+            <span className="text-sm text-muted-foreground">分享的人会看到：{formatHint(f)}</span>
+            {f.hint?.trim() ? (
+              <span className="text-sm text-foreground">格式提示：{f.hint.trim()}</span>
+            ) : null}
+            <div className="flex items-center">
+              {f.prefix ? (
+                <span className="inline-flex h-9 max-w-[50%] shrink-0 items-center truncate rounded-l-md border border-r-0 bg-muted px-2.5 font-mono text-xs text-muted-foreground">
+                  {f.prefix}
+                </span>
+              ) : null}
+              <Input
+                className={`font-mono ${f.prefix ? 'rounded-l-none' : ''}`}
+                placeholder={f.prefix ? '试填后半部分，看看拼合后能不能通过' : '试一个码或链接，看看能不能通过'}
+                value={sample}
+                onChange={(e) => setSample(e.target.value)}
+              />
+            </div>
             {sample.trim() ? (
-              <p className={`flex items-center gap-1 text-xs ${why ? 'text-destructive' : 'text-foreground'}`}>
-                {why ? <X className="size-3" /> : <Check className="size-3" />}
-                {why ?? '可以通过'}
-              </p>
+              <div className="flex flex-col gap-0.5">
+                {f.prefix && !why ? (
+                  <p className="truncate font-mono text-xs text-muted-foreground">
+                    拼合结果：{applyFormatPrefix(f, sample)}
+                  </p>
+                ) : null}
+                <p className={`flex items-center gap-1 text-xs ${why ? 'text-destructive' : 'text-foreground'}`}>
+                  {why ? <X className="size-3" /> : <Check className="size-3" />}
+                  {why ?? '可以通过'}
+                </p>
+              </div>
             ) : null}
           </div>
         </div>
