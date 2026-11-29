@@ -1,7 +1,7 @@
 -- 管理员操作审计日志与用户轻量站外通知渠道配置
 
 -- 1. 管理员操作审计日志
-CREATE TABLE admin_audit_logs (
+CREATE TABLE IF NOT EXISTS admin_audit_logs (
   id          TEXT    PRIMARY KEY,
   admin_id    INTEGER NOT NULL REFERENCES users(id),
   method      TEXT    NOT NULL,
@@ -11,11 +11,11 @@ CREATE TABLE admin_audit_logs (
   status_code INTEGER NOT NULL DEFAULT 200,
   created_at  INTEGER NOT NULL
 );
-CREATE INDEX idx_admin_audit_logs_time ON admin_audit_logs(created_at DESC);
-CREATE INDEX idx_admin_audit_logs_admin ON admin_audit_logs(admin_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_time ON admin_audit_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_admin ON admin_audit_logs(admin_id, created_at DESC);
 
 -- 2. 用户轻量站外通知渠道（Webhook / Bark / Telegram Bot，自愿配置）
-CREATE TABLE user_notify_channels (
+CREATE TABLE IF NOT EXISTS user_notify_channels (
   user_id      INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   enabled      INTEGER NOT NULL DEFAULT 0,
   webhook_url  TEXT,

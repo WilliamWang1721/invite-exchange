@@ -9,4 +9,4 @@ ALTER TABLE products ADD COLUMN expiry_mode TEXT NOT NULL DEFAULT 'none'
 
 -- 2. codes.expires_at：邀请码有效期截止时间戳（毫秒）；NULL = 没设有效期
 ALTER TABLE codes ADD COLUMN expires_at INTEGER;
-CREATE INDEX idx_codes_expires ON codes(status, expires_at) WHERE expires_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_codes_expires ON codes(status, expires_at) WHERE expires_at IS NOT NULL;

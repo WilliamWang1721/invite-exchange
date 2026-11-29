@@ -26,7 +26,30 @@ export function applyMigrations(d1: SqliteD1, dir: string, log = console.log) {
     const sql = readFileSync(path.join(dir, f), 'utf8')
     d1.db.exec('BEGIN')
     try {
-      d1.db.exec(sql)
+      try {
+        d1.db.exec(sql)
+      } catch (firstErr) {
+        const msg = (firstErr as Error).message ?? ''
+        if (!/duplicate column name/i.test(msg)) throw firstErr
+        d1.db.exec('ROLLBACK')
+        d1.db.exec('BEGIN')
+        const stmts = sql
+          .split(/;\s*(?:\n|$)/)
+          .map((x) => x.replace(/^\s*--.*$/gm, '').trim())
+          .filter(Boolean)
+        for (const stmt of stmts) {
+          try {
+            d1.db.exec(stmt)
+          } catch (stmtErr) {
+            const sm = (stmtErr as Error).message ?? ''
+            if (/^ALTER\s+TABLE\b/i.test(stmt) && /duplicate column name/i.test(sm)) {
+              log(`跳过已存在列（${f}）：${sm}`)
+              continue
+            }
+            throw stmtErr
+          }
+        }
+      }
       d1.db.prepare('INSERT INTO d1_migrations (name) VALUES (?)').run(f)
       d1.db.exec('COMMIT')
       log(`已应用迁移 ${f}`)

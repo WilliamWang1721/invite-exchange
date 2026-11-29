@@ -1,5 +1,5 @@
 -- 分布式运行状态、节点自动调度/故障切换、实体服务器软件资源监控与后时分载压力控制
-CREATE TABLE cluster_nodes (
+CREATE TABLE IF NOT EXISTS cluster_nodes (
   id                   TEXT    PRIMARY KEY,
   name                 TEXT    NOT NULL,
   node_type            TEXT    NOT NULL
@@ -38,5 +38,5 @@ CREATE TABLE cluster_nodes (
   created_at           INTEGER NOT NULL,
   updated_at           INTEGER NOT NULL
 );
-CREATE INDEX idx_cluster_nodes_status ON cluster_nodes(enabled, status, weight DESC);
-CREATE INDEX idx_cluster_nodes_token ON cluster_nodes(node_token_hash) WHERE node_token_hash IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_cluster_nodes_status ON cluster_nodes(enabled, status, weight DESC);
+CREATE INDEX IF NOT EXISTS idx_cluster_nodes_token ON cluster_nodes(node_token_hash) WHERE node_token_hash IS NOT NULL;
